@@ -45,7 +45,7 @@
   // hosts/desktop/tauri-shell: the generated desktop shell, whose dist-stack/
   // stages a copy of the project.
   "exclude": [
-    "docs/design-system",
+    "design-system",
     "dist",
     "node_modules",
     "vitest.config.ts",

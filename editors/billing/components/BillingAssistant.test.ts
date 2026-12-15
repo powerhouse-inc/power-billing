@@ -74,15 +74,26 @@ describe("answerBillingQuestion (local read-only assistant)", () => {
   ];
 
   it("summarizes outstanding invoices grouped by currency and returns matching entry keys", () => {
-    const reply = answerBillingQuestion("How much is outstanding?", entries, false);
+    const reply = answerBillingQuestion(
+      "How much is outstanding?",
+      entries,
+      false,
+    );
     expect(reply.answer).toContain("2 invoices");
     expect(reply.answer).toContain("$3,000.00");
     expect(reply.answer).toContain("€1,500.00");
-    expect(reply.entryKeys).toEqual(["sub:contributor:s1", "sub:contributor:s2"]);
+    expect(reply.entryKeys).toEqual([
+      "sub:contributor:s1",
+      "sub:contributor:s2",
+    ]);
   });
 
   it("looks up an exact invoice number only within the caller's visible entries", () => {
-    const found = answerBillingQuestion("What is the status of INV-102?", entries, false);
+    const found = answerBillingQuestion(
+      "What is the status of INV-102?",
+      entries,
+      false,
+    );
     expect(found.answer).toContain("INV-102");
     expect(found.answer.toLowerCase()).toContain("sent");
     expect(found.entryKeys).toEqual(["sub:contributor:s2"]);

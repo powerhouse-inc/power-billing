@@ -173,7 +173,9 @@ export function DraftPageShell({
       {!canSubmitToOrg ? (
         <div className="bl-callout" data-tone="slate">
           <LockKeyhole aria-hidden="true" />
-          Private drafting is available now. Submission to {organizationName}{" "}
+          Private drafting is available now. Submission to {
+            organizationName
+          }{" "}
           requires an active Contributor role in this organization.
         </div>
       ) : null}

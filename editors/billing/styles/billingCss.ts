@@ -1292,7 +1292,7 @@ export const BILLING_CSS = `
 }
 
 /* ==========================================================================
-   Access & Bootstrap (matching docs/design-system/access.css)
+   Access & Bootstrap (matching design-system/access.css)
    ========================================================================== */
 .billing .bm-access,
 .billing .bm-start {

@@ -1,0 +1,2028 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Powerhouse authorization · An interactive field guide</title>
+    <style>
+      :root {
+        --ink: #172e2c;
+        --soft: #465e5b;
+        --green: #006552;
+        --mint: #d4f1de;
+        --dark: #113b36;
+        --paper: #f7f6ef;
+        --line: #c9d2c9;
+        --orange: #b34520;
+        --rose: #ffe4d5;
+        --mono: ui-monospace, "Liberation Mono", monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        background: var(--paper);
+        font:
+          17px/1.58 system-ui,
+          sans-serif;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1,
+      h2,
+      h3 {
+        line-height: 1.09;
+        letter-spacing: -0.045em;
+        text-wrap: balance;
+      }
+      h1 {
+        font-size: clamp(46px, 5.25vw, 69px);
+        font-weight: 680;
+        letter-spacing: -0.067em;
+      }
+      h2 {
+        font-size: clamp(33px, 4vw, 54px);
+        font-weight: 620;
+      }
+      h3 {
+        font-size: 23px;
+      }
+      p {
+        max-width: 70ch;
+        text-wrap: pretty;
+      }
+      a {
+        color: inherit;
+        text-underline-offset: 0.2em;
+      }
+      a:hover {
+        color: var(--orange);
+      }
+      .wrap {
+        width: min(1150px, 90%);
+        margin: auto;
+      }
+      nav,
+      header,
+      .row,
+      .brand,
+      .modes,
+      .between {
+        display: flex;
+        align-items: center;
+      }
+      header,
+      .between {
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+      }
+      header {
+        padding: 21px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .brand {
+        font-weight: 750;
+        letter-spacing: -0.04em;
+        font-size: 21px;
+        gap: 9px;
+        text-decoration: none;
+      }
+      .brand span {
+        color: var(--soft);
+        font-size: 14px;
+        letter-spacing: 0;
+        font-weight: 500;
+        border-left: 1px solid #aebcb1;
+        margin-left: 5px;
+        padding-left: 14px;
+      }
+      nav {
+        gap: 25px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      nav a {
+        text-decoration: none;
+      }
+      nav a:last-child {
+        text-decoration: underline;
+      }
+      section {
+        padding: 66px 0;
+        border-bottom: 1px solid var(--line);
+        scroll-margin-top: 8px;
+      }
+      .hero {
+        display: grid;
+        grid-template-columns: 1.34fr 1fr;
+        gap: 7%;
+        align-items: center;
+        padding: 64px 0;
+      }
+      .eyebrow,
+      dt,
+      .num,
+      .stamp,
+      .kicker {
+        font: 600 12px/1.45 var(--mono);
+        letter-spacing: 0.105em;
+        text-transform: uppercase;
+      }
+      .eyebrow,
+      .num {
+        color: var(--green);
+      }
+      .eyebrow {
+        margin-bottom: 17px;
+      }
+      .hero em {
+        font-family: Georgia, serif;
+        font-weight: 400;
+        letter-spacing: -0.065em;
+        color: var(--green);
+      }
+      .intro {
+        margin: 24px 0 28px;
+        color: var(--soft);
+        font-size: 19px;
+        max-width: 50ch;
+      }
+      .modes {
+        gap: 3px;
+        padding: 4px;
+        background: #e4e9e1;
+        width: fit-content;
+        border-radius: 30px;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+        background: white;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        font-size: 14px;
+        padding: 9px 14px;
+        font-weight: 640;
+      }
+      button:hover {
+        border-color: var(--green);
+      }
+      button:focus-visible,
+      select:focus-visible,
+      input:focus-visible,
+      a:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid #e08b2b;
+        outline-offset: 3px;
+      }
+      .modes button {
+        border: 0;
+        background: transparent;
+        border-radius: 24px;
+        padding: 9px 17px;
+      }
+      .modes button[aria-pressed="true"] {
+        color: white;
+        background: var(--dark);
+      }
+      .graph {
+        background: var(--dark);
+        color: white;
+        position: relative;
+        overflow: hidden;
+        padding: 32px 32px 30px;
+        border-radius: 18px;
+        background-image: radial-gradient(#ffffff25 1px, transparent 1px);
+        background-size: 16px 16px;
+      }
+      .graph .kicker {
+        color: #c3e9d8;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .kicker:before {
+        content: "";
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #a7e8b6;
+      }
+      .trail {
+        margin: 26px 0 3px;
+        padding: 0;
+        list-style: none;
+      }
+      .trail li {
+        position: relative;
+        padding-left: 59px;
+        font-size: 18px;
+        line-height: 1.4;
+        font-weight: 620;
+      }
+      .trail li + li {
+        margin-top: 24px;
+      }
+      .trail li:not(:last-child):before {
+        content: "";
+        position: absolute;
+        left: 19px;
+        top: 39px;
+        height: calc(100% - 13px);
+        border-left: 1px dashed #91c6ae;
+      }
+      .trail b {
+        display: grid;
+        place-items: center;
+        position: absolute;
+        left: 0;
+        top: 1px;
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        font: 16px var(--mono);
+        background: #d5f3da;
+        color: var(--dark);
+      }
+      .trail small {
+        display: block;
+        color: #c5dcd5;
+        font-weight: 400;
+        font-size: 14px;
+        margin-top: 3px;
+      }
+      #lab {
+        padding-top: 46px;
+      }
+      .sub {
+        color: var(--soft);
+        margin-top: 15px;
+      }
+      .labgrid {
+        display: grid;
+        grid-template-columns: 0.94fr 1.06fr;
+        margin-top: 26px;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        overflow: hidden;
+      }
+      .form,
+      .result {
+        padding: clamp(22px, 3vw, 38px);
+      }
+      .form {
+        display: flex;
+        flex-direction: column;
+        gap: 17px;
+      }
+      .form label,
+      .input-title {
+        display: block;
+        font-weight: 650;
+        font-size: 14px;
+        margin-bottom: 6px;
+      }
+      select,
+      input {
+        width: 100%;
+        padding: 11px 12px;
+        border: 1px solid #a6b9b1;
+        border-radius: 7px;
+        background: #fbfcfa;
+        font-size: 16px;
+        min-width: 0;
+      }
+      .pair {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 14px;
+      }
+      .form small,
+      .note,
+      footer {
+        font-size: 14px;
+        color: var(--soft);
+      }
+      .presets {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 9px;
+      }
+      .presets button {
+        font: 14px var(--mono);
+        padding: 6px 9px;
+      }
+      .result {
+        background: #e8f4e9;
+        border-left: 1px solid var(--line);
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 15px;
+      }
+      .result[data-ok="false"] {
+        background: #fcece2;
+      }
+      .stamp {
+        color: var(--green);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .stamp:before {
+        content: "✓";
+        font-size: 18px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        width: 26px;
+        height: 26px;
+        color: white;
+        background: var(--green);
+      }
+      [data-ok="false"] .stamp {
+        color: #9e371a;
+      }
+      [data-ok="false"] .stamp:before {
+        content: "×";
+        background: #a73d20;
+      }
+      .result h3 {
+        font-size: clamp(26px, 3vw, 36px);
+      }
+      .result p {
+        font-size: 16px;
+      }
+      .trace {
+        margin: 0;
+      }
+      .trace div {
+        border-top: 1px solid #1b38282e;
+        padding: 12px 0 0;
+        margin-top: 11px;
+      }
+      .trace dd {
+        margin: 4px 0 0;
+        font-size: 15px;
+      }
+      code,
+      pre {
+        font: 0.91em/1.55 var(--mono);
+        overflow-wrap: anywhere;
+      }
+      pre {
+        padding: 18px;
+        background: var(--dark);
+        color: #e2f6e8;
+        border-radius: 9px;
+        white-space: pre-wrap;
+        overflow: auto;
+        margin: 12px 0 0;
+      }
+      .dev {
+        font-size: 15px;
+        margin-top: 16px;
+        border-left: 3px solid #66a58a;
+        padding-left: 16px;
+        color: #234e44;
+      }
+      body:not(.technical) .dev,
+      [hidden] {
+        display: none !important;
+      }
+      .note {
+        margin-top: 16px;
+        max-width: 95ch;
+      }
+      .notice {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 14px;
+        background: #f4ead6;
+        padding: 20px 24px;
+        border-radius: 10px;
+        font-size: 15px;
+        margin-top: 25px;
+      }
+      .notice strong {
+        color: #813713;
+      }
+      .notice p {
+        max-width: none;
+      }
+      .matrix {
+        overflow: auto;
+        margin-top: 25px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+        white-space: nowrap;
+        font-size: 15px;
+      }
+      th,
+      td {
+        padding: 15px 13px;
+        border-bottom: 1px solid var(--line);
+      }
+      thead {
+        background: #e5ebe3;
+      }
+      tbody th {
+        font-weight: 620;
+      }
+      .yes {
+        color: var(--green);
+        font-weight: 700;
+      }
+      .no {
+        color: var(--soft);
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 48px;
+        margin-top: 32px;
+      }
+      .cols article {
+        min-width: 0;
+      }
+      article p {
+        margin: 12px 0;
+        color: var(--soft);
+      }
+      article h3 {
+        margin-top: 9px;
+      }
+      .race {
+        background: var(--dark);
+        color: #fff;
+        border-radius: 16px;
+        padding: 32px;
+        margin-top: 26px;
+      }
+      .race .sub {
+        color: #c7e4dc;
+      }
+      .race button {
+        color: var(--ink);
+      }
+      .axis {
+        display: grid;
+        grid-template-columns: 1fr 40px 1fr 40px 1fr;
+        gap: 10px;
+        align-items: center;
+        margin-top: 26px;
+      }
+      .axis div {
+        background: #204b44;
+        padding: 19px;
+        border-radius: 9px;
+      }
+      .axis strong {
+        display: block;
+        font-size: 18px;
+      }
+      .axis time,
+      .axis span {
+        color: #d8f6dd;
+        font: 14px var(--mono);
+      }
+      .axis i {
+        font-style: normal;
+        text-align: center;
+        font-size: 26px;
+      }
+      .axis div:last-child {
+        background: var(--mint);
+        color: var(--dark);
+      }
+      .axis div:last-child span {
+        color: var(--green);
+      }
+      .race p {
+        margin-top: 20px;
+        max-width: none;
+      }
+      .race .dev {
+        color: #d4ece2;
+      }
+      .checklist {
+        padding-left: 22px;
+        max-width: 79ch;
+      }
+      .checklist li {
+        padding-left: 6px;
+        margin: 10px 0;
+      }
+      .checklist li::marker {
+        color: var(--green);
+        font-weight: 700;
+      }
+      details {
+        border-top: 1px solid var(--line);
+        padding: 17px 0;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 650;
+      }
+      details p {
+        margin-top: 10px;
+        color: var(--soft);
+      }
+      .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px 22px;
+        margin-top: 18px;
+        font-size: 15px;
+      }
+      .primary {
+        background: var(--dark);
+        color: white;
+        padding: 11px 16px;
+        border-radius: 6px;
+        text-decoration: none;
+        font-weight: 600;
+      }
+      .primary:hover {
+        color: var(--mint);
+      }
+      footer {
+        padding: 30px 0 50px;
+      }
+      footer p {
+        max-width: none;
+      }
+      @media (max-width: 850px) {
+        .hero,
+        .labgrid,
+        .cols {
+          grid-template-columns: 1fr;
+          gap: 26px;
+        }
+        .labgrid {
+          gap: 0;
+        }
+        .hero,
+        section {
+          padding: 40px 0;
+        }
+        .result {
+          border-left: 0;
+          border-top: 1px solid var(--line);
+        }
+        .trail {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 24px;
+        }
+        .trail li + li {
+          margin: 0;
+        }
+        .trail li:before {
+          display: none;
+        }
+        .axis {
+          grid-template-columns: 1fr;
+          gap: 4px;
+        }
+        .axis i {
+          transform: rotate(90deg);
+          line-height: 1;
+        }
+        .race {
+          padding: 22px;
+        }
+        .notice {
+          grid-template-columns: 1fr;
+          gap: 4px;
+        }
+      }
+      @media (max-width: 550px) {
+        .trail,
+        .pair {
+          grid-template-columns: 1fr;
+        }
+        .graph {
+          padding: 25px;
+        }
+        .hero {
+          padding-top: 34px;
+        }
+        .brand span {
+          font-size: 13px;
+        }
+        nav {
+          gap: 15px;
+          flex-wrap: wrap;
+        }
+        body {
+          font-size: 16px;
+        }
+        .hero .intro {
+          font-size: 17px;
+        }
+        .modes button {
+          padding: 9px 13px;
+        }
+        .form,
+        .result {
+          min-width: 0;
+        }
+        .wrap {
+          width: 91%;
+        }
+        .matrix {
+          margin-right: -4vw;
+        }
+        td,
+        th {
+          padding: 12px 10px;
+        }
+        .input-title {
+          margin: 0;
+        }
+      }
+      @media print {
+        body {
+          background: white;
+          font-size: 11pt;
+        }
+        nav,
+        button,
+        .modes {
+          display: none !important;
+        }
+        body:not(.technical) .dev,
+        .dev {
+          display: block !important;
+        }
+        section,
+        .hero {
+          padding: 20px 0;
+        }
+        .wrap {
+          width: 100%;
+        }
+        .labgrid,
+        .graph,
+        .race,
+        table,
+        article,
+        details {
+          break-inside: avoid;
+        }
+        * {
+          print-color-adjust: exact;
+        }
+        table {
+          font-size: 10pt;
+        }
+        td,
+        th {
+          padding: 8px 5px;
+        }
+        h1 {
+          font-size: 40pt;
+        }
+        h2 {
+          font-size: 25pt;
+        }
+        .cols {
+          display: block;
+        }
+        .matrix {
+          overflow: visible;
+        }
+      }
+
+      .billing {
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        background: white;
+        margin-top: 27px;
+        overflow: hidden;
+      }
+      .billhead {
+        background: var(--dark);
+        padding: 24px 30px;
+        color: white;
+      }
+      .billhead select {
+        color: var(--ink);
+        font-size: 15px;
+      }
+      .billhead .kicker {
+        margin-bottom: 8px;
+      }
+      .billhead label {
+        font-size: 13px;
+      }
+      .billbody {
+        padding: 10px 30px 24px;
+      }
+      .billrow {
+        display: grid;
+        grid-template-columns: 1.2fr 0.65fr 0.85fr 1.4fr;
+        align-items: center;
+        gap: 14px;
+        min-height: 67px;
+        border-bottom: 1px solid var(--line);
+        font-size: 16px;
+      }
+      .billrow span:first-child {
+        font-weight: 620;
+      }
+      .billrow span:nth-child(2) {
+        font-family: var(--mono);
+      }
+      .billrow span:nth-child(3) {
+        padding: 4px 12px;
+        border-radius: 20px;
+        background: #edf1eb;
+        width: fit-content;
+        font-size: 14px;
+      }
+      .billrow div {
+        display: flex;
+        justify-content: flex-end;
+        gap: 7px;
+        flex-wrap: wrap;
+      }
+      .billrow button:first-child,
+      #billfoot button {
+        background: var(--green);
+        color: white;
+      }
+      .billrow button:hover,
+      #billfoot button:hover {
+        background: #183933;
+        color: white;
+      }
+      #billrows h4 {
+        font: 600 13px var(--mono);
+        letter-spacing: 0.07em;
+        color: var(--green);
+        text-transform: uppercase;
+        margin: 24px 0 7px;
+      }
+      #billrows p {
+        font-size: 15px;
+        color: var(--soft);
+      }
+      #billfoot {
+        margin-top: 20px;
+        font-weight: 650;
+      }
+      .billnote {
+        background: #e8f4e9;
+        padding: 18px 30px;
+        font-size: 15px;
+      }
+      @media (max-width: 750px) {
+        .billhead,
+        .billbody,
+        .billnote {
+          padding: 20px;
+        }
+        .billrow {
+          grid-template-columns: 1fr auto;
+          padding: 15px 0;
+          font-size: 15px;
+        }
+        .billrow span:nth-child(2) {
+          text-align: right;
+        }
+        .billrow div {
+          grid-column: 1/-1;
+          justify-content: flex-start;
+        }
+        .billrow div:empty {
+          display: none;
+        }
+        .billrow span:nth-child(3) {
+          grid-column: 1/-1;
+        }
+        nav {
+          gap: 13px;
+        }
+        .billhead select {
+          width: 100%;
+        }
+      }
+      #personalSettings {
+        background: #f0f6ef;
+        border-bottom: 1px solid var(--line);
+        padding: 22px 30px;
+      }
+      #personalSettings h4 {
+        margin: 0 0 12px;
+        font-size: 17px;
+      }
+      #personalSettings label {
+        font-size: 14px;
+      }
+      .storageFields {
+        display: grid;
+        grid-template-columns: 1fr 1.3fr auto;
+        align-items: end;
+        gap: 14px;
+      }
+      .storageFields > * {
+        min-width: 0;
+      }
+      #connectPrivate {
+        min-height: 48px;
+        color: white;
+        background: var(--green);
+      }
+      #connectPrivate:hover {
+        background: var(--dark);
+      }
+      #privateUrl,
+      .billrow small {
+        font-size: 13px;
+        font-weight: 450;
+        color: var(--soft);
+        display: block;
+        overflow-wrap: anywhere;
+      }
+      #privateUrl {
+        font-family: var(--mono);
+        margin-top: 13px;
+      }
+      #storageHint {
+        font-size: 15px;
+        margin: 6px 0 0;
+      }
+      @media (max-width: 750px) {
+        #personalSettings {
+          padding: 20px;
+        }
+        .storageFields {
+          grid-template-columns: 1fr;
+          gap: 10px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <a class="brand" href="#top"
+          ><svg width="28" height="31" viewBox="0 0 28 31" aria-hidden="true">
+            <path
+              fill="#006552"
+              d="M1 7 14 0l13 7-13 7zM1 11l13 7 13-7v6l-13 7-13-7zM1 21l13 7 13-7v3l-13 7-13-7z"
+            /></svg
+          >Powerhouse <span>Authorization guide</span></a
+        >
+        <nav aria-label="On this page">
+          <a href="#billing">Billing app</a><a href="#lab">Try a rule</a
+          ><a href="#roles">Roles</a><a href="#sync">Revocation</a
+          ><a href="#sources">Resources</a>
+        </nav>
+      </header>
+      <main id="top">
+        <section class="hero">
+          <div>
+            <p class="eyebrow">Field guide &nbsp; / &nbsp; Authorization</p>
+            <h1>Who can approve <em>an expense?</em></h1>
+            <p class="intro">
+              Follow a report from submission to approval. Then try the
+              <a href="#billing">contributor billing app</a> to see why finance
+              and contributors get different views.
+            </p>
+            <div class="modes" role="group" aria-label="Reading mode">
+              <button aria-pressed="true" id="business">Business view</button
+              ><button aria-pressed="false" id="developer">
+                Developer view
+              </button>
+            </div>
+            <p class="note" id="modeHint">
+              Switch to Developer view for API names, code and configuration.
+            </p>
+          </div>
+          <div class="graph">
+            <p class="kicker">A hosted approval</p>
+            <ol class="trail">
+              <li>
+                <b>01</b>Identify the caller<small
+                  >Renown links a wallet to an app key.</small
+                >
+              </li>
+              <li>
+                <b>02</b>Check the host<small
+                  >Switchboard checks access to this report.</small
+                >
+              </li>
+              <li>
+                <b>03</b>Evaluate the signed action<small
+                  >The reactor checks the signer and policy.</small
+                >
+              </li>
+              <li>
+                <b>04</b>Apply the business rule<small
+                  >The reducer checks that the expense is pending.</small
+                >
+              </li>
+            </ol>
+          </div>
+        </section>
+        <section id="lab">
+          <div class="between">
+            <div>
+              <p class="eyebrow">01 &nbsp; / &nbsp; Interactive example</p>
+              <h2>Try a decision</h2>
+            </div>
+            <button id="reset">Reset example ↺</button>
+          </div>
+          <p class="sub">
+            Lea may submit expenses below $500. Eva may approve them while she’s
+            on the reviewers roster. Change one detail and follow the decision.
+          </p>
+          <noscript
+            >Enable JavaScript for the controls. The role table and explanation
+            below also work offline without scripts.</noscript
+          >
+          <div class="labgrid">
+            <div class="form">
+              <div>
+                <label for="actor">Who is asking?</label
+                ><select id="actor">
+                  <option value="lea">Lea · Clerk</option>
+                  <option value="eva">Eva · Reviewer</option>
+                  <option value="sam">Sam · Auditor</option>
+                  <option value="ari">Ari · Policy administrator</option>
+                  <option value="guest">Anonymous visitor</option>
+                </select>
+              </div>
+              <div>
+                <label for="act">What do they want to do?</label
+                ><select id="act">
+                  <option value="submit">Submit an expense</option>
+                  <option value="approve">Approve a pending expense</option>
+                  <option value="read">Read report contents</option>
+                  <option value="edit">Change the report’s grants</option>
+                </select>
+              </div>
+              <div id="money">
+                <label for="amount">Amount in US dollars</label
+                ><input
+                  id="amount"
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value="499.99"
+                  inputmode="decimal"
+                />
+                <div class="presets">
+                  <button data-amount="25.00">$25</button
+                  ><button data-amount="499.99">$499.99</button
+                  ><button data-amount="500.00">$500.00</button>
+                </div>
+              </div>
+              <div id="roster" hidden>
+                <label for="order">Eva’s reviewer access</label
+                ><select id="order">
+                  <option value="active">On the roster</option>
+                  <option value="removed">Removed from the roster</option>
+                  <option value="late">Approval deny after roster allow</option>
+                  <option value="early">
+                    Approval deny before roster allow
+                  </option>
+                </select>
+              </div>
+              <small id="try"
+                >Try the exact limit of $500, then choose Eva and
+                approve.</small
+              >
+            </div>
+            <div
+              class="result"
+              id="result"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <div class="stamp" id="verdict">Allowed</div>
+              <h3 id="answer">Lea can submit $499.99</h3>
+              <p id="why">The amount is below the limit.</p>
+              <dl class="trace">
+                <div>
+                  <dt>Switchboard</dt>
+                  <dd id="host">Lea has write access.</dd>
+                </div>
+                <div>
+                  <dt>Document policy</dt>
+                  <dd id="policy">
+                    The clerk’s rule allows submission below $500.
+                  </dd>
+                </div>
+              </dl>
+              <div class="dev">
+                <strong>Decision trace</strong>
+                <pre id="code"></pre>
+              </div>
+            </div>
+          </div>
+          <p class="note">
+            Teaching model only. This protected report requires sign-in. Named
+            users sign as themselves. All four reactor flags are on, the policy
+            is initialized, and the host has no separate operation restrictions.
+            The controls never contact a server.
+          </p>
+          <div class="notice">
+            <strong>Deployment note</strong>
+            <p>
+              In the reviewed release the four reactor flags default off.
+              Switchboard still uses permission tables. The migration is
+              unfinished. Keep host checks in place and use an isolated reactor
+              for this exercise.
+            </p>
+          </div>
+          <div class="dev">
+            <h3>Trace the actual write</h3>
+            <p>
+              Check the caller in the resolver with
+              <code>assertCanExecuteOperation</code> and use the returned
+              <code>fetchIdentifier</code>. Verify who signs the action. Passing
+              a read subject does not make the server sign as that user. Await
+              <code>handle.readable</code> and inspect
+              <code>job.result?.actions</code> for reducer errors or denials.
+            </p>
+          </div>
+        </section>
+        <section id="billing">
+          <div class="between">
+            <div>
+              <p class="eyebrow">
+                Case study &nbsp; / &nbsp; Contributor billing
+              </p>
+              <h2>My invoices, your payment queue</h2>
+            </div>
+            <button id="restart">Restart billing ↺</button>
+          </div>
+          <p class="sub">
+            Mina and Jon bill the same organization. Each sees only their own
+            invoices. Priya, the finance admin, reviews submissions and manages
+            active payments for both. Drafts stay private.
+            <a href="contributor-billing-architecture.md"
+              >Explore the single-app architecture ↗</a
+            >
+          </p>
+          <p class="note">
+            <strong>Try two devices.</strong> As Mina, connect the example drive
+            and create a sample invoice. Choose Second device and reconnect. The
+            new draft follows you. INV-104 stays on the laptop. Submit the new
+            invoice, then switch to Priya for review.
+          </p>
+          <div class="billing">
+            <div class="billhead">
+              <div class="between">
+                <div>
+                  <div class="kicker">Billing workspace</div>
+                  <h3 id="viewTitle">My invoices</h3>
+                </div>
+                <div>
+                  <label for="person">View as</label
+                  ><select id="person">
+                    <option value="mina">Mina · Contributor</option>
+                    <option value="jon">Jon · Contributor</option>
+                    <option value="priya">Priya · Finance admin</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div id="personalSettings">
+              <h4>Settings / Personal Switchboard</h4>
+              <div class="storageFields">
+                <div>
+                  <label for="device">Signed in on</label
+                  ><select id="device">
+                    <option value="laptop">Laptop</option>
+                    <option value="second">Second device</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="destination">Save new drafts to</label
+                  ><select id="destination">
+                    <option value="local">This device only</option>
+                    <option value="personal">Personal Switchboard</option>
+                  </select>
+                </div>
+                <button id="connectPrivate">Connect example drive</button>
+              </div>
+              <span id="privateUrl"></span>
+              <p id="storageHint"></p>
+            </div>
+            <div class="billbody">
+              <div id="billrows"></div>
+              <div id="billfoot"></div>
+            </div>
+            <div class="billnote" role="status" id="next"></div>
+          </div>
+          <p class="note">
+            Offline simulation with fictional records and instant sync. No
+            server or payment provider is contacted. As Priya, accept, schedule
+            and record a transfer. Switch back to Mina to confirm receipt.
+          </p>
+          <p>
+            <strong>One app, three locations.</strong> Local drafts stay on the
+            device. A personal Switchboard keeps a private copy for other
+            devices you connect. Sign in with the same Renown identity and
+            reconnect the drive using its trusted URL. Submit sends a separate
+            copy and selected files to the organization. Finance has no access
+            to the private drive.
+          </p>
+          <div class="cols">
+            <article>
+              <div class="num">Privacy rule</div>
+              <h3>One invoice per document</h3>
+              <p>
+                Bind each invoice to the verified contributor when it is
+                created. Check that binding on every list, direct link, receipt,
+                PDF and export. A contributor can edit their details but cannot
+                change who owns access.
+              </p>
+              <p>
+                Restrict data on the server. Hiding another person’s row after
+                downloading the whole list would still expose it.
+              </p>
+            </article>
+            <article>
+              <div class="num">Finance rule</div>
+              <h3>Submission starts review</h3>
+              <p>
+                Priya sees submitted invoices in review. Accepted invoices enter
+                the payment queue. Scheduled, sent and disputed payments stay in
+                that queue. Returned invoices go back for correction.
+              </p>
+              <p>
+                Sending and receiving are separate events. After confirmation
+                the invoice leaves Priya’s active queue and stays in the
+                contributor’s history.
+              </p>
+            </article>
+          </div>
+          <div class="dev">
+            <h3>Route each document to its own drive</h3>
+            <p>
+              Use a full local reactor with a sync manager. Verify the personal
+              host before authenticated discovery, then register the existing
+              drive with <code>addRemoteDrive</code>. Check the canonical drive
+              ID, write access and file delivery. Keep account caches isolated.
+              Disconnect stops sync and leaves remote data intact. Handle local
+              cache removal separately. A new device needs the drive URL and its
+              own valid credentials.
+            </p>
+            <h3>Build this on powerhouse/invoice v2</h3>
+            <p>
+              The existing package supplies the model, editor and integrations.
+              The role rules and inboxes shown here are a proposed extension.
+              Use a protected document per invoice, a server-controlled
+              contributor binding and an organization-scoped finance role. Keep
+              finance separate from Switchboard’s <code>ADMINS</code>. Exclude
+              generic <code>EDIT_STATUS</code> and payment edits from
+              contributor rights.
+            </p>
+            <pre>
+DRAFT or REJECTED  → ISSUE               → ISSUED
+ISSUED             → REJECT              → REJECTED
+ISSUED             → ACCEPT              → ACCEPTED
+ACCEPTED           → SCHEDULE_PAYMENT    → PAYMENTSCHEDULED
+PAYMENTSCHEDULED   → REGISTER_PAYMENT_TX → PAYMENTSENT
+PAYMENTSENT        → CONFIRM_PAYMENT     → PAYMENTRECEIVED</pre>
+            <p>
+              Inspect <code>v2/modules/transitions.ts</code> for valid edges and
+              <code>general.ts</code> for other operations. At
+              <code>subgraphs/invoice-addon</code>, authorize the finance
+              instruction against the canonical invoice and approved revision
+              before making a provider request. Derive payment details from
+              validated state. Reserve a unique attempt and reconcile provider
+              evidence before recording a transfer.
+            </p>
+            <p>
+              The browser simulation contains all fictional rows. In production,
+              enforce access before returning rows, totals or attachment bytes.
+              For permanently private draft history, publish a separate
+              submission snapshot.
+              <a
+                href="powerhouse-authorization/references/authorization.md#contributor-billing-app"
+                >Read the implementation and grant examples ↗</a
+              >
+            </p>
+          </div>
+        </section>
+        <section id="roles">
+          <p class="eyebrow">02 &nbsp; / &nbsp; Access matrix</p>
+          <h2>Who gets which rights?</h2>
+          <p class="sub">
+            These are the starting rules. Each column represents a separate
+            product decision. The table stays fixed as you experiment above.
+          </p>
+          <div
+            class="matrix"
+            role="region"
+            aria-label="Default expense report access"
+            tabindex="0"
+          >
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Person</th>
+                  <th scope="col">Host grant</th>
+                  <th scope="col">Read contents</th>
+                  <th scope="col">Submit</th>
+                  <th scope="col">Approve</th>
+                  <th scope="col">Edit grants</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Lea · Clerk</th>
+                  <td>Write</td>
+                  <td>Yes</td>
+                  <td>Below $500</td>
+                  <td>No</td>
+                  <td>No</td>
+                </tr>
+                <tr>
+                  <th scope="row">Eva · Reviewer</th>
+                  <td>Write</td>
+                  <td>Yes</td>
+                  <td>No</td>
+                  <td>Yes</td>
+                  <td>No</td>
+                </tr>
+                <tr>
+                  <th scope="row">Sam · Auditor</th>
+                  <td>Read</td>
+                  <td>Yes</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>No</td>
+                </tr>
+                <tr>
+                  <th scope="row">Ari · Administrator</th>
+                  <td>Admin</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>Yes</td>
+                </tr>
+                <tr>
+                  <th scope="row">Visitor</th>
+                  <td>None</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>No</td>
+                  <td>No</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="note">
+            Ari can assign new rights, including to Ari. Treat that power as
+            sensitive even though the current policy withholds report contents.
+          </p>
+          <div class="cols">
+            <article>
+              <div class="num">Host permissions</div>
+              <h3>Can you use this report here?</h3>
+              <p>
+                Switchboard is the server. It can allow everyone, limit checks
+                to listed administrators or consult document permissions. On a
+                protected drive, read and write grants can reach its children.
+              </p>
+              <p>
+                An operation with its own permission rows follows a separate
+                rule. Removing the last row restores the ordinary write rule.
+                That change could let every clerk with write access pass the
+                host’s approval check.
+              </p>
+              <div class="dev">
+                <code>OPEN</code> is the default.
+                <code>AUTH_ENABLED=true</code> selects <code>ADMIN_ONLY</code>.
+                Add <code>DOCUMENT_PERMISSIONS_ENABLED=true</code> for
+                per-document checks. Without protection on the document or any
+                ancestor, ordinary host reads and writes pass for callers who
+                reach the resolver. <code>DEFAULT_PROTECTION</code> fills
+                missing protection rows.
+                <code>REQUIRE_AUTHENTICATED_CALLER</code> separately controls
+                anonymous admission.
+              </div>
+            </article>
+            <article>
+              <div class="num">Replicated policy</div>
+              <h3>What may this signer do?</h3>
+              <p>
+                The reactor stores a document’s rules alongside its history.
+                Before initialization there is no restriction from this policy.
+                Once initialized, an ordinary action needs a matching allow. The
+                last matching rule decides.
+              </p>
+              <p>
+                Choose Eva above and try the two deny positions. A deny after
+                the roster allow stops approval. Move it before that same allow
+                and Eva can approve again.
+              </p>
+              <div class="dev">
+                Use <code>initializeAuth</code> once, then
+                <code>setGrant</code>, <code>moveGrant</code> or
+                <code>removeGrant</code>. Replacing an ID preserves its
+                position. Keep a reachable administrator for
+                <code>SET_GRANT</code> on <code>auth</code>. The bound creator
+                key has special authority on that scope.
+                <pre>
+{
+  "id": "review",
+  "description": "Reviewers approve expenses",
+  "effect": "allow",
+  "principal": { "group": "reviewers-document-id" },
+  "capability": {
+    "can": "execute", "scope": "global",
+    "operation": ["APPROVE_EXPENSE"]
+  }
+}</pre>
+              </div>
+            </article>
+          </div>
+        </section>
+        <section>
+          <p class="eyebrow">03 &nbsp; / &nbsp; Visibility</p>
+          <h2>What leaves the server?</h2>
+          <div class="cols">
+            <article>
+              <h3>Approval can reveal the report</h3>
+              <p>
+                A scope is a part of a document. Eva’s approval rule also lets
+                her read the whole expense scope. Suspending approval with a
+                later execute deny leaves that read intact. Removing her from
+                the roster takes both away in this example.
+              </p>
+              <p>
+                The policy and metadata remain visible to document holders. A
+                referenced group’s roster can become visible to readers of the
+                report. Plan for that disclosure when naming a group.
+              </p>
+              <div class="dev">
+                The client filters domain scopes such as <code>global</code> and
+                <code>local</code>. Denied scopes can be absent.
+                <code>auth</code> and <code>document</code> stay visible to
+                holders. A read has no action input, so Lea needs an explicit
+                read grant in addition to the conditional submission rule.
+              </div>
+            </article>
+            <article>
+              <h3>A total can require different rights</h3>
+              <p>
+                Sam may inspect every expense here. If an auditor should see
+                only a total, provide a separately authorized summary. Sending
+                every expense to the browser and hiding the rows gives the
+                browser the data.
+              </p>
+              <p>
+                Check downloads, search, attachments and notifications too. A
+                subscription may stay connected while the server silently
+                withholds changes to a protected report.
+              </p>
+              <div class="dev">
+                Apply host filters before pagination or aggregation. Host SQL
+                visibility does not include replicated policy. For
+                caller-visible rows also check the source scope. Use the
+                authorized attachment service. Read as the caller, including an
+                explicit anonymous subject when appropriate.
+                <pre>
+const h = await subgraph.assertCanRead(id, request)
+const u = request.user
+const subject = u ? { address: u.address, key: u.appKey } : {}
+const doc = await request.clients.read.get(
+  h.fetchIdentifier, { subject, branch: "main" }
+)
+// Check doc.state.global before exposing it.</pre>
+              </div>
+            </article>
+          </div>
+        </section>
+        <section id="sync">
+          <p class="eyebrow">04 &nbsp; / &nbsp; Offline work</p>
+          <h2>What if access changes mid-approval?</h2>
+          <p class="sub">
+            Eva approves offline. Ari removes the report’s reviewer grant on a
+            second replica. Both changes succeed locally. After sync each
+            replica evaluates the approval at its position in the merged
+            history.
+          </p>
+          <div class="race">
+            <div class="between">
+              <div class="kicker">Merged history · separate example</div>
+              <button id="swap">Reverse the order ⇄</button>
+            </div>
+            <div aria-live="polite" aria-atomic="true">
+              <div class="axis">
+                <div>
+                  <time>10:00:01</time><strong id="first">Grant removed</strong>
+                </div>
+                <i aria-hidden="true">→</i>
+                <div>
+                  <time>10:00:02</time><strong id="second">Eva approves</strong>
+                </div>
+                <i aria-hidden="true">→</i>
+                <div>
+                  <span>After sync</span><strong id="final">Pending</strong>
+                </div>
+              </div>
+              <p id="raceWhy">
+                The grant was gone when the approval took place. Both replicas
+                keep the refusal in history and the effective report returns to
+                pending.
+              </p>
+            </div>
+            <div class="dev">
+              With equivalent policy, trust and history, replicas can
+              re-evaluate a previous result. A denied operation can carry
+              <code>deniedReason</code>. At equal timestamps an auth operation
+              precedes a domain operation. A roster membership edit is itself a
+              domain operation. Policy stream timestamps must strictly increase.
+            </div>
+          </div>
+          <p class="note">
+            Revoking read access stops future delivery through that route. It
+            cannot recall yesterday’s export. For irreversible steps such as
+            reimbursement, agree how to handle a corrected approval before
+            automating payment.
+          </p>
+        </section>
+        <section>
+          <p class="eyebrow">05 &nbsp; / &nbsp; Review checklist</p>
+          <h2>Before you ship</h2>
+          <ol class="checklist">
+            <li>
+              List who can view, submit, approve and change access. Decide
+              explicitly whether someone may approve their own expense.
+            </li>
+            <li>
+              Test the exact threshold and one cent below. Check the same action
+              through the API with the button hidden.
+            </li>
+            <li>
+              Remove a reviewer, then try the old screen, a fresh read, a
+              download and an offline approval. Verify the roster itself is
+              protected.
+            </li>
+            <li>
+              Test both an ordinary employee and an administrator. Verify who
+              can recover control if the policy owner loses a key.
+            </li>
+          </ol>
+          <div class="dev">
+            <h3>Developer checklist</h3>
+            <p>
+              Inspect the effective flags in each replica, including Connect
+              workers. The dependency order is
+              <code
+                >documentDecisions → authEnforcement → authGroups →
+                authConditions</code
+              >. Missing features skip dependent rules, including denies. Check
+              the verified action signer, branch and input against the caller
+              used for preflight.
+            </p>
+            <pre>
+const check = useCanExecute(reportId, [{
+  scope: "global", type: "SUBMIT_EXPENSE",
+  input: { id, memo, amountCents }
+}], "main")
+const denied = check.status === "ready" &amp;&amp; check.anyDenied</pre>
+            <p>
+              Import the hook from <code>@powerhousedao/reactor-browser</code>.
+              Unsupported means no prediction. Refresh after roster changes.
+              Catch write failures and check the individual outcomes, even after
+              an allow.
+            </p>
+          </div>
+          <details>
+            <summary>Why can a signed-in user still be refused?</summary>
+            <p>
+              Sign-in establishes identity. Host policy checks access, the
+              reactor verifies a trusted signature and applies enabled rules,
+              and the reducer checks the change itself. Even an authorized
+              reviewer cannot approve an already approved expense in this model.
+            </p>
+          </details>
+          <details>
+            <summary>When do roles belong in the document model?</summary>
+            <p>
+              Some products make joining a team or becoming an officer part of
+              their business history. A model can enforce those roles in its
+              reducer using a trusted signer. Protect the first administrator
+              and the last remaining one. Add read checks separately.
+            </p>
+          </details>
+          <details>
+            <summary>Does a disabled button enforce a rule?</summary>
+            <p>
+              No. The screen can predict a result, but policy may change before
+              a click. A direct request also skips the screen. Check the write
+              at submission and show a useful refusal if the prediction has gone
+              stale.
+            </p>
+          </details>
+        </section>
+        <section id="sources">
+          <p class="eyebrow">06 &nbsp; / &nbsp; Resources</p>
+          <h2>Keep exploring</h2>
+          <div class="links">
+            <a
+              class="primary"
+              href="powerhouse-authorization/references/authorization.md"
+              >Read the Markdown guide ↗</a
+            ><a class="primary" href="powerhouse-authorization/SKILL.md"
+              >Open the agent skill ↗</a
+            ><a class="primary" href="contributor-billing-architecture.md"
+              >Billing architecture ↗</a
+            >
+          </div>
+          <div class="links">
+            <a href="https://github.com/powerhouse-inc/recipes#authorization"
+              >All authorization recipes</a
+            ><a
+              href="https://github.com/powerhouse-inc/invoice/tree/dc7c19fe5cf05ce306182e80b323a41e6dbd3fac/document-models/invoice/v2"
+              >Invoice model v2</a
+            ><a
+              href="https://github.com/powerhouse-inc/recipes/tree/main/scoped-reads"
+              >Scoped reads</a
+            ><a
+              href="https://github.com/powerhouse-inc/recipes/tree/main/revocation-race"
+              >Revocation race</a
+            ><a
+              href="https://github.com/powerhouse-inc/powerhouse/blob/e61aebf3ee3d436f08bb2bff1ad41fc8566247de/docs/specs/auth-scope.md"
+              >Auth scope design</a
+            ><a
+              href="https://github.com/powerhouse-inc/powerhouse/blob/e61aebf3ee3d436f08bb2bff1ad41fc8566247de/docs/HANDOFF.md"
+              >Migration status</a
+            >
+          </div>
+        </section>
+      </main>
+      <footer class="between">
+        <p>
+          Reviewed 15 December 2026 · Powerhouse e61aebf · Recipes 7616529 ·
+          Invoice dc7c19f
+        </p>
+        <a href="#top">Back to top ↑</a>
+      </footer>
+    </div>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      function view(dev) {
+        document.body.classList.toggle("technical", dev);
+        $("business").setAttribute("aria-pressed", String(!dev));
+        $("developer").setAttribute("aria-pressed", String(dev));
+        $("modeHint").textContent = dev
+          ? "Developer notes and API examples are visible throughout."
+          : "Switch to Developer view for API names, code and configuration.";
+      }
+      $("developer").onclick = () => view(true);
+      $("business").onclick = () => view(false);
+      const roles = {
+        lea: ["Lea", "WRITE"],
+        eva: ["Eva", "WRITE"],
+        sam: ["Sam", "READ"],
+        ari: ["Ari", "ADMIN"],
+        guest: ["A visitor", "NONE"],
+      };
+      const types = {
+        read: "read global",
+        approve: "APPROVE_EXPENSE",
+        submit: "SUBMIT_EXPENSE",
+        edit: "SET_GRANT",
+      };
+      function decide() {
+        const actor = $("actor").value,
+          action = $("act").value,
+          order = $("order").value;
+        const [name, level] = roles[actor],
+          read = action === "read",
+          submit = action === "submit",
+          approve = action === "approve";
+        $("money").hidden = !submit;
+        $("roster").hidden = actor !== "eva";
+        $("try").textContent =
+          actor === "eva"
+            ? "Compare reading and approving with the same deny."
+            : "Try the exact limit of $500, then choose Eva and approve.";
+        const amount = $("amount").valueAsNumber,
+          cents = Math.round(amount * 100);
+        const valid =
+          !submit ||
+          ($("amount").validity.valid &&
+            Number.isSafeInteger(cents) &&
+            cents > 0);
+        const money =
+          valid && submit
+            ? amount.toLocaleString("en-US", {
+                style: "currency",
+                currency: "USD",
+              })
+            : "";
+        const verb = {
+          read: "read the report",
+          approve: "approve",
+          edit: "edit grants",
+          submit: "submit " + money,
+        }[action];
+        const host =
+          level === "ADMIN" || level === "WRITE" || (read && level === "READ");
+        let why =
+            "No matching rule grants this action. The initialized policy defaults to deny.",
+          rule = "No applicable grant",
+          ok = false;
+        if (!valid) {
+          why =
+            "Enter a positive amount in dollars with up to two decimal places.";
+          rule = "No candidate";
+        } else if (!host) {
+          why =
+            actor === "guest"
+              ? "This workspace requires sign-in. A verified identity is needed before the report check."
+              : "Sam’s host permission covers reading only.";
+          rule = "Not evaluated";
+        } else if (actor === "lea" && read) {
+          ok = true;
+          why =
+            "Lea has a separate read grant. The submission rule needs an amount, which a read does not carry.";
+          rule = "clerk-read";
+        } else if (actor === "lea" && submit) {
+          ok = cents < 50000;
+          why = ok
+            ? "The amount is below the $500 limit."
+            : "The rule requires less than $500. Exactly $500 is already outside the limit.";
+          rule = ok ? "clerk-submit" : "clerk-submit did not match";
+        } else if (actor === "eva" && (approve || read)) {
+          if (order === "removed") {
+            why =
+              "Eva no longer belongs to the roster. Her host row remains, but there is no matching reviewer allow.";
+          } else if (read) {
+            ok = true;
+            why =
+              "The roster’s approval allow also permits reading this scope. An approval deny only stops execution.";
+            rule = "review → scope read";
+          } else if (order === "late") {
+            why = "The approval deny comes after the roster allow, so it wins.";
+            rule = "review → hold-eva";
+          } else {
+            ok = true;
+            why =
+              order === "early"
+                ? "The roster allow comes after the individual deny, so the allow wins."
+                : "Eva is a current roster member. The expense is still pending.";
+            rule = order === "early" ? "hold-eva → review" : "review";
+          }
+        } else if (actor === "sam" && read) {
+          ok = true;
+          why =
+            "An explicit read grant lets Sam inspect expenses without changing them.";
+          rule = "audit";
+        } else if (actor === "ari" && action === "edit") {
+          ok = true;
+          why = "Ari has an explicit grant to maintain the report’s policy.";
+          rule = "policy-admin";
+        } else if (actor === "ari") {
+          why =
+            "Ari administers the policy. No current grant covers the expense contents or business actions.";
+        }
+        $("result").dataset.ok = String(ok);
+        $("verdict").textContent = !valid
+          ? "Input needed"
+          : ok
+            ? "Allowed"
+            : "Refused";
+        $("answer").textContent = !valid
+          ? "Check the amount"
+          : name + (ok ? " can " : " cannot ") + verb;
+        $("why").textContent = why;
+        $("host").textContent = !valid
+          ? "Waiting for valid input."
+          : actor === "guest"
+            ? "Sign-in required."
+            : level +
+              " · " +
+              (host
+                ? "The host check passes."
+                : "The host check refuses this change.");
+        $("policy").textContent =
+          !valid || !host
+            ? "No policy decision needed."
+            : rule + " · " + (ok ? "Allowed" : "Denied");
+        $("code").textContent = [
+          "host = " + level,
+          "scope = " + (action === "edit" ? "auth" : "global"),
+          "request = " + types[action],
+          ...(submit && valid ? ["amountCents = " + cents] : []),
+          "policy = " + rule,
+        ].join("\n");
+      }
+      for (const id of ["actor", "act", "order", "amount"])
+        $(id).oninput = decide;
+      document.querySelectorAll("[data-amount]").forEach(
+        (b) =>
+          (b.onclick = () => {
+            $("amount").value = b.dataset.amount;
+            decide();
+          }),
+      );
+      $("reset").onclick = () => {
+        $("actor").value = "lea";
+        $("act").value = "submit";
+        $("order").value = "active";
+        $("amount").value = "499.99";
+        decide();
+      };
+      document.querySelectorAll("td").forEach((td) => {
+        if (["Yes", "Below $500"].includes(td.textContent))
+          td.className = "yes";
+        if (td.textContent === "No") td.className = "no";
+      });
+      let reversed = false;
+      const initial = $("raceWhy").textContent;
+      $("swap").onclick = () => {
+        reversed = !reversed;
+        $("first").textContent = reversed ? "Eva approves" : "Grant removed";
+        $("second").textContent = reversed ? "Grant removed" : "Eva approves";
+        $("final").textContent = reversed ? "Approved" : "Pending";
+        $("raceWhy").textContent = reversed
+          ? "Eva held the grant at the time of approval. Both replicas keep the approval. The later removal stops future approvals."
+          : initial;
+      };
+      decide();
+      const states = {
+        DRAFT: "Draft",
+        ISSUED: "In review",
+        REJECTED: "Returned",
+        ACCEPTED: "Accepted",
+        PAYMENTSCHEDULED: "Scheduled",
+        PAYMENTSENT: "Sent",
+        PAYMENTRECEIVED: "Received",
+        PAYMENTISSUE: "Issue",
+      };
+      const paymentStates = [
+        "ACCEPTED",
+        "PAYMENTSCHEDULED",
+        "PAYMENTSENT",
+        "PAYMENTISSUE",
+      ];
+      const names = { mina: "Mina", jon: "Jon", priya: "Priya" };
+      const steps = {
+        DRAFT: [["Submit", "ISSUED"]],
+        REJECTED: [["Correct & resubmit", "ISSUED"]],
+        ISSUED: [
+          ["Accept", "ACCEPTED"],
+          ["Return", "REJECTED"],
+        ],
+        ACCEPTED: [["Schedule", "PAYMENTSCHEDULED"]],
+        PAYMENTSCHEDULED: [["Record transfer", "PAYMENTSENT"]],
+        PAYMENTSENT: [["Confirm receipt", "PAYMENTRECEIVED"]],
+      };
+      const usd = (amount) =>
+        amount.toLocaleString("en-US", {
+          style: "currency",
+          currency: "USD",
+          maximumFractionDigits: 0,
+        });
+      let drafts, invoices, nextId, connections;
+      function currentConnection() {
+        const key = $("person").value + "/" + $("device").value;
+        return (connections[key] ??= {
+          connected: false,
+          destination: "local",
+        });
+      }
+      function startBilling() {
+        connections = {};
+        $("device").value = "laptop";
+        drafts = [
+          {
+            owner: "mina",
+            id: 104,
+            amount: 1200,
+            status: "DRAFT",
+            source: "laptop",
+          },
+          {
+            owner: "jon",
+            id: 206,
+            amount: 425,
+            status: "DRAFT",
+            source: "laptop",
+          },
+        ];
+        invoices = [
+          {
+            owner: "jon",
+            id: 205,
+            amount: 850,
+            status: "ACCEPTED",
+            submissionId: "org-205",
+            revision: 1,
+          },
+        ];
+        nextId = 300;
+        $("person").value = "mina";
+        renderBilling();
+      }
+      function renderBilling(msg) {
+        const person = $("person").value,
+          admin = person === "priya";
+        const device = $("device").value,
+          connection = currentConnection();
+        $("personalSettings").hidden = admin;
+        $("destination").options[1].disabled = !connection.connected;
+        $("destination").value = connection.destination;
+        $("connectPrivate").textContent = connection.connected
+          ? "Disconnect this device"
+          : "Connect example drive";
+        $("privateUrl").textContent =
+          "https://" + person + ".example/d/private-billing";
+        $("storageHint").textContent = connection.connected
+          ? "Connected as " +
+            names[person] +
+            ". " +
+            (connection.destination === "personal"
+              ? "New drafts sync privately."
+              : "New drafts will stay on this device.") +
+            " Existing drafts keep their location."
+          : "Drive disconnected. Sign-in gives you access to your submissions. Connect your personal drive to see synced drafts.";
+        const available = drafts.filter(
+          (inv) =>
+            inv.owner === person &&
+            !inv.submissionId &&
+            (inv.source === device ||
+              (connection.connected && inv.source === "personal")),
+        );
+        const mine = [
+          ...available,
+          ...invoices.filter((inv) => inv.owner === person),
+        ];
+        const review = invoices.filter((inv) => inv.status === "ISSUED");
+        const queue = invoices.filter((inv) =>
+          paymentStates.includes(inv.status),
+        );
+        const rows = $("billrows"),
+          foot = $("billfoot");
+        rows.replaceChildren();
+        foot.replaceChildren();
+        $("viewTitle").textContent = admin ? "Finance inbox" : "My invoices";
+        function showGroup(label, items) {
+          const title = document.createElement("h4");
+          title.textContent = label + " · " + items.length;
+          rows.append(title);
+          if (!items.length) {
+            const empty = document.createElement("p");
+            empty.textContent = "No invoices here.";
+            rows.append(empty);
+          }
+          for (const inv of items) {
+            const line = document.createElement("div");
+            line.className = "billrow";
+            for (const text of [
+              "INV-" + inv.id + " · " + names[inv.owner],
+              usd(inv.amount),
+              states[inv.status],
+            ]) {
+              const span = document.createElement("span");
+              span.textContent = text;
+              line.append(span);
+            }
+            const locationLabel = document.createElement("small");
+            locationLabel.textContent =
+              inv.source === "personal"
+                ? "Personal · synced"
+                : inv.source
+                  ? "This device only"
+                  : "Organization copy";
+            line.firstChild.append(locationLabel);
+            const cmds = document.createElement("div");
+            const isFinanceAction = [
+              "ISSUED",
+              "ACCEPTED",
+              "PAYMENTSCHEDULED",
+            ].includes(inv.status);
+            if (admin === isFinanceAction)
+              for (const [text, status] of steps[inv.status] || []) {
+                const btn = document.createElement("button");
+                btn.textContent = text;
+                btn.setAttribute("aria-label", text + " INV-" + inv.id);
+                btn.onclick = () => {
+                  if (inv.status === "DRAFT") {
+                    const submissionId = "org-" + inv.id;
+                    invoices.unshift({
+                      owner: person,
+                      id: inv.id,
+                      amount: inv.amount,
+                      status,
+                      submissionId,
+                      revision: 1,
+                    });
+                    inv.submissionId = submissionId;
+                  } else {
+                    if (inv.status === "REJECTED") inv.revision++;
+                    inv.status = status;
+                  }
+                  renderBilling(
+                    "INV-" +
+                      inv.id +
+                      " · " +
+                      states[status] +
+                      ". " +
+                      ({
+                        ISSUED:
+                          "The organization received a separate copy. Switch to Priya to review.",
+                        REJECTED: "The contributor can correct and resubmit.",
+                        ACCEPTED: "Ready to schedule in this example.",
+                        PAYMENTSCHEDULED:
+                          "No funds have moved. Record a transfer only after confirmation from the provider.",
+                        PAYMENTSENT:
+                          "Switch to " +
+                          names[inv.owner] +
+                          " to confirm receipt.",
+                        PAYMENTRECEIVED: "The invoice remains in your history.",
+                      }[status] || ""),
+                  );
+                };
+                cmds.append(btn);
+              }
+            line.append(cmds);
+            rows.append(line);
+          }
+        }
+        if (admin) {
+          showGroup("Review", review);
+          showGroup("Payment queue", queue);
+          foot.textContent =
+            "Active payment queue total · " +
+            usd(queue.reduce((total, x) => total + x.amount, 0));
+        } else {
+          showGroup(names[person] + "’s invoices", mine);
+          const add = document.createElement("button");
+          add.textContent = "+ Create sample invoice";
+          add.onclick = () => {
+            const id = nextId++;
+            drafts.unshift({
+              owner: person,
+              id,
+              amount: 600,
+              status: "DRAFT",
+              source:
+                connection.destination === "personal" ? "personal" : device,
+            });
+            renderBilling(
+              "INV-" + id + " created. Only you can see this draft.",
+            );
+          };
+          foot.append(add);
+        }
+        $("next").textContent =
+          msg ||
+          (admin
+            ? "Review includes submissions from both contributors. The total excludes drafts and items still under review."
+            : names[person] +
+              " sees only their own documents. Submit a draft to share it with finance.");
+      }
+      $("person").onchange = () => renderBilling();
+      $("device").onchange = () => renderBilling();
+      $("destination").onchange = () => {
+        currentConnection().destination = $("destination").value;
+        renderBilling("The new location applies to future drafts only.");
+      };
+      $("connectPrivate").onclick = () => {
+        const connection = currentConnection();
+        connection.connected = !connection.connected;
+        connection.destination = connection.connected ? "personal" : "local";
+        renderBilling(
+          connection.connected
+            ? "Personal drive connected. Create a draft to try private sync."
+            : "Disconnected on this device. Synced drafts remain on your personal Switchboard.",
+        );
+      };
+      $("restart").onclick = startBilling;
+      startBilling();
+    </script>
+  </body>
+</html>

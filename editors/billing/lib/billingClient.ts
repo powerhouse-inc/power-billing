@@ -99,7 +99,10 @@ function parseTrustedSwitchboardUrl(
     return null;
   }
 
-  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback)) {
+  if (
+    parsed.protocol !== "https:" &&
+    !(parsed.protocol === "http:" && loopback)
+  ) {
     return null;
   }
 
@@ -173,7 +176,11 @@ export function deriveBillingEndpoint(
     };
   }
 
-  if (parsedLocated && parsedSynced && parsedLocated.origin !== parsedSynced.origin) {
+  if (
+    parsedLocated &&
+    parsedSynced &&
+    parsedLocated.origin !== parsedSynced.origin
+  ) {
     return {
       ok: false,
       error: {
@@ -235,10 +242,7 @@ export function deriveBillingEndpoint(
   };
 }
 
-export type FetchLike = (
-  input: string,
-  init: RequestInit,
-) => Promise<Response>;
+export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 export type TokenProvider = () => Promise<string | undefined>;
 
@@ -469,8 +473,7 @@ export class BillingApiClient {
           },
         };
       }
-      const isAbort =
-        err instanceof DOMException && err.name === "AbortError";
+      const isAbort = err instanceof DOMException && err.name === "AbortError";
       return {
         ok: false,
         error: {

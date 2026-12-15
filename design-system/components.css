@@ -1,0 +1,324 @@
+.billing,
+.billing * {
+  box-sizing: border-box;
+}
+.billing {
+  font: 400 var(--bl-body)/1.5 var(--bl-font);
+  color: var(--bl-text);
+  -webkit-font-smoothing: antialiased;
+  overflow-wrap: anywhere;
+}
+.billing :where(h1, h2, h3, p, dl, dd) {
+  margin: 0;
+}
+.billing :where(h1, h2, h3) {
+  font-weight: 640;
+  letter-spacing: -0.035em;
+  line-height: 1.24;
+  text-wrap: balance;
+}
+.billing h1 {
+  font-size: var(--bl-heading);
+}
+.billing h2 {
+  font-size: var(--bl-title);
+}
+.billing h3 {
+  font-size: var(--bl-lead);
+}
+.billing :where(input, button, select, textarea) {
+  font: inherit;
+  color: inherit;
+  min-width: 0;
+}
+.billing button {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--bl-fast),
+    color var(--bl-fast);
+}
+.billing button:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+.billing a {
+  color: var(--bl-link);
+  text-underline-offset: 3px;
+}
+.billing svg.lucide {
+  width: var(--bl-icon, 18px);
+  height: var(--bl-icon, 18px);
+  flex: none;
+  stroke-width: 1.8;
+}
+.billing :focus-visible {
+  outline: 3px solid var(--bl-ring);
+  outline-offset: 2px;
+}
+.billing .bl-muted,
+.bl-note {
+  color: var(--bl-muted);
+  font-size: var(--bl-small);
+}
+.bl-row,
+.bl-between,
+.bl-stack,
+.bl-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--bl-2);
+  min-width: 0;
+}
+.bl-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--bl-4);
+}
+.bl-between,
+.bl-actions {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.bl-actions {
+  justify-content: flex-end;
+  margin-top: var(--bl-2);
+}
+.bl-money {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.billing .bl-btn,
+.bl-segment button,
+.billing .bl-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--bl-2);
+  min-height: var(--bl-control);
+  padding: 0 var(--bl-4);
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  border-radius: var(--bl-radius);
+  line-height: 1.3;
+}
+.billing .bl-btn {
+  border: 1px solid var(--bl-line);
+  background: var(--bl-surface);
+  box-shadow: 0 1px 2px #12182208;
+}
+.billing .bl-btn[data-kind="quiet"] {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding-inline: var(--bl-2);
+  color: var(--bl-muted);
+}
+.billing .bl-btn[aria-label]:has(svg:only-child) {
+  min-width: var(--bl-control);
+  padding: 0;
+}
+.billing .bl-btn:not(:disabled):hover {
+  background: var(--bl-soft);
+  color: var(--bl-text);
+}
+.billing .bl-btn[data-kind="primary"] {
+  background: var(--bl-primary);
+  border-color: transparent;
+  color: var(--bl-on-primary);
+}
+.billing .bl-btn[data-kind="primary"]:hover:not(:disabled) {
+  background: var(--bl-hover);
+  color: var(--bl-on-primary);
+}
+.billing .bl-btn[data-kind="danger"] {
+  background: var(--bl-red-bg);
+  color: var(--bl-red);
+  border-color: transparent;
+}
+.bl-segment {
+  display: flex;
+  align-items: center;
+  background: var(--bl-soft);
+  border-radius: var(--bl-radius);
+  padding: 3px;
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.bl-segment button {
+  border-radius: calc(var(--bl-radius) - 3px);
+  min-height: calc(var(--bl-control) - 6px);
+  color: var(--bl-muted);
+  font-size: var(--bl-small);
+  padding: 0 var(--bl-3);
+}
+.bl-segment button:hover {
+  color: var(--bl-text);
+}
+.bl-segment button[aria-pressed="true"] {
+  background: var(--bl-surface);
+  color: var(--bl-text);
+  box-shadow: 0 1px 4px #17243822;
+}
+.billing label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--bl-small);
+  font-weight: 550;
+}
+.billing
+  :where(input:not([type="checkbox"], [type="radio"]), select, textarea) {
+  background: var(--bl-surface);
+  color: var(--bl-text);
+  font-size: var(--bl-body);
+  font-weight: 400;
+  border-radius: var(--bl-radius);
+  border: 1px solid var(--bl-field);
+  min-height: var(--bl-control);
+  width: 100%;
+  padding: var(--bl-2) var(--bl-3);
+}
+.billing input::placeholder {
+  color: var(--bl-muted);
+}
+.billing .bl-check {
+  display: flex;
+  align-items: center;
+  gap: var(--bl-2);
+  min-height: var(--bl-control);
+  cursor: pointer;
+}
+.bl-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--bl-link);
+  margin: 0;
+}
+.bl-badge,
+.bl-callout {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  background: var(--fill);
+  font-size: var(--bl-caption);
+  font-weight: 550;
+  border-radius: 99px;
+  padding: 4px 10px;
+  white-space: nowrap;
+  --bl-icon: 14px;
+  line-height: 1.4;
+}
+.bl-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--bl-2);
+  white-space: normal;
+  padding: var(--bl-3) var(--bl-4);
+  border-radius: var(--bl-radius);
+  line-height: 1.55;
+  font-size: var(--bl-small);
+  font-weight: 450;
+  --bl-icon: 17px;
+}
+.bl-callout svg {
+  margin-top: 2px;
+}
+.billing [data-tone="slate"] {
+  --ink: var(--bl-slate);
+  --fill: var(--bl-slate-bg);
+}
+.billing [data-tone="green"] {
+  --ink: var(--bl-green);
+  --fill: var(--bl-green-bg);
+}
+.billing [data-tone="amber"] {
+  --ink: var(--bl-amber);
+  --fill: var(--bl-amber-bg);
+}
+.billing [data-tone="purple"] {
+  --ink: var(--bl-purple-ink);
+  --fill: var(--bl-purple-bg);
+}
+.billing [data-tone="red"] {
+  --ink: var(--bl-red);
+  --fill: var(--bl-red-bg);
+}
+.billing [data-tone="blue"] {
+  --ink: var(--bl-blue);
+  --fill: var(--bl-blue-bg);
+}
+.bl-panel,
+.bl-dialog {
+  background: var(--bl-surface);
+  color: var(--bl-text);
+  border: 1px solid var(--bl-line);
+  border-radius: var(--bl-radius-lg);
+  padding: var(--bl-6);
+  min-width: 0;
+}
+.bl-dialog {
+  width: min(500px, calc(100% - 24px));
+  max-width: none;
+  max-height: 92dvh;
+  box-shadow: var(--bl-shadow);
+  animation: bl-open var(--bl-enter) var(--bl-ease);
+}
+.bl-dialog::backdrop {
+  background: var(--bl-overlay);
+}
+.bl-dialog > .bl-between {
+  margin-bottom: var(--bl-4);
+}
+.bl-dialog .bl-between h2 {
+  flex: 1;
+}
+.bl-dialog dt {
+  color: var(--bl-muted);
+}
+.bl-dialog dd {
+  font-weight: 550;
+  text-align: right;
+}
+.bl-properties > div {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr;
+  gap: var(--bl-3);
+  border-bottom: 1px solid var(--bl-line);
+  padding: var(--bl-3) 0;
+}
+@keyframes bl-open {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+}
+@media (max-width: 600px) {
+  .billing {
+    --bl-control: 44px;
+  }
+  .billing input:not([type="checkbox"]),
+  .billing select,
+  .billing textarea {
+    font-size: 1rem;
+  }
+  .bl-actions > .bl-btn {
+    flex: 1 1 auto;
+  }
+  .bl-panel,
+  .bl-dialog {
+    padding: var(--bl-4);
+  }
+}
+@media (pointer: coarse), (max-width: 600px) {
+  .bl-segment button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

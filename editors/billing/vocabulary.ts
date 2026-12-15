@@ -17,7 +17,10 @@ export type Tone = "slate" | "blue" | "purple" | "red" | "amber" | "green";
 
 export type Stage = InvoiceStatus;
 
-export const stages: Record<Stage, readonly [string, Tone, LucideIcon, string]> = {
+export const stages: Record<
+  Stage,
+  readonly [string, Tone, LucideIcon, string]
+> = {
   DRAFT: ["Draft", "slate", FilePenLine, "Private until you submit a copy."],
   ISSUED: [
     "In review",

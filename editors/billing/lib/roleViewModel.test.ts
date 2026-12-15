@@ -7,10 +7,7 @@ import type {
   Workspace,
   WorkspacePhase,
 } from "../../../billing/protocol.js";
-import {
-  buildSubmissionPayload,
-  computeSubmissionKey,
-} from "./draftLinks.js";
+import { buildSubmissionPayload, computeSubmissionKey } from "./draftLinks.js";
 import {
   buildWorkspaceCollections,
   deriveRoleViewModel,
@@ -49,7 +46,9 @@ function makeWorkspace(overrides: {
     directory: roles.includes("admin")
       ? {
           name: "Powerhouse",
-          members: [{ address: overrides.address ?? ALICE, name: "Admin", roles }],
+          members: [
+            { address: overrides.address ?? ALICE, name: "Admin", roles },
+          ],
           active: phase === "active",
           revision: 1,
         }
@@ -132,19 +131,28 @@ describe("deriveRoleViewModel", () => {
 
   it("locks shell search and agent during bootstrap, setup, unconfigured, and admin-only; unlocks when invoices or private drafts are available (D3)", () => {
     expect(
-      deriveRoleViewModel(makeWorkspace({ phase: "unconfigured", canBootstrap: true })).shellLocked,
+      deriveRoleViewModel(
+        makeWorkspace({ phase: "unconfigured", canBootstrap: true }),
+      ).shellLocked,
     ).toBe(true);
     expect(
-      deriveRoleViewModel(makeWorkspace({ phase: "setup", roles: ["admin"] })).shellLocked,
+      deriveRoleViewModel(makeWorkspace({ phase: "setup", roles: ["admin"] }))
+        .shellLocked,
     ).toBe(true);
     expect(
-      deriveRoleViewModel(makeWorkspace({ phase: "unconfigured", canBootstrap: false })).shellLocked,
+      deriveRoleViewModel(
+        makeWorkspace({ phase: "unconfigured", canBootstrap: false }),
+      ).shellLocked,
     ).toBe(true);
     expect(
-      deriveRoleViewModel(makeWorkspace({ phase: "active", roles: ["contributor"] })).shellLocked,
+      deriveRoleViewModel(
+        makeWorkspace({ phase: "active", roles: ["contributor"] }),
+      ).shellLocked,
     ).toBe(false);
     expect(
-      deriveRoleViewModel(makeWorkspace({ phase: "active", roles: ["reviewer"] })).shellLocked,
+      deriveRoleViewModel(
+        makeWorkspace({ phase: "active", roles: ["reviewer"] }),
+      ).shellLocked,
     ).toBe(false);
   });
 
@@ -223,11 +231,11 @@ describe("getSubmissionActions (no self-approval / no self-payment)", () => {
       status: "ISSUED",
       can: ["accept", "reject"],
     });
-    const reviewPerm = getSubmissionActions(
-      ownIssued,
-      ALICE.toUpperCase(),
-      ["contributor", "reviewer", "payments"],
-    );
+    const reviewPerm = getSubmissionActions(ownIssued, ALICE.toUpperCase(), [
+      "contributor",
+      "reviewer",
+      "payments",
+    ]);
     expect(reviewPerm.actions).toEqual([]);
     expect(reviewPerm.selfActionBlocked).toBe(true);
 
@@ -236,11 +244,10 @@ describe("getSubmissionActions (no self-approval / no self-payment)", () => {
       status: "ACCEPTED",
       can: ["schedulePayment"],
     });
-    const payPerm = getSubmissionActions(
-      ownAccepted,
-      ALICE,
-      ["contributor", "payments"],
-    );
+    const payPerm = getSubmissionActions(ownAccepted, ALICE, [
+      "contributor",
+      "payments",
+    ]);
     expect(payPerm.actions).toEqual([]);
     expect(payPerm.selfActionBlocked).toBe(true);
   });
@@ -251,17 +258,13 @@ describe("getSubmissionActions (no self-approval / no self-payment)", () => {
       status: "ISSUED",
       can: ["accept", "reject"],
     });
-    expect(
-      getSubmissionActions(issued, JEROEN, ["reviewer"]),
-    ).toEqual({
+    expect(getSubmissionActions(issued, JEROEN, ["reviewer"])).toEqual({
       actions: ["accept", "reject"],
       selfActionBlocked: false,
     });
 
     // Admin alone gets zero actions even if server list were permissive
-    expect(
-      getSubmissionActions(issued, JEROEN, ["admin"]),
-    ).toEqual({
+    expect(getSubmissionActions(issued, JEROEN, ["admin"])).toEqual({
       actions: [],
       selfActionBlocked: false,
     });
@@ -274,16 +277,12 @@ describe("getSubmissionActions (no self-approval / no self-payment)", () => {
       can: ["confirmReceipt", "reportPaymentIssue"],
     });
 
-    expect(
-      getSubmissionActions(sent, ALICE, ["contributor"]),
-    ).toEqual({
+    expect(getSubmissionActions(sent, ALICE, ["contributor"])).toEqual({
       actions: ["confirmReceipt"],
       selfActionBlocked: false,
     });
 
-    expect(
-      getSubmissionActions(sent, JEROEN, ["payments"]),
-    ).toEqual({
+    expect(getSubmissionActions(sent, JEROEN, ["payments"])).toEqual({
       actions: ["reportPaymentIssue"],
       selfActionBlocked: false,
     });
@@ -322,10 +321,18 @@ describe("buildWorkspaceCollections", () => {
 
   it("labels each draft using privateWs.locations so mixed device and personal drafts show accurate storage (M2)", () => {
     const deviceDraft = createInvoiceDocument({
-      global: { invoiceNo: "INV-DEV-1", currency: "USD", totalPriceTaxIncl: 500 },
+      global: {
+        invoiceNo: "INV-DEV-1",
+        currency: "USD",
+        totalPriceTaxIncl: 500,
+      },
     });
     const personalDraft = createInvoiceDocument({
-      global: { invoiceNo: "INV-CLOUD-1", currency: "USD", totalPriceTaxIncl: 900 },
+      global: {
+        invoiceNo: "INV-CLOUD-1",
+        currency: "USD",
+        totalPriceTaxIncl: 900,
+      },
     });
     const workspace = makeWorkspace({
       phase: "active",
@@ -350,7 +357,9 @@ describe("buildWorkspaceCollections", () => {
       collections.contributorEntries.map((e) => [e.invoiceNo, e.locationLabel]),
     );
     expect(byNo.get("INV-DEV-1")).toBe("This device");
-    expect(byNo.get("INV-CLOUD-1")).toBe("Personal Switchboard · alice.example");
+    expect(byNo.get("INV-CLOUD-1")).toBe(
+      "Personal Switchboard · alice.example",
+    );
   });
 
   it("merges private drafts with own submissions for contributors and routes pages accurately", () => {
@@ -394,15 +403,15 @@ describe("buildWorkspaceCollections", () => {
       Receipts: 1,
     });
     expect(getEntriesForPage("My invoices", collections)).toHaveLength(3);
-    expect(getEntriesForPage("Drafts", collections).map((e) => e.invoiceNo)).toEqual([
-      "INV-008",
-    ]);
-    expect(getEntriesForPage("Outstanding", collections).map((e) => e.id)).toEqual([
-      "sub-issued",
-    ]);
-    expect(getEntriesForPage("Receipts", collections).map((e) => e.id)).toEqual([
-      "sub-rec",
-    ]);
+    expect(
+      getEntriesForPage("Drafts", collections).map((e) => e.invoiceNo),
+    ).toEqual(["INV-008"]);
+    expect(
+      getEntriesForPage("Outstanding", collections).map((e) => e.id),
+    ).toEqual(["sub-issued"]);
+    expect(getEntriesForPage("Receipts", collections).map((e) => e.id)).toEqual(
+      ["sub-rec"],
+    );
   });
 });
 
@@ -431,9 +440,18 @@ describe("buildSubmissionPayload and computeSubmissionKey", () => {
     expect(invoice.timeTrackingReport).toBeNull();
     expect(evidence).toHaveLength(1);
 
-    const k1 = await computeSubmissionKey({ draftId: "draft-abc", revision: 4 });
-    const k2 = await computeSubmissionKey({ draftId: "draft-abc", revision: 4 });
-    const k3 = await computeSubmissionKey({ draftId: "draft-abc", revision: 5 });
+    const k1 = await computeSubmissionKey({
+      draftId: "draft-abc",
+      revision: 4,
+    });
+    const k2 = await computeSubmissionKey({
+      draftId: "draft-abc",
+      revision: 4,
+    });
+    const k3 = await computeSubmissionKey({
+      draftId: "draft-abc",
+      revision: 5,
+    });
     expect(k1).toBe(k2);
     expect(k1).not.toBe(k3);
     expect(k1).not.toContain("draft-abc");

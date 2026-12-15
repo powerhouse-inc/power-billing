@@ -8,11 +8,7 @@ import {
   Search,
 } from "lucide-react";
 import type { BillingEntry } from "../types.js";
-import {
-  formatDisplayDate,
-  formatMoney,
-  stages,
-} from "../vocabulary.js";
+import { formatDisplayDate, formatMoney, stages } from "../vocabulary.js";
 import { Dialog, Status } from "./Primitives.js";
 
 export interface SearchAction {
@@ -39,11 +35,7 @@ export function SearchDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const words = query
-    .toLowerCase()
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
+  const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const matches = (haystack: string) =>
     words.length === 0 ||
     words.every((w) => haystack.toLowerCase().includes(w));
@@ -82,9 +74,7 @@ export function SearchDialog({
     })),
   ];
 
-  const safeActive = choices.length
-    ? Math.min(active, choices.length - 1)
-    : 0;
+  const safeActive = choices.length ? Math.min(active, choices.length - 1) : 0;
 
   useEffect(() => {
     inputRef.current?.focus();

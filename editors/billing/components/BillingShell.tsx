@@ -143,7 +143,10 @@ export function BillingShell({
   }
 
   useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
       return;
     }
     const smallMq = window.matchMedia("(max-width: 760px)");
@@ -204,9 +207,7 @@ export function BillingShell({
         key={name}
         className="bl-nav"
         aria-label={name}
-        aria-description={
-          count !== undefined ? `${count} invoices` : undefined
-        }
+        aria-description={count !== undefined ? `${count} invoices` : undefined}
         title={name}
         aria-current={name === activeNavKey ? "page" : undefined}
         onClick={() => go(name)}

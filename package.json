@@ -80,7 +80,8 @@
     "connect": "ph-cli run connect",
     "build": "ph-cli build",
     "vetra": "ph-cli run vetra",
-    "mcp": "ph-cli mcp"
+    "mcp": "ph-cli mcp",
+    "design": "node design-system/build.mjs"
   },
   "dependencies": {
     "@powerhousedao/invoice": "2.0.1",

@@ -197,40 +197,41 @@ export function useBillingWorkspace({
     const controller = new AbortController();
     const requestSession = sessionKey;
 
-    void client
-      .fetchWorkspace(driveId, controller.signal)
-      .then((result) => {
-        if (controller.signal.aborted || sessionKeyRef.current !== requestSession) {
-          return;
-        }
-        if (result.ok) {
-          setWsState({
-            sessionKey: requestSession,
-            workspace: result.data,
-            error: null,
-            lastRefreshedAt: new Date().toISOString(),
-            loaded: true,
-          });
-        } else {
-          const shouldClear = shouldClearWorkspaceOnError(
-            result.error.code,
-            "fetch",
-          );
-          setWsState((prev) => ({
-            sessionKey: requestSession,
-            workspace:
-              shouldClear || prev.sessionKey !== requestSession
-                ? null
-                : prev.workspace,
-            error: result.error,
-            lastRefreshedAt:
-              shouldClear || prev.sessionKey !== requestSession
-                ? null
-                : prev.lastRefreshedAt,
-            loaded: true,
-          }));
-        }
-      });
+    void client.fetchWorkspace(driveId, controller.signal).then((result) => {
+      if (
+        controller.signal.aborted ||
+        sessionKeyRef.current !== requestSession
+      ) {
+        return;
+      }
+      if (result.ok) {
+        setWsState({
+          sessionKey: requestSession,
+          workspace: result.data,
+          error: null,
+          lastRefreshedAt: new Date().toISOString(),
+          loaded: true,
+        });
+      } else {
+        const shouldClear = shouldClearWorkspaceOnError(
+          result.error.code,
+          "fetch",
+        );
+        setWsState((prev) => ({
+          sessionKey: requestSession,
+          workspace:
+            shouldClear || prev.sessionKey !== requestSession
+              ? null
+              : prev.workspace,
+          error: result.error,
+          lastRefreshedAt:
+            shouldClear || prev.sessionKey !== requestSession
+              ? null
+              : prev.lastRefreshedAt,
+          loaded: true,
+        }));
+      }
+    });
 
     return () => controller.abort();
   }, [locating, address, client, driveId, sessionKey]);

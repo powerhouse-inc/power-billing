@@ -1,0 +1,129 @@
+/* Billing • import into the package layer only after moving to tracked source.
+   Host values inherit Connect. Explicit theme islands use stable preview colors. */
+.billing {
+  --bl-font: "Inter Variable", Inter, system-ui, sans-serif;
+  --bl-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --bl-caption: 0.75rem;
+  --bl-small: 0.8125rem;
+  --bl-body: 0.875rem;
+  --bl-lead: 1rem;
+  --bl-title: 1.25rem;
+  --bl-heading: 1.75rem;
+  --bl-display: 2rem;
+  --bl-1: 4px;
+  --bl-2: 8px;
+  --bl-3: 12px;
+  --bl-4: 16px;
+  --bl-5: 20px;
+  --bl-6: 24px;
+  --bl-8: 32px;
+  --bl-10: 40px;
+  --bl-12: 48px;
+  --bl-control: 40px;
+  --bl-radius-sm: 6px;
+  --bl-radius: 10px;
+  --bl-radius-lg: 16px;
+  --bl-fast: 140ms;
+  --bl-enter: 200ms;
+  --bl-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --bl-progress: #329dff;
+  --bl-success: #4fc86f;
+  --bl-warning: #ffa132;
+  --bl-destructive: #ea4335;
+  --bl-purple: #8e55ea;
+  --bl-cyan: #00d4ff;
+  --bl-violet: #7a3aff;
+}
+.billing,
+.billing [data-theme="light"],
+.billing[data-theme="light"] {
+  color-scheme: light;
+  --bl-canvas: #f5f6f8;
+  --bl-surface: #ffffff;
+  --bl-rail: #fafbfc;
+  --bl-soft: #f1f3f6;
+  --bl-text: #1c2128;
+  --bl-muted: #5c6573;
+  --bl-line: #e3e7ed;
+  --bl-field: #828b98;
+  --bl-primary: #32373b;
+  --bl-on-primary: #ffffff;
+  --bl-hover: #181d23;
+  --bl-link: #135eb8;
+  --bl-selected: #e8f1ff;
+  --bl-ring: #126acf;
+  --bl-slate: #505b6a;
+  --bl-slate-bg: #eef1f5;
+  --bl-blue: #175bb5;
+  --bl-blue-bg: #e8f2ff;
+  --bl-amber: #8d5004;
+  --bl-amber-bg: #fff2dc;
+  --bl-green: #12683f;
+  --bl-green-bg: #dff7e9;
+  --bl-red: #ac302c;
+  --bl-red-bg: #ffebe9;
+  --bl-purple-ink: #643caf;
+  --bl-purple-bg: #f0eaff;
+  --bl-tint: #edf5ff;
+  --bl-tint-end: #eaeaff;
+  --bl-wave: #6b83ff;
+  --bl-shadow: 0 2px 4px #18264a06, 0 12px 32px #18264a06;
+  --bl-overlay: #0e172c60;
+}
+.dark .billing,
+.billing.dark,
+.billing [data-theme="dark"],
+.billing[data-theme="dark"] {
+  color-scheme: dark;
+  --bl-canvas: #101214;
+  --bl-surface: #1a1d22;
+  --bl-rail: #16191e;
+  --bl-soft: #272d35;
+  --bl-text: #f3f5f7;
+  --bl-muted: #bac4d2;
+  --bl-line: #343b46;
+  --bl-field: #8795a7;
+  --bl-primary: #f3f5f7;
+  --bl-on-primary: #101214;
+  --bl-hover: #dbe4f3;
+  --bl-link: #92c8ff;
+  --bl-selected: #203957;
+  --bl-ring: #72bbff;
+  --bl-slate: #d0d8e3;
+  --bl-slate-bg: #2e353f;
+  --bl-blue: #9acaff;
+  --bl-blue-bg: #193858;
+  --bl-amber: #ffcc81;
+  --bl-amber-bg: #422f1b;
+  --bl-green: #8ee4b6;
+  --bl-green-bg: #173c31;
+  --bl-red: #ffa9a3;
+  --bl-red-bg: #4a262b;
+  --bl-purple-ink: #d1b4ff;
+  --bl-purple-bg: #382955;
+  --bl-tint: #1b2c41;
+  --bl-tint-end: #2e2b51;
+  --bl-wave: #a195ff;
+  --bl-shadow: 0 8px 26px #0002;
+  --bl-overlay: #05070ad0;
+}
+/* .billing on a Drive App with no local override follows the host. */
+.billing:not([data-theme]) {
+  --bl-surface: var(--card, light-dark(#fff, #1a1d22));
+  --bl-text: var(--foreground, light-dark(#1c2128, #f3f5f7));
+  --bl-primary: var(--primary, light-dark(#32373b, #f3f5f7));
+  --bl-on-primary: var(--primary-foreground, light-dark(#fff, #101214));
+  --bl-line: var(--border, light-dark(#e3e7ed, #343b46));
+  --bl-rail: var(--background, light-dark(#fafbfc, #16191e));
+}
+@media (prefers-reduced-motion: reduce) {
+  .billing {
+    --bl-fast: 0ms;
+    --bl-enter: 0ms;
+  }
+}
+@media (pointer: coarse) {
+  .billing {
+    --bl-control: 44px;
+  }
+}

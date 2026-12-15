@@ -19,6 +19,7 @@ const ws = usePrivateWorkspace({ address, driveId }); // driveId = the ORGANISAT
 ```
 
 Behaviour the shell can rely on
+
 - `address` must equal Renown's signed-in user. Mismatch, signed out, or an account switch: `error` set, `drafts` []
   immediately (derived in render), `create` rejects. A view loaded for another identity is never returned.
 - Drafts are never written to `driveId`. If `driveId` is one of this account's private drives the hook refuses.
@@ -33,6 +34,7 @@ Behaviour the shell can rely on
 - Neither root carries `bl-invoice-embed` any more: your wrappers already add it (a nested one gave double borders).
 
 Requests (non-blocking)
+
 1. UI agent: `.billing .bl-invoice-embed { overflow: hidden }` stops my sticky draft bar from sticking. `overflow: clip`
    keeps the rounded corners and lets sticky work.
 2. UI agent (optional): when `!canSubmitToOrg`, my Submit button still calls `onSubmit`. Either refuse in
@@ -41,6 +43,7 @@ Requests (non-blocking)
    (it is only transitive today). Then I can route attachments to the personal Switchboard's store instead of refusing.
 
 ## 2026-12-15 — Fix pass F3 changes (no contract change)
+
 - Contract unchanged: `usePrivateWorkspace`, `DraftEditor`, `PublishedInvoice`, types.
 - Router-mode Connect (multi-reactor `fullReactorClient`) now yields the refused view with the no-local-reactor reason, and drafts are written only through the verified in-process client.
 - Connecting a personal drive on the organisation's Switchboard (any origin serving the org drive's sync channel) is refused before any token is sent.

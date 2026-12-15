@@ -95,9 +95,7 @@ export function answerBillingQuestion(
 
   const invPattern = lower.match(/\binv[- ]?\d+\b/);
   if (invPattern) {
-    const normalized = invPattern[0]
-      .toUpperCase()
-      .replace(/^INV[ -]?/, "INV-");
+    const normalized = invPattern[0].toUpperCase().replace(/^INV[ -]?/, "INV-");
     const matched = entries.filter(
       (e) => e.invoiceNo.toUpperCase() === normalized,
     );
@@ -276,23 +274,24 @@ export function BillingAssistant({
     return map;
   }, [entries]);
 
-  const prompts = hasFinanceAccess && !hasContributorAccess
-    ? [
-        "What needs review?",
-        "Which invoices can I schedule?",
-        "Show scheduled payments",
-      ]
-    : hasFinanceAccess && hasContributorAccess
+  const prompts =
+    hasFinanceAccess && !hasContributorAccess
       ? [
           "What needs review?",
-          "How much is outstanding?",
-          "Show my private drafts",
+          "Which invoices can I schedule?",
+          "Show scheduled payments",
         ]
-      : [
-          "How much is outstanding?",
-          "Show my private drafts",
-          "Which payments need confirmation?",
-        ];
+      : hasFinanceAccess && hasContributorAccess
+        ? [
+            "What needs review?",
+            "How much is outstanding?",
+            "Show my private drafts",
+          ]
+        : [
+            "How much is outstanding?",
+            "Show my private drafts",
+            "Which payments need confirmation?",
+          ];
 
   function send(message: string) {
     const clean = message.trim();

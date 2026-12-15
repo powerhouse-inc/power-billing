@@ -40,7 +40,7 @@ export const BILLING_COMMAND_MUTATION = /* GraphQL */ `
 `;
 
 // ---------------------------------------------------------------------------
-// Roles and directory (mirrors docs/design-system/access.tsx)
+// Roles and directory (mirrors design-system/access.tsx)
 // ---------------------------------------------------------------------------
 
 export const ROLES = ["admin", "contributor", "reviewer", "payments"] as const;

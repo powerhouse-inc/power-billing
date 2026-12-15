@@ -11,4 +11,9 @@ node_modules
 backup-documents
 projects-import.js
 
-/docs/
+# Local working files: the task tracker (decisions are recorded in docs/adr/) and Serena's index
+.scratch/
+.serena/
+
+# Real-identity e2e tests: generated wallets, client keys, bearer tokens (ticket 08)
+.e2e/

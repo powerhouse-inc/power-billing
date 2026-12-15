@@ -53,7 +53,8 @@ export function SubmitConfirmationDialog({
 }) {
   const candidates = useMemo(() => extractCandidateEvidence(state), [state]);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(
-    () => new Set(candidates.filter((c) => c.defaultSelected).map((c) => c.key)),
+    () =>
+      new Set(candidates.filter((c) => c.defaultSelected).map((c) => c.key)),
   );
   const [replacesId, setReplacesId] = useState<string>(initialReplacesId ?? "");
   const [busy, setBusy] = useState(false);
@@ -221,8 +222,8 @@ export function SubmitConfirmationDialog({
             </>
           ) : (
             <p className="bl-note">
-              No attachments on this draft. Finance will receive the allow-listed
-              invoice fields only.
+              No attachments on this draft. Finance will receive the
+              allow-listed invoice fields only.
             </p>
           )}
         </div>

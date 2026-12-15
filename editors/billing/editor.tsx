@@ -47,7 +47,11 @@ import {
 } from "./lib/roleViewModel.js";
 import { usePrivateWorkspace } from "./private/index.js";
 import { BILLING_CSS } from "./styles/billingCss.js";
-import type { BillingEntry, BillingPage, DraftSubmissionLink } from "./types.js";
+import type {
+  BillingEntry,
+  BillingPage,
+  DraftSubmissionLink,
+} from "./types.js";
 import { shortAddress } from "./vocabulary.js";
 
 type OpenItem =
@@ -94,9 +98,9 @@ function AuthenticatedBillingApp({
   const [notice, setNotice] = useState("");
   const [creatingDraft, setCreatingDraft] = useState(false);
   const [draftActionError, setDraftActionError] = useState<string | null>(null);
-  const [draftLinks, setDraftLinks] = useState<Map<string, DraftSubmissionLink>>(
-    () => loadDraftLinks(driveId, address),
-  );
+  const [draftLinks, setDraftLinks] = useState<
+    Map<string, DraftSubmissionLink>
+  >(() => loadDraftLinks(driveId, address));
 
   const viewModel = useMemo(
     () =>
@@ -662,9 +666,7 @@ function AuthenticatedBillingApp({
         <InvoiceRegister
           page={currentPage}
           headerNote={
-            isFinancePage
-              ? orgName
-              : `${meName} · ${privateWs.sourceLabel}`
+            isFinancePage ? orgName : `${meName} · ${privateWs.sourceLabel}`
           }
           summaryEntries={summaryEntries}
           pageEntries={pageEntries}

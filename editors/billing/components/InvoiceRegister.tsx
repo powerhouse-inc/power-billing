@@ -9,11 +9,7 @@ import {
   Plus,
 } from "lucide-react";
 import type { BillingEntry, BillingPage } from "../types.js";
-import {
-  formatDisplayDate,
-  formatMoney,
-  stages,
-} from "../vocabulary.js";
+import { formatDisplayDate, formatMoney, stages } from "../vocabulary.js";
 import type { Stage } from "../vocabulary.js";
 import { Button, Status } from "./Primitives.js";
 import { SummaryCards } from "./SummaryCards.js";
@@ -111,8 +107,7 @@ export function InvoiceRegister({
 
       <div className="bl-toolbar">
         <h3>
-          {pageSubtitle(page)}{" "}
-          <span className="bl-note">{visible.length}</span>
+          {pageSubtitle(page)} <span className="bl-note">{visible.length}</span>
         </h3>
         <div className="bl-row">
           {statusOptions.length > 1 ? (
@@ -122,9 +117,7 @@ export function InvoiceRegister({
               value={effectiveFilter}
               onChange={(e) => {
                 const val = e.target.value;
-                setStatusFilter(
-                  val === "All" ? "All" : (val as Stage),
-                );
+                setStatusFilter(val === "All" ? "All" : (val as Stage));
               }}
             >
               <option value="All">All statuses</option>
@@ -189,9 +182,7 @@ export function InvoiceRegister({
                   >
                     <FileText aria-hidden="true" />
                     <span>{item.invoiceNo}</span>
-                    {item.isPrivate ? (
-                      <LockKeyhole aria-hidden="true" />
-                    ) : null}
+                    {item.isPrivate ? <LockKeyhole aria-hidden="true" /> : null}
                   </button>
                 </td>
                 <td>
@@ -245,7 +236,9 @@ export function InvoiceRegister({
                     ? "Create a private draft invoice to get started. Drafts stay private until you submit a copy."
                     : "Invoices will appear here as payments progress."}
               </p>
-              {canCreateDraft && !isFinancePage && (page === "My invoices" || page === "Drafts") ? (
+              {canCreateDraft &&
+              !isFinancePage &&
+              (page === "My invoices" || page === "Drafts") ? (
                 <Button kind="primary" onClick={onCreateDraft}>
                   <Plus aria-hidden="true" />
                   New invoice

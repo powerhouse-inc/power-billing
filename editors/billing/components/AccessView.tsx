@@ -63,11 +63,7 @@ function RoleBadges({ roles }: { roles: readonly Role[] }) {
   return (
     <div className="bm-tags">
       {roles.map((role) => (
-        <span
-          className="bl-badge"
-          key={role}
-          data-tone={ROLE_META[role].tone}
-        >
+        <span className="bl-badge" key={role} data-tone={ROLE_META[role].tone}>
           {ROLE_META[role].label}
         </span>
       ))}
@@ -359,7 +355,11 @@ function EditMemberDialog({
             >
               Cancel
             </Button>
-            <Button kind="primary" disabled={busy} onClick={() => void submit()}>
+            <Button
+              kind="primary"
+              disabled={busy}
+              onClick={() => void submit()}
+            >
               {busy
                 ? "Saving…"
                 : confirmRemove
@@ -377,7 +377,7 @@ function EditMemberDialog({
 
 /**
  * Organization team access & setup steps 2–3 (for administrators).
- * Matches `docs/design-system/access.tsx` and commits via `saveDirectory`.
+ * Matches `design-system/access.tsx` and commits via `saveDirectory`.
  */
 export function AccessView({
   directory,
@@ -665,7 +665,7 @@ type BootstrapFieldErrors = {
 
 /**
  * Bootstrap step 1 of 3: only shown when `phase === "unconfigured" && me.canBootstrap`.
- * Matches `docs/design-system/access.tsx` and commits via `bootstrap`.
+ * Matches `design-system/access.tsx` and commits via `bootstrap`.
  */
 export function BootstrapView({
   me,
@@ -702,7 +702,8 @@ export function BootstrapView({
   async function handleStart() {
     const nextFieldErrors: BootstrapFieldErrors = {};
     if (!trimmedOrg) nextFieldErrors.orgName = "Enter an organization name.";
-    if (!trimmedAdmin) nextFieldErrors.adminName = "Enter an administrator name.";
+    if (!trimmedAdmin)
+      nextFieldErrors.adminName = "Enter an administrator name.";
     if (!isValidAddress(normalizedAddress)) {
       nextFieldErrors.adminAddress =
         "Enter a valid 0x Renown wallet address (not the zero address).";

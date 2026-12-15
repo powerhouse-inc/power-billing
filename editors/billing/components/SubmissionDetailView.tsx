@@ -28,7 +28,10 @@ import {
 } from "../vocabulary.js";
 import { Button, Status } from "./Primitives.js";
 
-const HISTORY_LABELS: Record<SubmissionDetail["history"][number]["action"], string> = {
+const HISTORY_LABELS: Record<
+  SubmissionDetail["history"][number]["action"],
+  string
+> = {
   SUBMITTED: "Submitted for review",
   ACCEPTED: "Accepted for payment",
   REJECTED: "Returned for changes",
@@ -62,7 +65,10 @@ export function SubmissionDetailView({
   >(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [fieldError, setFieldError] = useState<{ field: string; message: string } | null>(null);
+  const [fieldError, setFieldError] = useState<{
+    field: string;
+    message: string;
+  } | null>(null);
   const fieldErrId = useId();
 
   // Accept form
@@ -124,7 +130,9 @@ export function SubmissionDetailView({
         setFieldError({ field: err.field, message: err.message });
       } else {
         setError(
-          err instanceof Error ? err.message : "Could not complete this action.",
+          err instanceof Error
+            ? err.message
+            : "Could not complete this action.",
         );
       }
     } finally {
@@ -436,7 +444,8 @@ export function SubmissionDetailView({
             or on-chain transactions.
           </p>
           <label>
-            External processor reference (e.g. Safe queue ID, Request ID, or bank batch)
+            External processor reference (e.g. Safe queue ID, Request ID, or
+            bank batch)
             <input
               value={processorRef}
               disabled={busy}
@@ -723,7 +732,9 @@ export function SubmissionDetailView({
               <div key={p.id}>
                 <dt>
                   <div>{p.processorRef || p.id}</div>
-                  {p.txnRef ? <span className="bl-mono">{p.txnRef}</span> : null}
+                  {p.txnRef ? (
+                    <span className="bl-mono">{p.txnRef}</span>
+                  ) : null}
                   {p.issue ? (
                     <div className="bl-note">Issue: {p.issue}</div>
                   ) : null}
@@ -735,7 +746,9 @@ export function SubmissionDetailView({
                       : "Pending"}
                   </div>
                   <div className="bl-note">
-                    {p.confirmed ? "Confirmed" : formatDisplayDate(p.paymentDate)}
+                    {p.confirmed
+                      ? "Confirmed"
+                      : formatDisplayDate(p.paymentDate)}
                   </div>
                 </dd>
               </div>

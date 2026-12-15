@@ -274,7 +274,9 @@ export function submissionToBillingEntry(params: {
     contributorName: s.contributor.name || shortAddress(s.contributor.address),
     contributorAddress: s.contributor.address.toLowerCase(),
     organizationName: params.organizationName,
-    description: s.issuerName ? `From ${s.issuerName}` : params.organizationName,
+    description: s.issuerName
+      ? `From ${s.issuerName}`
+      : params.organizationName,
     amount: Number.isFinite(s.total) ? s.total : 0,
     currency: (s.currency || "USD").trim().toUpperCase(),
     dateIso: s.submittedAt || s.updatedAt,
@@ -367,7 +369,8 @@ export function buildWorkspaceCollections(params: {
             locations[doc.header.id],
             sourceLabel,
           ),
-          linkedSubmissionId: draftLinks.get(doc.header.id)?.submissionId ?? null,
+          linkedSubmissionId:
+            draftLinks.get(doc.header.id)?.submissionId ?? null,
         }),
       )
     : [];

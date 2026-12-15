@@ -30,36 +30,36 @@ Use `BILLING_WORKSPACE_QUERY`, `BILLING_COMMAND_MUTATION`, `encodeBillingCommand
 
 Transport results, before any JSON is read:
 
-| What came back | Means | UI |
-|---|---|---|
-| HTTP `401` (`{"error":"Authentication required"}`) | Switchboard refused the bearer: missing, expired or revoked. The host sends it before billing-api runs | Treat as `UNAUTHENTICATED`: prompt Renown sign-in, refetch after. Do **not** clear the cached workspace (it is keyed by drive and address) |
-| HTTP `403` | Not sent by Switchboard on these paths; a proxy or WAF | `UNAVAILABLE`. Keep cached data |
-| Other HTTP status, a GraphQL `errors` array, network failure, unreadable JSON | Transport or host failure | `UNAVAILABLE`. Keep cached data, labelled with the time of the client's last successful refresh |
+| What came back                                                                | Means                                                                                                  | UI                                                                                                                                         |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| HTTP `401` (`{"error":"Authentication required"}`)                            | Switchboard refused the bearer: missing, expired or revoked. The host sends it before billing-api runs | Treat as `UNAUTHENTICATED`: prompt Renown sign-in, refetch after. Do **not** clear the cached workspace (it is keyed by drive and address) |
+| HTTP `403`                                                                    | Not sent by Switchboard on these paths; a proxy or WAF                                                 | `UNAVAILABLE`. Keep cached data                                                                                                            |
+| Other HTTP status, a GraphQL `errors` array, network failure, unreadable JSON | Transport or host failure                                                                              | `UNAVAILABLE`. Keep cached data, labelled with the time of the client's last successful refresh                                            |
 
 Then `{ok:false,error:{code,message,field?}}`: `message` is safe to show. `field` is the path of the invalid input (for example `invoice.lineItems.0.quantity` or `amount`), so put the message next to that form field.
 
 **FORBIDDEN depends on the call.** From `billingWorkspace` it means the caller can't read this drive: clear the workspace. From `billingCommand` it usually means "your role can't do this" (or a role changed meanwhile): keep the workspace, show the message, and refetch `billingWorkspace`, which decides whether access is really gone. A failed command never returns a workspace.
 
-| code | UI |
-|---|---|
-| UNAUTHENTICATED | Prompt Renown sign-in |
-| FORBIDDEN | "No access to this drive" or "your role can't do this". Don't retry |
-| NOT_FOUND | The submission is gone or not visible to you. Reload |
-| STALE_REVISION | The directory changed. Reload and re-apply |
-| LAST_ADMIN / SELF_ADMIN_CHANGE | Same rules as access.tsx: "Keep at least one administrator" or "Another administrator must change your administrator access" |
-| SETUP_INCOMPLETE | Activation refused. Show `message`, which matches access.tsx's amber callout |
-| NOT_ACTIVE | Billing isn't active yet |
-| ALREADY_CONFIGURED | Reload. Someone finished setup first |
-| SELF_ACTION | "Nobody can approve or pay their own invoice" |
-| IDEMPOTENCY_CONFLICT | This draft revision was already submitted with other content. Bump the revision key |
-| DUPLICATE_INVOICE | This number is live, was finally rejected, or was returned (then resubmit it only as the replacement of the returned submission, with `replaces`) |
-| PAY_AFTER_NOT_REACHED | Show `payAfter` |
-| LIMIT_REACHED | Added in F1. The contributor already has 50 submissions waiting for review. Show the message; no retry |
-| INVALID_STATE | The status changed or the invoice model refused the change. Reload |
-| INVALID_INPUT | Show the message at `field` |
-| UNAVAILABLE | Retry later |
+| code                           | UI                                                                                                                                                |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| UNAUTHENTICATED                | Prompt Renown sign-in                                                                                                                             |
+| FORBIDDEN                      | "No access to this drive" or "your role can't do this". Don't retry                                                                               |
+| NOT_FOUND                      | The submission is gone or not visible to you. Reload                                                                                              |
+| STALE_REVISION                 | The directory changed. Reload and re-apply                                                                                                        |
+| LAST_ADMIN / SELF_ADMIN_CHANGE | Same rules as access.tsx: "Keep at least one administrator" or "Another administrator must change your administrator access"                      |
+| SETUP_INCOMPLETE               | Activation refused. Show `message`, which matches access.tsx's amber callout                                                                      |
+| NOT_ACTIVE                     | Billing isn't active yet                                                                                                                          |
+| ALREADY_CONFIGURED             | Reload. Someone finished setup first                                                                                                              |
+| SELF_ACTION                    | "Nobody can approve or pay their own invoice"                                                                                                     |
+| IDEMPOTENCY_CONFLICT           | This draft revision was already submitted with other content. Bump the revision key                                                               |
+| DUPLICATE_INVOICE              | This number is live, was finally rejected, or was returned (then resubmit it only as the replacement of the returned submission, with `replaces`) |
+| PAY_AFTER_NOT_REACHED          | Show `payAfter`                                                                                                                                   |
+| LIMIT_REACHED                  | Added in F1. The contributor already has 50 submissions waiting for review. Show the message; no retry                                            |
+| INVALID_STATE                  | The status changed or the invoice model refused the change. Reload                                                                                |
+| INVALID_INPUT                  | Show the message at `field`                                                                                                                       |
+| UNAVAILABLE                    | Retry later                                                                                                                                       |
 
-## 4. Mapping to `docs/design-system/access.tsx`
+## 4. Mapping to `design-system/access.tsx`
 
 - `Bootstrap` commit(dir) → `{type:"bootstrap", name: dir.name, admin:{name: dir.members[0].name, address: dir.members[0].address}}`. Show it only when `phase==="unconfigured" && me.canBootstrap`. The operator who bootstraps is not a member unless they name themselves.
 - `Access` commit(next) → `{type:"saveDirectory", directory: next}`. Send `revision` exactly as you read it, and the server increments it. Activation is the same command with `active:true`, and deactivation is refused. Render Access when `workspace.directory !== null` (administrators only).

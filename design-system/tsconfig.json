@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "emitDeclarationOnly": false,
+    "incremental": false,
+    "declarationMap": false
+  },
+  "include": ["*.tsx", "*.ts"],
+  "exclude": []
+}

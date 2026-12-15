@@ -1,0 +1,4 @@
+interface:
+  display_name: "Powerhouse Authorization"
+  short_description: "Build and test access rules in Powerhouse apps"
+  default_prompt: "Use $powerhouse-authorization to implement and test the requested access rules for this Powerhouse package."

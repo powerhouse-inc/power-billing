@@ -20,7 +20,9 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function parseJsonBody(body: BodyInit | null | undefined): Record<string, unknown> {
+function parseJsonBody(
+  body: BodyInit | null | undefined,
+): Record<string, unknown> {
   if (typeof body !== "string") {
     throw new Error("Expected JSON string request body");
   }
@@ -319,7 +321,8 @@ describe("BillingApiClient", () => {
     const http401Client = new BillingApiClient({
       endpoint: "https://org.example/graphql/billing-api",
       getToken: () => Promise.resolve("tok"),
-      fetchImpl: () => Promise.resolve(new Response("Unauthorized", { status: 401 })),
+      fetchImpl: () =>
+        Promise.resolve(new Response("Unauthorized", { status: 401 })),
     });
     const res401 = await http401Client.fetchWorkspace("drive-1");
     expect(res401.ok).toBe(false);
@@ -328,7 +331,8 @@ describe("BillingApiClient", () => {
     const http403Client = new BillingApiClient({
       endpoint: "https://org.example/graphql/billing-api",
       getToken: () => Promise.resolve("tok"),
-      fetchImpl: () => Promise.resolve(new Response("Forbidden", { status: 403 })),
+      fetchImpl: () =>
+        Promise.resolve(new Response("Forbidden", { status: 403 })),
     });
     const res403 = await http403Client.fetchWorkspace("drive-1");
     expect(res403.ok).toBe(false);
@@ -348,7 +352,9 @@ describe("BillingApiClient", () => {
 
   it("clears cached workspace on UNAUTHENTICATED or workspace-fetch FORBIDDEN, never on command FORBIDDEN (M1)", () => {
     expect(shouldClearWorkspaceOnError("UNAUTHENTICATED", "fetch")).toBe(true);
-    expect(shouldClearWorkspaceOnError("UNAUTHENTICATED", "command")).toBe(true);
+    expect(shouldClearWorkspaceOnError("UNAUTHENTICATED", "command")).toBe(
+      true,
+    );
     expect(shouldClearWorkspaceOnError("FORBIDDEN", "fetch")).toBe(true);
     expect(shouldClearWorkspaceOnError("FORBIDDEN", "command")).toBe(false);
     expect(shouldClearWorkspaceOnError("UNAVAILABLE", "fetch")).toBe(false);
