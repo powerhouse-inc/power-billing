@@ -86,26 +86,10 @@ export default {
       runner: {
         defaultVerb: "serve",
         port: config.studio?.port ?? 3000,
-        plugins: [
-          ...connect.runner.plugins,
-          // Workflow Studio over the server's Workflows drive (its output).
-          {
-            module: "@powerhousedao/connect/plugins/workflows",
-            config: {
-              drive: {
-                $output: {
-                  host: "switchboard",
-                  path: ["drives", "workflows", "url"],
-                },
-              },
-            },
-          },
-        ],
+        plugins: [...connect.runner.plugins],
       },
       // Attach every drive the server member serves as a remote, by the URL
-      // it reports (key-sorted). The Workflows drive is among them; the
-      // workflows plugin above names the same URL, and Connect attaches a
-      // URL once. (After `ph generate hosts`, `{ $item: ["url"] }` is
+      // it reports (key-sorted). (After `ph generate hosts`, `{ $item: ["url"] }` is
       // switchboard.drives.$item.url from ../switchboard/outputs.js.)
       reactor: {
         ...connect.reactor,

@@ -46,7 +46,8 @@ The shell for anything shared, even on a LAN.
 1. `cp .env.example .env` and set `ADMINS` to **your own** lowercase wallet address (comma-separate several). Keep
    the other values. They select `DOCUMENT_PERMISSIONS` with `DEFAULT_PROTECTION`, refuse anonymous callers with 401,
    and turn off MCP, the workflow runtime, the per-model subgraphs (`/graphql/invoice`, `/graphql/document-drive`, …)
-   and the inspection subgraph, none of which Billing uses. Connect sync does not need the per-model subgraphs:
+   and the inspection subgraph, none of which Billing uses. The workflows plugin is not listed in
+   `hosts/switchboard/host.js`; `PH_WORKFLOWS_ENABLED=false` is a second guard. Connect sync does not need the per-model subgraphs:
    `GET /d/<drive>` and the reactor subgraph `/graphql/r` (which carries the sync channel) always stay.
 2. Build, because production mode loads this package from `dist/`:
 

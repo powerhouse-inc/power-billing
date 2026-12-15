@@ -61,20 +61,6 @@ export default {
         plugins: [
           ...connect.runner.plugins,
           { module: "@powerhousedao/vetra-studio/connect", verbs: ["dev"] },
-          // The browser half of workflows: loads Workflow Studio and attaches
-          // the Workflows drive the switchboard member serves (its output,
-          // so the compound starts that member first).
-          {
-            module: "@powerhousedao/connect/plugins/workflows",
-            config: {
-              drive: {
-                $output: {
-                  host: "switchboard",
-                  path: ["drives", "workflows", "url"],
-                },
-              },
-            },
-          },
         ],
       },
       // A first visit's cookie dialog would cover the local Studio, agents'

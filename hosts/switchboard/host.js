@@ -14,7 +14,6 @@ export default {
     plugins: [
       "@powerhousedao/switchboard/plugins/mcp",
       "@powerhousedao/switchboard/plugins/attachments",
-      "@powerhousedao/switchboard/plugins/workflows",
       // Billing: never serve the stock invoice-addon subgraph of the imported
       // @powerhousedao/invoice package (unguarded PDF upload, Request Finance
       // and Safe payment mutations). Fails the start if it stays registered.
