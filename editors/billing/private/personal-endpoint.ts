@@ -1,0 +1,227 @@
+/**
+ * Trust checks for a contributor's personal Switchboard drive.
+ *
+ * Nothing here talks to the network on its own: callers pass `fetch` and a
+ * token provider in, so every rule is checked before a Renown bearer can leave
+ * the browser.
+ */
+import { z } from "zod";
+
+export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
+
+export interface ParsedDriveUrl {
+  /** The normalised drive URL, `<origin><prefix>/d/<ref>`. */
+  url: string;
+  /** The only origin that may ever receive the Renown bearer for this drive. */
+  origin: string;
+  /** The drive id or slug from the URL. */
+  driveRef: string;
+}
+
+export function parsePersonalDriveUrl(input: string): Result<ParsedDriveUrl> {
+  let url: URL;
+  try {
+    url = new URL(input.trim());
+  } catch {
+    return fail(
+      "Enter the full drive URL, for example https://alice.example/d/billing.",
+    );
+  }
+  if (url.protocol !== "https:") {
+    return fail("The drive URL must start with https://.");
+  }
+  if (url.username || url.password) {
+    return fail("Remove the user name and password from the drive URL.");
+  }
+  if (url.search || url.hash) {
+    return fail("Remove the query string and fragment from the drive URL.");
+  }
+  const match = /^(.*)\/d\/([^/]+)\/?$/.exec(url.pathname);
+  if (!match) {
+    return fail("The drive URL must end in /d/<drive id or slug>.");
+  }
+  const prefix = match[1];
+  let driveRef: string;
+  try {
+    driveRef = decodeURIComponent(match[2]);
+  } catch {
+    return fail("The drive id or slug in the URL is not valid.");
+  }
+  return {
+    ok: true,
+    value: {
+      url: `${url.origin}${prefix}/d/${encodeURIComponent(driveRef)}`,
+      origin: url.origin,
+      driveRef,
+    },
+  };
+}
+
+function fail<T>(error: string): Result<T> {
+  return { ok: false, error };
+}
+
+export type BearerTokenProvider = () => Promise<string | undefined>;
+
+export interface DiscoverPersonalDriveInput {
+  drive: ParsedDriveUrl;
+  /** The origin the contributor explicitly confirmed they trust, or null. */
+  trustedOrigin: string | null;
+  /** The organization drive the app is open on: never a private destination. */
+  organizationDriveId: string;
+  /** A drive id the contributor expects, e.g. from a QR code. */
+  expectedDriveId?: string;
+  fetchFn: typeof fetch;
+  tokenProvider: BearerTokenProvider;
+}
+
+export interface VerifiedPersonalDrive {
+  driveId: string;
+  name: string;
+  /** Same-origin GraphQL endpoint the sync channel may use. */
+  graphqlEndpoint: string;
+  origin: string;
+  url: string;
+}
+
+export async function discoverPersonalDrive(
+  input: DiscoverPersonalDriveInput,
+): Promise<Result<VerifiedPersonalDrive>> {
+  const { drive, trustedOrigin } = input;
+  if (trustedOrigin !== drive.origin) {
+    return fail(
+      `Confirm that you trust ${drive.origin} before Billing contacts it.`,
+    );
+  }
+  const token = await input.tokenProvider();
+  let response: Response;
+  try {
+    response = await input.fetchFn(drive.url, {
+      method: "GET",
+      redirect: "error",
+      credentials: "omit",
+      cache: "no-store",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  } catch {
+    return fail(
+      `Could not reach ${drive.origin}. Check the address, your connection and that the host allows this app.`,
+    );
+  }
+  if (response.redirected || (response.url && response.url !== drive.url)) {
+    return fail(
+      `${drive.origin} redirected the request. Billing only connects to the exact address you confirmed.`,
+    );
+  }
+  if (response.status === 401 || response.status === 403) {
+    return fail(
+      `${drive.origin} refused this account. Ask the host administrator to grant your Renown address access to the drive.`,
+    );
+  }
+  if (!response.ok) {
+    return fail(`${drive.origin} answered with HTTP ${response.status}.`);
+  }
+  const parsed = DriveInfoSchema.safeParse(await readJson(response));
+  if (!parsed.success) {
+    return fail(
+      `${drive.origin} did not answer like a Powerhouse Switchboard drive.`,
+    );
+  }
+  const info = parsed.data;
+  const problem = driveInfoProblem({ input, info });
+  if (problem) return fail(problem);
+  return {
+    ok: true,
+    value: {
+      driveId: info.id,
+      name: info.name,
+      graphqlEndpoint: info.graphqlEndpoint,
+      origin: drive.origin,
+      url: drive.url,
+    },
+  };
+}
+
+function driveInfoProblem({
+  input,
+  info,
+}: {
+  input: DiscoverPersonalDriveInput;
+  info: z.infer<typeof DriveInfoSchema>;
+}): string | null {
+  const { drive } = input;
+  let endpoint: URL;
+  try {
+    endpoint = new URL(info.graphqlEndpoint);
+  } catch {
+    return `${drive.origin} advertised an invalid sync endpoint.`;
+  }
+  if (endpoint.protocol !== "https:" || endpoint.origin !== drive.origin) {
+    return `${drive.origin} asked Billing to sync with ${endpoint.origin}. Billing only syncs with the host you confirmed.`;
+  }
+  if (
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.search ||
+    endpoint.hash
+  ) {
+    return `${drive.origin} advertised a sync endpoint Billing will not use.`;
+  }
+  if (drive.driveRef !== info.id && drive.driveRef !== info.slug) {
+    return `${drive.origin} answered for a different drive than ${drive.driveRef}.`;
+  }
+  if (input.expectedDriveId && input.expectedDriveId !== info.id) {
+    return `This is drive ${info.id}, not the drive ${input.expectedDriveId} you expected.`;
+  }
+  if (info.id === input.organizationDriveId) {
+    return "This is the organization's billing drive. Private drafts must live in a drive only you control.";
+  }
+  return null;
+}
+
+const DriveInfoSchema = z.object({
+  id: z.string().min(1),
+  slug: z.string().optional(),
+  name: z.string(),
+  graphqlEndpoint: z.string().min(1),
+});
+
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    return undefined;
+  }
+}
+
+/** A sync remote as Billing sees it: the drive it syncs and its channel URL. */
+export interface RemoteRegistration {
+  driveId: string;
+  url: string | null;
+}
+
+export type RegistrationComparison =
+  | { kind: "absent" }
+  | { kind: "match" }
+  | { kind: "mismatch"; registeredUrl: string | null };
+
+/**
+ * Compares the reactor's existing sync remotes for a drive with the endpoint
+ * Billing verified. Any other channel for the same drive is a mismatch: Billing
+ * neither reuses nor replaces it.
+ */
+export function compareRemoteRegistration({
+  remotes,
+  driveId,
+  graphqlEndpoint,
+}: {
+  remotes: readonly RemoteRegistration[];
+  driveId: string;
+  graphqlEndpoint: string;
+}): RegistrationComparison {
+  const forDrive = remotes.filter((remote) => remote.driveId === driveId);
+  if (forDrive.length === 0) return { kind: "absent" };
+  const other = forDrive.find((remote) => remote.url !== graphqlEndpoint);
+  if (other) return { kind: "mismatch", registeredUrl: other.url };
+  return { kind: "match" };
+}

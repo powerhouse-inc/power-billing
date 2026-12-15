@@ -1,0 +1,246 @@
+/**
+ * A private draft in the real @powerhousedao/invoice editor.
+ *
+ * Billing adds only a bar (back, where the draft lives, submit) and the
+ * guards: content edits reach the draft, status and payment actions do not,
+ * the editor's add-on requests (PDF extraction, Request Finance, Safe) are
+ * blocked, and attachments are refused rather than uploaded to the
+ * organization. The shell owns the submission confirmation.
+ */
+import {
+  isInvoiceDocument,
+  type InvoiceState,
+} from "@powerhousedao/invoice/document-models/invoice";
+import { Invoice } from "@powerhousedao/invoice/editors";
+import {
+  ToolbarRedoButton,
+  ToolbarUndoButton,
+} from "@powerhousedao/design-system/connect";
+import {
+  EditorDocumentProvider,
+  useDocumentById,
+} from "@powerhousedao/reactor-browser";
+import {
+  ArrowLeft,
+  Cloud,
+  LoaderCircle,
+  Monitor,
+  Send,
+  TriangleAlert,
+} from "lucide-react";
+import { Suspense, useMemo, useState } from "react";
+import { useDraftLocation } from "./draft-index.js";
+import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
+import { guardDraftDispatch } from "./guards.js";
+import { PRIVATE_CSS } from "./styles.js";
+import type { DraftLocation } from "./workspace.js";
+
+export interface DraftEditorProps {
+  id: string;
+  onBack: () => void;
+  onSubmit: (state: InvoiceState) => Promise<void>;
+}
+
+const InvoiceEditor = Invoice.Component;
+
+export function DraftEditor({ id, onBack, onSubmit }: DraftEditorProps) {
+  const location = useDraftLocation(id);
+  useEditorGuards();
+  return (
+    <section
+      className="bp-draft"
+      aria-label="Private invoice draft"
+    >
+      <style href="billing-private-workspace" precedence="default">
+        {PRIVATE_CSS}
+      </style>
+      {location === null ? (
+        <Notice
+          title="This draft is not in your private workspace"
+          body="It may belong to another account, or this device stopped syncing it. Nothing was opened."
+          onBack={onBack}
+        />
+      ) : (
+        <EditorBoundary
+          fallback={(error) => (
+            <Notice
+              title="The invoice editor could not open this draft"
+              body={error.message}
+              onBack={onBack}
+            />
+          )}
+        >
+          <Suspense fallback={<Loading />}>
+            <GuardedDraft
+              id={id}
+              location={location}
+              onBack={onBack}
+              onSubmit={onSubmit}
+            />
+          </Suspense>
+        </EditorBoundary>
+      )}
+    </section>
+  );
+}
+
+function GuardedDraft({
+  id,
+  location,
+  onBack,
+  onSubmit,
+}: DraftEditorProps & { location: DraftLocation }) {
+  const [document, dispatch] = useDocumentById(id);
+  const guarded = useMemo(() => guardDraftDispatch(dispatch), [dispatch]);
+  if (!isInvoiceDocument(document)) {
+    return (
+      <Notice
+        title="This document is not an invoice"
+        body="Nothing was opened."
+        onBack={onBack}
+      />
+    );
+  }
+  const state = document.state.global;
+  const title = state.invoiceNo || document.header.name || "Untitled invoice";
+  return (
+    <EditorDocumentProvider document={document} dispatch={guarded}>
+      <DraftBar
+        title={title}
+        location={location}
+        state={state}
+        onBack={onBack}
+        onSubmit={onSubmit}
+      />
+      <InvoiceEditor document={document} dispatch={guarded} />
+    </EditorDocumentProvider>
+  );
+}
+
+function DraftBar({
+  title,
+  location,
+  state,
+  onBack,
+  onSubmit,
+}: {
+  title: string;
+  location: DraftLocation;
+  state: InvoiceState;
+  onBack: () => void;
+  onSubmit: (state: InvoiceState) => Promise<void>;
+}) {
+  const [submitting, setSubmitting] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const isDraft = state.status === "DRAFT";
+
+  async function submit() {
+    setSubmitting(true);
+    setProblem(null);
+    try {
+      await onSubmit(state);
+    } catch (error) {
+      setProblem(
+        error instanceof Error
+          ? error.message
+          : "The submission did not go through.",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="bp-draft-bar">
+      <button
+        type="button"
+        className="bp-button"
+        data-variant="quiet"
+        onClick={onBack}
+      >
+        <ArrowLeft className="bp-icon" aria-hidden />
+        Back
+      </button>
+      <div className="bp-title">
+        <h2>{title}</h2>
+        <span className="bp-row bp-muted">
+          <span className="bp-badge">Private draft</span>
+          {location === "device" ? (
+            <>
+              <Monitor className="bp-icon" aria-hidden /> Saved on this device
+              only
+            </>
+          ) : (
+            <>
+              <Cloud className="bp-icon" aria-hidden /> Synced to your personal
+              Switchboard
+            </>
+          )}
+        </span>
+      </div>
+      <div className="bp-actions">
+        <ToolbarUndoButton />
+        <ToolbarRedoButton />
+        <button
+          type="button"
+          className="bp-button"
+          data-variant="primary"
+          disabled={!isDraft || submitting}
+          aria-describedby={!isDraft ? "bp-submit-hint" : undefined}
+          onClick={() => void submit()}
+        >
+          {submitting ? (
+            <LoaderCircle className="bp-icon bp-spin" aria-hidden />
+          ) : (
+            <Send className="bp-icon" aria-hidden />
+          )}
+          Submit for payment
+        </button>
+      </div>
+      {!isDraft && (
+        <p id="bp-submit-hint" className="bp-muted bp-bar-note">
+          Only a draft can be submitted. This copy is{" "}
+          {state.status.toLowerCase()}.
+        </p>
+      )}
+      {problem && (
+        <p className="bp-field-error bp-bar-note" role="alert">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Loading() {
+  return (
+    <p className="bp-notice bp-row bp-muted" role="status">
+      <LoaderCircle className="bp-icon bp-spin" aria-hidden />
+      Opening the draft…
+    </p>
+  );
+}
+
+function Notice({
+  title,
+  body,
+  onBack,
+}: {
+  title: string;
+  body: string;
+  onBack: () => void;
+}) {
+  return (
+    <div className="bp-notice" role="alert">
+      <h2 className="bp-row">
+        <TriangleAlert className="bp-icon" aria-hidden />
+        {title}
+      </h2>
+      <p>{body}</p>
+      <button type="button" className="bp-button" onClick={onBack}>
+        <ArrowLeft className="bp-icon" aria-hidden />
+        Back
+      </button>
+    </div>
+  );
+}

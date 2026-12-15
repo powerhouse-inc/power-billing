@@ -1,0 +1,590 @@
+/**
+ * Settings > Private workspace.
+ *
+ * First decision (COGNITIVE-AUDIT: Settings): where will my next draft live?
+ * The current destination is shown first, next to the alternative, and every
+ * change says that earlier drafts stay where they are. Connecting a personal
+ * Switchboard is two steps: the address is checked locally, then the
+ * contributor confirms trust in that exact origin before Billing contacts it.
+ */
+import {
+  useConnectionState,
+  useSyncList,
+} from "@powerhousedao/reactor-browser";
+import {
+  CircleCheck,
+  Cloud,
+  LoaderCircle,
+  LockKeyhole,
+  Monitor,
+  TriangleAlert,
+} from "lucide-react";
+import { useId, useState, type FormEvent } from "react";
+import {
+  parsePersonalDriveUrl,
+  type ParsedDriveUrl,
+} from "./personal-endpoint.js";
+import { PRIVATE_CSS } from "./styles.js";
+import type { DraftLocation, PrivateWorkspaceView } from "./workspace.js";
+
+export interface SettingsModel {
+  view: PrivateWorkspaceView | null;
+  connect: (input: {
+    drive: ParsedDriveUrl;
+    trustedOrigin: string | null;
+    expectedDriveId: string;
+  }) => Promise<{ kind: "synced" } | { kind: "pending" }>;
+  disconnect: () => Promise<void>;
+  choose: (destination: DraftLocation) => void;
+  reset: () => void;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : "Something went wrong.";
+}
+
+function hostOf(origin: string): string {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+}
+
+export function PrivateWorkspaceSettings({ model }: { model: SettingsModel }) {
+  const { view } = model;
+  return (
+    <div className="bp-private" aria-busy={view === null}>
+      <style href="billing-private-workspace" precedence="default">
+        {PRIVATE_CSS}
+      </style>
+      {view === null ? (
+        <p className="bp-row bp-muted" role="status">
+          <LoaderCircle className="bp-icon bp-spin" aria-hidden />
+          Opening your private workspace…
+        </p>
+      ) : view.kind === "refused" ? (
+        <RefusedPanel model={model} view={view} />
+      ) : (
+        <ReadyPanel model={model} view={view} />
+      )}
+      <p className="bp-callout" data-tone="blue">
+        <LockKeyhole className="bp-icon" aria-hidden />
+        <span>
+          Only submission copies go to finance. Your organization stays
+          connected separately and is never given your private drive's address.
+        </span>
+      </p>
+      <p className="bp-muted">
+        On a shared computer, anyone using this browser profile can open drafts
+        saved on this device, and signing out does not remove them. Use your own
+        browser profile or device account.
+      </p>
+    </div>
+  );
+}
+
+function RefusedPanel({
+  model,
+  view,
+}: {
+  model: SettingsModel;
+  view: Extract<PrivateWorkspaceView, { kind: "refused" }>;
+}) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const recoverable = view.account !== null;
+
+  async function run(action: () => Promise<void> | void) {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await action();
+    } catch (error) {
+      setProblem(messageOf(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="bp-section" aria-labelledby="bp-refused-title">
+      <div className="bp-callout" data-tone="red" role="alert">
+        <TriangleAlert className="bp-icon" aria-hidden />
+        <div className="bp-section">
+          <strong id="bp-refused-title">Private drafts are closed</strong>
+          <span>{view.reason}</span>
+        </div>
+      </div>
+      {recoverable && (
+        <div className="bp-section">
+          <p className="bp-muted">
+            Disconnecting stops syncing on this device. Resetting forgets this
+            device's choices for your account. Neither deletes a draft.
+          </p>
+          <div className="bp-row">
+            <button
+              type="button"
+              className="bp-button"
+              disabled={busy}
+              onClick={() => void run(() => model.disconnect())}
+            >
+              Disconnect personal drive
+            </button>
+            <button
+              type="button"
+              className="bp-button"
+              data-variant="danger"
+              disabled={busy}
+              onClick={() => void run(() => model.reset())}
+            >
+              Reset this device's settings
+            </button>
+          </div>
+        </div>
+      )}
+      {problem && (
+        <p className="bp-field-error" role="alert">
+          {problem}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function ReadyPanel({
+  model,
+  view,
+}: {
+  model: SettingsModel;
+  view: Extract<PrivateWorkspaceView, { kind: "ready" }>;
+}) {
+  const { record } = view;
+  const personal = record.personal;
+  const [problem, setProblem] = useState<string | null>(null);
+  const legendId = useId();
+
+  function choose(destination: DraftLocation) {
+    setProblem(null);
+    try {
+      model.choose(destination);
+    } catch (error) {
+      setProblem(messageOf(error));
+    }
+  }
+
+  const destinationName =
+    record.destination === "personal"
+      ? `Personal Switchboard · ${hostOf(record.personal.origin)}`
+      : "This device";
+
+  return (
+    <>
+      <div className="bp-current" role="status">
+        {record.destination === "personal" ? (
+          <Cloud className="bp-icon" aria-hidden />
+        ) : (
+          <Monitor className="bp-icon" aria-hidden />
+        )}
+        <span>
+          New drafts are saved to <strong>{destinationName}</strong>. Existing
+          drafts stay where they are.
+        </span>
+      </div>
+
+      <fieldset
+        className="bp-choices"
+        aria-describedby={problem ? `${legendId}-error` : undefined}
+      >
+        <legend id={legendId}>Save new drafts to</legend>
+        <label className="bp-choice">
+          <input
+            type="radio"
+            name={`${legendId}-destination`}
+            checked={record.destination === "device"}
+            onChange={() => choose("device")}
+          />
+          <span className="bp-choice-title">
+            <Monitor className="bp-icon" aria-hidden />
+            This device
+          </span>
+          <span className="bp-muted">
+            Local drafts are available on this device only. Clearing this
+            browser's data removes them.
+          </span>
+        </label>
+        <label className="bp-choice">
+          <input
+            type="radio"
+            name={`${legendId}-destination`}
+            checked={record.destination === "personal"}
+            disabled={!personal}
+            onChange={() => choose("personal")}
+          />
+          <span className="bp-choice-title">
+            <Cloud className="bp-icon" aria-hidden />
+            Personal Switchboard
+          </span>
+          <span className="bp-muted">
+            {personal
+              ? `Synced with ${hostOf(personal.origin)}. Sign in on another device and reconnect the same drive to continue there.`
+              : "Connect a drive you control below to choose this."}
+          </span>
+        </label>
+      </fieldset>
+      {problem && (
+        <p id={`${legendId}-error`} className="bp-field-error" role="alert">
+          {problem}
+        </p>
+      )}
+
+      <section className="bp-section" aria-labelledby={`${legendId}-personal`}>
+        <h3 id={`${legendId}-personal`} className="bp-section-title">
+          Personal Switchboard
+        </h3>
+        {personal ? (
+          <ConnectedDrive model={model} personal={personal} />
+        ) : (
+          <ConnectForm model={model} />
+        )}
+      </section>
+    </>
+  );
+}
+
+type PersonalRecord = NonNullable<
+  Extract<PrivateWorkspaceView, { kind: "ready" }>["record"]["personal"]
+>;
+
+function ConnectedDrive({
+  model,
+  personal,
+}: {
+  model: SettingsModel;
+  personal: PersonalRecord;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  async function disconnect() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await model.disconnect();
+    } catch (error) {
+      setProblem(messageOf(error));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="bp-section">
+      <dl className="bp-dl">
+        <dt>Host</dt>
+        <dd>{hostOf(personal.origin)}</dd>
+        <dt>Drive</dt>
+        <dd>
+          {personal.name || personal.driveId}{" "}
+          <span className="bp-muted">({personal.driveId})</span>
+        </dd>
+        <dt>Sync</dt>
+        <dd>
+          <PersonalSyncBadge driveId={personal.driveId} />
+        </dd>
+      </dl>
+      {confirming ? (
+        <div
+          className="bp-callout"
+          data-tone="amber"
+          role="group"
+          aria-label="Confirm disconnect"
+        >
+          <TriangleAlert className="bp-icon" aria-hidden />
+          <div className="bp-section">
+            <span>
+              Stop syncing on this device? Drafts stay on{" "}
+              {hostOf(personal.origin)} and on your other devices. Changes not
+              yet sent from here wait until you reconnect. New drafts will be
+              saved to this device.
+            </span>
+            <div className="bp-row">
+              <button
+                type="button"
+                className="bp-button"
+                data-variant="primary"
+                disabled={busy}
+                onClick={() => void disconnect()}
+              >
+                {busy && (
+                  <LoaderCircle className="bp-icon bp-spin" aria-hidden />
+                )}
+                Disconnect this device
+              </button>
+              <button
+                type="button"
+                className="bp-button"
+                disabled={busy}
+                onClick={() => setConfirming(false)}
+              >
+                Keep syncing
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="bp-between">
+          <span className="bp-row">
+            <Cloud className="bp-icon" aria-hidden />
+            Private sync on
+          </span>
+          <button
+            type="button"
+            className="bp-button"
+            onClick={() => setConfirming(true)}
+          >
+            Disconnect device
+          </button>
+        </div>
+      )}
+      {problem && (
+        <p className="bp-field-error" role="alert">
+          {problem}
+        </p>
+      )}
+    </div>
+  );
+}
+
+const CONNECTION_LABEL: Record<
+  string,
+  { label: string; tone: "green" | "amber" | "blue" }
+> = {
+  connected: { label: "Up to date", tone: "green" },
+  connecting: { label: "Connecting…", tone: "blue" },
+  reconnecting: { label: "Reconnecting…", tone: "amber" },
+  disconnected: {
+    label: "Offline: changes wait on this device",
+    tone: "amber",
+  },
+  error: { label: "Sync problem", tone: "amber" },
+};
+
+function PersonalSyncBadge({ driveId }: { driveId: string }) {
+  const remote = useSyncList().find(
+    (entry) => entry.meta.collectionId.driveId === driveId,
+  );
+  const connection = useConnectionState(remote?.meta.name ?? "");
+  if (!remote) {
+    return (
+      <span className="bp-badge" data-tone="amber">
+        Not syncing on this device
+      </span>
+    );
+  }
+  if (connection?.requiresAuth) {
+    return (
+      <span className="bp-badge" data-tone="amber">
+        The host refused this account
+      </span>
+    );
+  }
+  const shown = connection ? CONNECTION_LABEL[connection.state] : undefined;
+  return (
+    <span className="bp-badge" data-tone={shown?.tone ?? "blue"}>
+      {shown?.label ?? "Waiting for first contact"}
+    </span>
+  );
+}
+
+type ConnectStep =
+  | { kind: "address" }
+  | { kind: "trust"; drive: ParsedDriveUrl }
+  | { kind: "checking"; drive: ParsedDriveUrl }
+  | { kind: "done"; result: "synced" | "pending" };
+
+function ConnectForm({ model }: { model: SettingsModel }) {
+  const id = useId();
+  const [address, setAddress] = useState("");
+  const [expectedDriveId, setExpectedDriveId] = useState("");
+  const [trusted, setTrusted] = useState(false);
+  const [step, setStep] = useState<ConnectStep>({ kind: "address" });
+  const [problem, setProblem] = useState<string | null>(null);
+
+  function checkAddress(event: FormEvent) {
+    event.preventDefault();
+    const parsed = parsePersonalDriveUrl(address);
+    if (!parsed.ok) {
+      setProblem(parsed.error);
+      return;
+    }
+    setProblem(null);
+    setTrusted(false);
+    setStep({ kind: "trust", drive: parsed.value });
+  }
+
+  async function connect(event: FormEvent, drive: ParsedDriveUrl) {
+    event.preventDefault();
+    if (!trusted) return;
+    setProblem(null);
+    setStep({ kind: "checking", drive });
+    try {
+      const result = await model.connect({
+        drive,
+        trustedOrigin: drive.origin,
+        expectedDriveId: expectedDriveId.trim(),
+      });
+      setStep({ kind: "done", result: result.kind });
+    } catch (error) {
+      setProblem(messageOf(error));
+      setStep({ kind: "trust", drive });
+    }
+  }
+
+  if (step.kind === "done") {
+    return (
+      <p className="bp-callout" data-tone="green" role="status">
+        <CircleCheck className="bp-icon" aria-hidden />
+        {step.result === "synced"
+          ? "Connected. New drafts are saved to your personal Switchboard."
+          : "Connected. The drive is still arriving; drafts appear here once the first sync finishes."}
+      </p>
+    );
+  }
+
+  if (step.kind === "address") {
+    return (
+      <form className="bp-section" onSubmit={checkAddress} noValidate>
+        <p className="bp-muted">
+          Use a Switchboard you run, with a drive only you can access. Billing
+          never finds it for you: enter the same address on each device.
+        </p>
+        <div className="bp-field">
+          <label htmlFor={`${id}-url`}>Drive URL</label>
+          <input
+            id={`${id}-url`}
+            className="bp-input"
+            type="url"
+            inputMode="url"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="https://alice.example/d/billing"
+            value={address}
+            aria-invalid={problem ? true : undefined}
+            aria-describedby={problem ? `${id}-url-error` : `${id}-url-hint`}
+            onChange={(event) => setAddress(event.target.value)}
+          />
+          {problem ? (
+            <span
+              id={`${id}-url-error`}
+              className="bp-field-error"
+              role="alert"
+            >
+              {problem}
+            </span>
+          ) : (
+            <span id={`${id}-url-hint`} className="bp-muted">
+              The full HTTPS address ending in /d/ and the drive's id or slug.
+            </span>
+          )}
+        </div>
+        <details className="bp-details">
+          <summary>I have the drive id from another device</summary>
+          <div className="bp-field">
+            <label htmlFor={`${id}-expected`}>Expected drive id</label>
+            <input
+              id={`${id}-expected`}
+              className="bp-input"
+              autoComplete="off"
+              spellCheck={false}
+              value={expectedDriveId}
+              onChange={(event) => setExpectedDriveId(event.target.value)}
+            />
+          </div>
+        </details>
+        <div>
+          <button
+            type="submit"
+            className="bp-button"
+            disabled={address.trim() === ""}
+          >
+            Continue
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  const { drive } = step;
+  const checking = step.kind === "checking";
+  const host = hostOf(drive.origin);
+  return (
+    <form
+      className="bp-section"
+      onSubmit={(event) => void connect(event, drive)}
+    >
+      <div className="bp-trust" role="group" aria-labelledby={`${id}-trust`}>
+        <strong id={`${id}-trust`} className="bp-row">
+          <TriangleAlert className="bp-icon" aria-hidden />
+          Before Billing contacts {host}
+        </strong>
+        <ul>
+          <li>
+            Your Renown sign-in token is sent to {host} to check access and on
+            every sync. Whoever controls that host could use it to act as you on
+            other Powerhouse services until it expires.
+          </li>
+          <li>
+            Your private drafts and their full history are stored on {host}.
+          </li>
+          <li>
+            Billing checks that the drive and its sync address are on {host} and
+            refuses redirects.
+          </li>
+        </ul>
+        <label className="bp-check">
+          <input
+            type="checkbox"
+            checked={trusted}
+            disabled={checking}
+            onChange={(event) => setTrusted(event.target.checked)}
+          />
+          I run {host}, or fully trust whoever does.
+        </label>
+      </div>
+      {problem && (
+        <p className="bp-field-error" role="alert">
+          {problem}
+        </p>
+      )}
+      <p className="bp-muted" aria-live="polite">
+        {checking
+          ? `Checking ${host} and starting sync…`
+          : `Drive: ${drive.url}`}
+      </p>
+      <div className="bp-row">
+        <button
+          type="submit"
+          className="bp-button"
+          data-variant="primary"
+          disabled={!trusted || checking}
+        >
+          {checking && <LoaderCircle className="bp-icon bp-spin" aria-hidden />}
+          Connect drive
+        </button>
+        <button
+          type="button"
+          className="bp-button"
+          data-variant="quiet"
+          disabled={checking}
+          onClick={() => {
+            setProblem(null);
+            setStep({ kind: "address" });
+          }}
+        >
+          Change address
+        </button>
+      </div>
+    </form>
+  );
+}
