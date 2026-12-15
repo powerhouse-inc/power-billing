@@ -6,6 +6,7 @@ import type {
   Workspace,
 } from "../../../billing/protocol.js";
 import type { NavSection } from "../components/BillingShell.js";
+import type { DraftLocation } from "../private/index.js";
 import type {
   BillingEntry,
   BillingPage,
@@ -42,6 +43,8 @@ export interface RoleViewModel {
   canCreateDraft: boolean;
   /** True when the user can submit private drafts to the active organization workspace. */
   canSubmitToOrg: boolean;
+  /** True when search, Ctrl/⌘+K, sync status, and Ask the agent must be hidden (bootstrap, setup, unconfigured, admin-only). */
+  shellLocked: boolean;
   navSections: NavSection[];
   defaultPage: BillingPage;
   allowedPages: BillingPage[];
@@ -125,6 +128,11 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
     mode === "pending-setup";
 
   const canSubmitToOrg = mode === "active" && isContributor;
+  const shellLocked =
+    mode === "bootstrap" ||
+    mode === "setup" ||
+    mode === "unconfigured" ||
+    (mode === "active" && !canViewInvoices);
 
   return {
     mode,
@@ -138,6 +146,7 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
     canViewInvoices,
     canCreateDraft,
     canSubmitToOrg,
+    shellLocked,
     navSections,
     defaultPage,
     allowedPages,
@@ -289,6 +298,22 @@ export interface WorkspaceCollections {
 }
 
 /**
+ * Format a single draft's true storage location from `privateWs.locations`.
+ */
+export function formatDraftLocation(
+  location: DraftLocation | undefined,
+  sourceLabel: string,
+): string {
+  if (location === "device") return "This device";
+  if (location === "personal") {
+    return sourceLabel.startsWith("Personal Switchboard")
+      ? sourceLabel
+      : "Personal Switchboard";
+  }
+  return sourceLabel;
+}
+
+/**
  * Build all register collections and sidebar counts strictly respecting the user's roles.
  * Admin-only users get zero invoice entries.
  */
@@ -296,13 +321,22 @@ export function buildWorkspaceCollections(params: {
   workspace: Workspace | null;
   viewModel: RoleViewModel | null;
   drafts: readonly InvoiceDocument[];
+  locations: Readonly<Record<string, DraftLocation>>;
   draftLinks: ReadonlyMap<string, DraftSubmissionLink>;
   address: string;
   displayName: string;
   sourceLabel: string;
 }): WorkspaceCollections {
-  const { workspace, viewModel, drafts, draftLinks, address, displayName, sourceLabel } =
-    params;
+  const {
+    workspace,
+    viewModel,
+    drafts,
+    locations,
+    draftLinks,
+    address,
+    displayName,
+    sourceLabel,
+  } = params;
 
   const orgName = workspace?.organization?.name || "Organization";
 
@@ -329,7 +363,10 @@ export function buildWorkspaceCollections(params: {
           doc,
           address,
           displayName: workspace?.me.name || displayName,
-          sourceLabel,
+          sourceLabel: formatDraftLocation(
+            locations[doc.header.id],
+            sourceLabel,
+          ),
           linkedSubmissionId: draftLinks.get(doc.header.id)?.submissionId ?? null,
         }),
       )

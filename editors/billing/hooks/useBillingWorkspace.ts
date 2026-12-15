@@ -11,10 +11,11 @@ import type {
   CommandOutput,
   Workspace,
 } from "../../../billing/protocol.js";
+import { billingLocalApiOverride } from "../config.js";
 import {
   BillingApiClient,
   deriveBillingEndpoint,
-  readTrustedLocalDevOverride,
+  shouldClearWorkspaceOnError,
 } from "../lib/billingClient.js";
 
 export interface UseBillingWorkspaceResult {
@@ -24,6 +25,8 @@ export interface UseBillingWorkspaceResult {
   error: BillingError | null;
   endpointUrl: string | null;
   endpointSource: string | null;
+  /** Client ISO timestamp of the last successful workspace response. */
+  lastRefreshedAt: string | null;
   refresh: () => Promise<void>;
   runCommand: (command: Command) => Promise<BillingResult<CommandOutput>>;
 }
@@ -48,6 +51,7 @@ interface ScopedWorkspaceState {
   sessionKey: string;
   workspace: Workspace | null;
   error: BillingError | null;
+  lastRefreshedAt: string | null;
   loaded: boolean;
 }
 
@@ -59,7 +63,7 @@ interface LocateState {
 
 /**
  * Manages the authenticated organization Billing API connection for one (driveId, address).
- * - Derives the endpoint strictly from the Switchboard serving `driveId` (plus optional loopback dev override).
+ * - Derives the endpoint strictly from the Switchboard serving `driveId` (plus optional loopback dev override in config.ts).
  * - Scopes all state by `(driveId, address)` so drive/account switches never expose stale data.
  */
 export function useBillingWorkspace({
@@ -88,6 +92,7 @@ export function useBillingWorkspace({
     sessionKey,
     workspace: null,
     error: null,
+    lastRefreshedAt: null,
     loaded: false,
   });
   const [refreshing, setRefreshing] = useState(false);
@@ -130,11 +135,10 @@ export function useBillingWorkspace({
   const endpointResolution = useMemo(() => {
     const pageOrigin =
       typeof window !== "undefined" ? window.location.origin : null;
-    const localDevOverride = readTrustedLocalDevOverride();
     return deriveBillingEndpoint({
       locatedSwitchboardUrl: locatedUrl,
       syncedDriveChannelUrl: syncedChannelUrl,
-      localDevOverride,
+      localDevOverride: billingLocalApiOverride,
       pageOrigin,
     });
   }, [locatedUrl, syncedChannelUrl]);
@@ -162,19 +166,25 @@ export function useBillingWorkspace({
           sessionKey: requestSession,
           workspace: result.data,
           error: null,
+          lastRefreshedAt: new Date().toISOString(),
           loaded: true,
         });
       } else {
+        const shouldClear = shouldClearWorkspaceOnError(
+          result.error.code,
+          "fetch",
+        );
         setWsState((prev) => ({
           sessionKey: requestSession,
           workspace:
-            result.error.code === "UNAUTHENTICATED" ||
-            result.error.code === "FORBIDDEN"
+            shouldClear || prev.sessionKey !== requestSession
               ? null
-              : prev.sessionKey === requestSession
-                ? prev.workspace
-                : null,
+              : prev.workspace,
           error: result.error,
+          lastRefreshedAt:
+            shouldClear || prev.sessionKey !== requestSession
+              ? null
+              : prev.lastRefreshedAt,
           loaded: true,
         }));
       }
@@ -198,19 +208,25 @@ export function useBillingWorkspace({
             sessionKey: requestSession,
             workspace: result.data,
             error: null,
+            lastRefreshedAt: new Date().toISOString(),
             loaded: true,
           });
         } else {
+          const shouldClear = shouldClearWorkspaceOnError(
+            result.error.code,
+            "fetch",
+          );
           setWsState((prev) => ({
             sessionKey: requestSession,
             workspace:
-              result.error.code === "UNAUTHENTICATED" ||
-              result.error.code === "FORBIDDEN"
+              shouldClear || prev.sessionKey !== requestSession
                 ? null
-                : prev.sessionKey === requestSession
-                  ? prev.workspace
-                  : null,
+                : prev.workspace,
             error: result.error,
+            lastRefreshedAt:
+              shouldClear || prev.sessionKey !== requestSession
+                ? null
+                : prev.lastRefreshedAt,
             loaded: true,
           }));
         }
@@ -271,16 +287,15 @@ export function useBillingWorkspace({
           sessionKey: requestSession,
           workspace: result.data.workspace,
           error: null,
+          lastRefreshedAt: new Date().toISOString(),
           loaded: true,
         });
-      } else if (
-        result.error.code === "UNAUTHENTICATED" ||
-        result.error.code === "FORBIDDEN"
-      ) {
+      } else if (shouldClearWorkspaceOnError(result.error.code, "command")) {
         setWsState({
           sessionKey: requestSession,
           workspace: null,
           error: result.error,
+          lastRefreshedAt: null,
           loaded: true,
         });
       } else if (
@@ -318,6 +333,8 @@ export function useBillingWorkspace({
 
   const workspace =
     address && client && isCurrentSession ? wsState.workspace : null;
+  const lastRefreshedAt =
+    address && client && isCurrentSession ? wsState.lastRefreshedAt : null;
   const error = derivedError;
   const loading =
     locating ||
@@ -330,6 +347,7 @@ export function useBillingWorkspace({
     error,
     endpointUrl: endpointResolution.ok ? endpointResolution.url : null,
     endpointSource: endpointResolution.ok ? endpointResolution.source : null,
+    lastRefreshedAt,
     refresh,
     runCommand,
   };

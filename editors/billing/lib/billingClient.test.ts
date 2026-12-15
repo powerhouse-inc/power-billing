@@ -9,6 +9,7 @@ import type { Command, Workspace } from "../../../billing/protocol.js";
 import {
   BillingApiClient,
   deriveBillingEndpoint,
+  shouldClearWorkspaceOnError,
 } from "./billingClient.js";
 import type { FetchLike } from "./billingClient.js";
 
@@ -90,19 +91,28 @@ describe("deriveBillingEndpoint", () => {
     });
   });
 
-  it("prefers locatedSwitchboardUrl over syncedDriveChannelUrl and localDevOverride", () => {
+  it("prefers locatedSwitchboardUrl when both share the same origin, and refuses when origins disagree (L4)", () => {
     expect(
       deriveBillingEndpoint({
-        locatedSwitchboardUrl: "https://located.example/graphql",
-        syncedDriveChannelUrl: "https://synced.example/graphql/r",
+        locatedSwitchboardUrl: "https://org.example/graphql",
+        syncedDriveChannelUrl: "https://org.example/graphql/r",
         localDevOverride: "http://localhost:7292/graphql/billing-api",
         pageOrigin: "http://localhost:6292",
       }),
     ).toEqual({
       ok: true,
-      url: "https://located.example/graphql/billing-api",
+      url: "https://org.example/graphql/billing-api",
       source: "located-switchboard",
     });
+
+    const mismatch = deriveBillingEndpoint({
+      locatedSwitchboardUrl: "https://other.example/graphql",
+      syncedDriveChannelUrl: "https://org.example/graphql/r",
+    });
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) {
+      expect(mismatch.error.code).toBe("UNAVAILABLE");
+    }
   });
 
   it("accepts a localDevOverride ONLY when both pageOrigin and override are loopback", () => {
@@ -322,7 +332,9 @@ describe("BillingApiClient", () => {
     });
     const res403 = await http403Client.fetchWorkspace("drive-1");
     expect(res403.ok).toBe(false);
-    if (!res403.ok) expect(res403.error.code).toBe("FORBIDDEN");
+    // L2: transport HTTP 403 (proxy/WAF) maps to UNAVAILABLE so cached data is preserved;
+    // domain FORBIDDEN comes back inside HTTP 200 BillingResult JSON.
+    if (!res403.ok) expect(res403.error.code).toBe("UNAVAILABLE");
 
     const networkFailClient = new BillingApiClient({
       endpoint: "https://org.example/graphql/billing-api",
@@ -332,5 +344,14 @@ describe("BillingApiClient", () => {
     const netRes = await networkFailClient.fetchWorkspace("drive-1");
     expect(netRes.ok).toBe(false);
     if (!netRes.ok) expect(netRes.error.code).toBe("UNAVAILABLE");
+  });
+
+  it("clears cached workspace on UNAUTHENTICATED or workspace-fetch FORBIDDEN, never on command FORBIDDEN (M1)", () => {
+    expect(shouldClearWorkspaceOnError("UNAUTHENTICATED", "fetch")).toBe(true);
+    expect(shouldClearWorkspaceOnError("UNAUTHENTICATED", "command")).toBe(true);
+    expect(shouldClearWorkspaceOnError("FORBIDDEN", "fetch")).toBe(true);
+    expect(shouldClearWorkspaceOnError("FORBIDDEN", "command")).toBe(false);
+    expect(shouldClearWorkspaceOnError("UNAVAILABLE", "fetch")).toBe(false);
+    expect(shouldClearWorkspaceOnError("UNAVAILABLE", "command")).toBe(false);
   });
 });

@@ -181,14 +181,16 @@ export function InvoiceRegister({
                     type="button"
                     className="bl-row"
                     onClick={() => onOpen(item)}
-                    aria-label={`Open ${item.invoiceNo}`}
+                    aria-label={
+                      item.isPrivate
+                        ? `Open ${item.invoiceNo} (private draft)`
+                        : `Open ${item.invoiceNo}`
+                    }
                   >
                     <FileText aria-hidden="true" />
                     <span>{item.invoiceNo}</span>
                     {item.isPrivate ? (
-                      <LockKeyhole
-                        aria-label="Private draft"
-                      />
+                      <LockKeyhole aria-hidden="true" />
                     ) : null}
                   </button>
                 </td>
@@ -198,11 +200,9 @@ export function InvoiceRegister({
                       ? item.contributorName
                       : item.organizationName}
                   </span>
-                  <span className="bl-cell-sub">
-                    {item.isPrivate
-                      ? item.locationLabel
-                      : item.description}
-                  </span>
+                  {item.isPrivate ? (
+                    <span className="bl-cell-sub">{item.locationLabel}</span>
+                  ) : null}
                 </td>
                 <td>{formatDisplayDate(item.dateIso)}</td>
                 <td>
@@ -240,14 +240,10 @@ export function InvoiceRegister({
             <>
               <p className="bl-note">
                 {page === "Review"
-                  ? "New contributor submissions awaiting review will appear here."
-                  : page === "Payments"
-                    ? "Accepted invoices ready for payment tracking will appear here."
-                    : page === "Receipts"
-                      ? "Invoices appear here after you confirm receipt of payment."
-                      : page === "Outstanding"
-                        ? "Submitted invoices awaiting review or payment will appear here."
-                        : "Create a private draft invoice to get started. Drafts stay private until you submit a copy."}
+                  ? "New submissions will appear here."
+                  : page === "Drafts"
+                    ? "Create a private draft invoice to get started. Drafts stay private until you submit a copy."
+                    : "Invoices will appear here as payments progress."}
               </p>
               {canCreateDraft && !isFinancePage && (page === "My invoices" || page === "Drafts") ? (
                 <Button kind="primary" onClick={onCreateDraft}>

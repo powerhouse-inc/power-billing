@@ -18,7 +18,7 @@ import { SubmitConfirmationDialog } from "./SubmitConfirmationDialog.js";
 export function DraftPageShell({
   draftId,
   draftDoc,
-  sourceLabel,
+  draftLocationLabel,
   organizationName,
   canSubmitToOrg,
   linkedSubmission,
@@ -30,7 +30,7 @@ export function DraftPageShell({
 }: {
   draftId: string;
   draftDoc: InvoiceDocument | undefined;
-  sourceLabel: string;
+  draftLocationLabel: string;
   organizationName: string;
   canSubmitToOrg: boolean;
   linkedSubmission: DraftSubmissionLink | null;
@@ -40,6 +40,7 @@ export function DraftPageShell({
   onOpenSubmission: (submissionId: string) => void;
   onSubmitDraft: (payload: {
     draftId: string;
+    revision: number;
     invoice: InvoiceSnapshot;
     evidence: Evidence[];
     replaces: string | null;
@@ -48,12 +49,22 @@ export function DraftPageShell({
   const [pendingState, setPendingState] = useState<InvoiceState | null>(null);
   const submitResolverRef = useRef<(() => void) | null>(null);
 
-  const openConfirmForState = useCallback((state: InvoiceState) => {
-    return new Promise<void>((resolve) => {
-      submitResolverRef.current = resolve;
-      setPendingState(state);
-    });
-  }, []);
+  const openConfirmForState = useCallback(
+    (state: InvoiceState) => {
+      if (!canSubmitToOrg) {
+        return Promise.reject(
+          new Error(
+            `Only active Contributors can submit invoices to ${organizationName}.`,
+          ),
+        );
+      }
+      return new Promise<void>((resolve) => {
+        submitResolverRef.current = resolve;
+        setPendingState(state);
+      });
+    },
+    [canSubmitToOrg, organizationName],
+  );
 
   const closeConfirm = useCallback(() => {
     setPendingState(null);
@@ -62,6 +73,8 @@ export function DraftPageShell({
     resolve?.();
   }, []);
 
+  const draftRevision = draftDoc?.header.revision.global ?? 0;
+
   const handleConfirmSubmit = useCallback(
     async (payload: {
       draftId: string;
@@ -69,13 +82,16 @@ export function DraftPageShell({
       evidence: Evidence[];
       replaces: string | null;
     }) => {
-      await onSubmitDraft(payload);
+      await onSubmitDraft({
+        ...payload,
+        revision: draftRevision,
+      });
       setPendingState(null);
       const resolve = submitResolverRef.current;
       submitResolverRef.current = null;
       resolve?.();
     },
-    [onSubmitDraft],
+    [draftRevision, onSubmitDraft],
   );
 
   const currentGlobal = draftDoc?.state.global;
@@ -103,11 +119,12 @@ export function DraftPageShell({
               <Status value="DRAFT" />
               <span className="bl-badge" data-tone="slate">
                 <LockKeyhole aria-hidden="true" />
-                {sourceLabel}
+                {draftLocationLabel}
               </span>
             </div>
             <p className="bl-note">
-              Private draft · Stays on {sourceLabel} until you submit a copy.
+              Private draft · Stays on {draftLocationLabel} until you submit a
+              copy.
             </p>
           </div>
         </div>
@@ -174,7 +191,7 @@ export function DraftPageShell({
           draftId={draftId}
           state={pendingState}
           organizationName={organizationName}
-          sourceLabel={sourceLabel}
+          sourceLabel={draftLocationLabel}
           rejectedSubmissions={rejectedSubmissions}
           initialReplacesId={initialReplacesId}
           onConfirm={handleConfirmSubmit}

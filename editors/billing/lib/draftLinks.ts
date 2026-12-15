@@ -168,33 +168,20 @@ export function buildSubmissionPayload(
 }
 
 /**
- * Deterministic, stable opaque idempotency key for a draft revision + content payload.
- * Never embeds private URLs, private draft ids in clear text, or private notes.
+ * Deterministic, preimage-resistant SHA-256 idempotency key per `(draftId, revision)`.
+ * Never embeds private URLs, clear-text draft ids, or private notes.
+ * Re-submitting the same draft revision with identical content returns `duplicate: true`,
+ * while submitting conflicting content for the same revision triggers `IDEMPOTENCY_CONFLICT`.
  */
-export function computeSubmissionKey(params: {
+export async function computeSubmissionKey(params: {
   draftId: string;
-  invoice: InvoiceSnapshot;
-  evidence: readonly Evidence[];
-  replaces?: string | null;
-}): string {
-  const canonical = JSON.stringify({
-    d: params.draftId,
-    r: params.replaces ?? null,
-    i: params.invoice,
-    e: params.evidence,
-  });
-  // Four independent 32-bit FNV-1a lanes -> 128-bit opaque hex key (no clear-text draftId)
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  let h3 = 0x85ebca6b;
-  let h4 = 0xc2b2ae35;
-  for (let i = 0; i < canonical.length; i++) {
-    const ch = canonical.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 0x01000193);
-    h2 = Math.imul(h2 ^ (ch + (i & 0xff)), 0x01000193);
-    h3 = Math.imul(h3 ^ (ch ^ ((i * 7) & 0xff)), 0x01000193);
-    h4 = Math.imul(h4 ^ (ch + ((i * 13) & 0xff)), 0x01000193);
-  }
-  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, "0");
-  return `sub-${hex(h1)}${hex(h2)}${hex(h3)}${hex(h4)}`;
+  revision: number;
+}): Promise<string> {
+  const input = `billing:submission:v1:${params.draftId}:${params.revision}`;
+  const bytes = new TextEncoder().encode(input);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `sub-${hex}`;
 }

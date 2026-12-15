@@ -191,7 +191,7 @@ export function answerBillingQuestion(
 
   if (!group && !matchedParty && !matchedCurrency) {
     return respond(
-      "I’m a local, read-only assistant scoped to your current Billing workspace. Ask about a status (drafts, outstanding, in review, scheduled, sent, received, payment issues), an invoice number, a currency, or a contributor/organization name.",
+      "I can summarize a status, look up an invoice number, or list invoices by name or currency. Try one of the suggestions or enter an invoice number.",
     );
   }
 
@@ -279,7 +279,7 @@ export function BillingAssistant({
   const prompts = hasFinanceAccess && !hasContributorAccess
     ? [
         "What needs review?",
-        "Which invoices are ready to schedule?",
+        "Which invoices can I schedule?",
         "Show scheduled payments",
       ]
     : hasFinanceAccess && hasContributorAccess

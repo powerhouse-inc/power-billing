@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useId, useState } from "react";
+import type { ReactNode } from "react";
 import {
   ArrowLeft,
   Check,
@@ -15,6 +16,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { ROLES, isValidAddress } from "../../../billing/protocol.js";
 import type { Directory, Member, Role } from "../../../billing/protocol.js";
+import { BillingCommandError } from "../lib/billingClient.js";
 import { shortAddress } from "../vocabulary.js";
 import type { Tone } from "../vocabulary.js";
 import { Button, Dialog, Segment } from "./Primitives.js";
@@ -96,6 +98,12 @@ function PersonRow({ member }: { member: Member }) {
   );
 }
 
+type MemberFieldErrors = {
+  name?: string;
+  address?: string;
+  roles?: string;
+};
+
 function EditMemberDialog({
   member,
   people,
@@ -111,8 +119,13 @@ function EditMemberDialog({
 }) {
   const [next, setNext] = useState<Member>(member);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<MemberFieldErrors>({});
   const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+
+  const nameErrId = useId();
+  const addrErrId = useId();
+  const rolesErrId = useId();
 
   const existing = Boolean(member.address);
   const isSelf = member.address.toLowerCase() === me.toLowerCase();
@@ -128,6 +141,7 @@ function EditMemberDialog({
     if (confirmRemove) {
       setBusy(true);
       setError("");
+      setFieldErrors({});
       try {
         await onSave(null);
         onClose();
@@ -143,30 +157,34 @@ function EditMemberDialog({
 
     const normalizedAddress = next.address.trim().toLowerCase();
     const trimmedName = next.name.trim();
+    const nextFieldErrors: MemberFieldErrors = {};
+
     if (!trimmedName) {
-      setError("Enter a display name.");
-      return;
+      nextFieldErrors.name = "Enter a display name.";
     }
     if (!isValidAddress(normalizedAddress)) {
-      setError("Enter a valid 0x Renown wallet address (not the zero address).");
-      return;
-    }
-    if (next.roles.length === 0) {
-      setError("Assign at least one role.");
-      return;
-    }
-    if (
+      nextFieldErrors.address =
+        "Enter a valid 0x Renown wallet address (not the zero address).";
+    } else if (
       !existing &&
       people.some((m) => m.address.toLowerCase() === normalizedAddress)
     ) {
-      setError(
-        "This wallet already has access. Edit the existing member instead.",
-      );
+      nextFieldErrors.address =
+        "This wallet already has access. Edit the existing member instead.";
+    }
+    if (next.roles.length === 0) {
+      nextFieldErrors.roles = "Assign at least one role.";
+    }
+
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setError("");
       return;
     }
 
     setBusy(true);
     setError("");
+    setFieldErrors({});
     try {
       await onSave({
         name: trimmedName,
@@ -175,9 +193,21 @@ function EditMemberDialog({
       });
       onClose();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unable to save access changes.",
-      );
+      if (err instanceof BillingCommandError && err.field) {
+        if (err.field.endsWith(".name")) {
+          setFieldErrors({ name: err.message });
+        } else if (err.field.endsWith(".address")) {
+          setFieldErrors({ address: err.message });
+        } else if (err.field.endsWith(".roles")) {
+          setFieldErrors({ roles: err.message });
+        } else {
+          setError(`${err.message} (${err.field})`);
+        }
+      } else {
+        setError(
+          err instanceof Error ? err.message : "Unable to save access changes.",
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -215,8 +245,19 @@ function EditMemberDialog({
                 maxLength={70}
                 autoComplete="name"
                 placeholder="Full name"
-                onChange={(e) => setNext({ ...next, name: e.target.value })}
+                aria-invalid={Boolean(fieldErrors.name)}
+                aria-describedby={fieldErrors.name ? nameErrId : undefined}
+                onChange={(e) => {
+                  setNext({ ...next, name: e.target.value });
+                  if (fieldErrors.name)
+                    setFieldErrors((prev) => ({ ...prev, name: undefined }));
+                }}
               />
+              {fieldErrors.name ? (
+                <span id={nameErrId} role="alert" className="bl-field-error">
+                  {fieldErrors.name}
+                </span>
+              ) : null}
             </label>
             <label>
               Renown wallet address
@@ -225,14 +266,25 @@ function EditMemberDialog({
                 autoComplete="off"
                 placeholder="0x…"
                 value={next.address}
-                onChange={(e) => setNext({ ...next, address: e.target.value })}
+                aria-invalid={Boolean(fieldErrors.address)}
+                aria-describedby={fieldErrors.address ? addrErrId : undefined}
+                onChange={(e) => {
+                  setNext({ ...next, address: e.target.value });
+                  if (fieldErrors.address)
+                    setFieldErrors((prev) => ({ ...prev, address: undefined }));
+                }}
               />
+              {fieldErrors.address ? (
+                <span id={addrErrId} role="alert" className="bl-field-error">
+                  {fieldErrors.address}
+                </span>
+              ) : null}
             </label>
             <p className="bl-note">
               Confirm the public address with the person. Never enter a private
               key or recovery phrase.
             </p>
-            <div>
+            <div aria-describedby={fieldErrors.roles ? rolesErrId : undefined}>
               {ROLES.map((role) => {
                 const lockedAdmin = role === "admin" && (isLastAdmin || isSelf);
                 return (
@@ -241,7 +293,7 @@ function EditMemberDialog({
                       type="checkbox"
                       checked={next.roles.includes(role)}
                       disabled={lockedAdmin}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setNext((prev) => ({
                           ...prev,
                           roles: e.target.checked
@@ -249,8 +301,13 @@ function EditMemberDialog({
                               ? prev.roles
                               : [...prev.roles, role]
                             : prev.roles.filter((r) => r !== role),
-                        }))
-                      }
+                        }));
+                        if (fieldErrors.roles)
+                          setFieldErrors((prev) => ({
+                            ...prev,
+                            roles: undefined,
+                          }));
+                      }}
                     />
                     <span>
                       {ROLE_META[role].label}
@@ -259,6 +316,11 @@ function EditMemberDialog({
                   </label>
                 );
               })}
+              {fieldErrors.roles ? (
+                <span id={rolesErrId} role="alert" className="bl-field-error">
+                  {fieldErrors.roles}
+                </span>
+              ) : null}
             </div>
             {isLastAdmin || isSelf ? (
               <p className="bl-note">
@@ -320,10 +382,12 @@ function EditMemberDialog({
 export function AccessView({
   directory,
   me,
+  headerAccessory,
   onCommit,
 }: {
   directory: Directory;
   me: string;
+  headerAccessory?: ReactNode;
   onCommit: (next: Directory) => Promise<void>;
 }) {
   const [editing, setEditing] = useState<Member | null>(null);
@@ -419,12 +483,15 @@ export function AccessView({
                 : "Set up your team"}
           </h1>
         </div>
-        {!reviewStep ? (
-          <Button kind="primary" onClick={() => setEditing(EMPTY_MEMBER)}>
-            <UserPlus aria-hidden="true" />
-            Add person
-          </Button>
-        ) : null}
+        <div className="bl-row" style={{ flexWrap: "wrap" }}>
+          {headerAccessory}
+          {!reviewStep ? (
+            <Button kind="primary" onClick={() => setEditing(EMPTY_MEMBER)}>
+              <UserPlus aria-hidden="true" />
+              Add person
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       <div className="bl-callout" data-tone="blue">
@@ -590,6 +657,12 @@ export function AccessView({
   );
 }
 
+type BootstrapFieldErrors = {
+  orgName?: string;
+  adminName?: string;
+  adminAddress?: string;
+};
+
 /**
  * Bootstrap step 1 of 3: only shown when `phase === "unconfigured" && me.canBootstrap`.
  * Matches `docs/design-system/access.tsx` and commits via `bootstrap`.
@@ -611,6 +684,11 @@ export function BootstrapView({
   const [adminAddress, setAdminAddress] = useState(me);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<BootstrapFieldErrors>({});
+
+  const orgErrId = useId();
+  const adminNameErrId = useId();
+  const adminAddrErrId = useId();
 
   const trimmedOrg = orgName.trim();
   const trimmedAdmin = adminName.trim();
@@ -622,9 +700,22 @@ export function BootstrapView({
     isValidAddress(normalizedAddress);
 
   async function handleStart() {
-    if (!canSubmit) return;
+    const nextFieldErrors: BootstrapFieldErrors = {};
+    if (!trimmedOrg) nextFieldErrors.orgName = "Enter an organization name.";
+    if (!trimmedAdmin) nextFieldErrors.adminName = "Enter an administrator name.";
+    if (!isValidAddress(normalizedAddress)) {
+      nextFieldErrors.adminAddress =
+        "Enter a valid 0x Renown wallet address (not the zero address).";
+    }
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setFieldErrors(nextFieldErrors);
+      setError("");
+      return;
+    }
+
     setBusy(true);
     setError("");
+    setFieldErrors({});
     try {
       await onBootstrap({
         name: trimmedOrg,
@@ -634,7 +725,19 @@ export function BootstrapView({
         },
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Setup failed.");
+      if (err instanceof BillingCommandError && err.field) {
+        if (err.field === "name") {
+          setFieldErrors({ orgName: err.message });
+        } else if (err.field === "admin.name") {
+          setFieldErrors({ adminName: err.message });
+        } else if (err.field === "admin.address") {
+          setFieldErrors({ adminAddress: err.message });
+        } else {
+          setError(`${err.message} (${err.field})`);
+        }
+      } else {
+        setError(err instanceof Error ? err.message : "Setup failed.");
+      }
     } finally {
       setBusy(false);
     }
@@ -652,28 +755,63 @@ export function BootstrapView({
         Organization name
         <input
           value={orgName}
-          onChange={(e) => setOrgName(e.target.value)}
+          onChange={(e) => {
+            setOrgName(e.target.value);
+            if (fieldErrors.orgName)
+              setFieldErrors((prev) => ({ ...prev, orgName: undefined }));
+          }}
           maxLength={70}
           placeholder="e.g. Powerhouse"
+          aria-invalid={Boolean(fieldErrors.orgName)}
+          aria-describedby={fieldErrors.orgName ? orgErrId : undefined}
         />
+        {fieldErrors.orgName ? (
+          <span id={orgErrId} role="alert" className="bl-field-error">
+            {fieldErrors.orgName}
+          </span>
+        ) : null}
       </label>
       <label>
         Administrator name
         <input
           value={adminName}
-          onChange={(e) => setAdminName(e.target.value)}
+          onChange={(e) => {
+            setAdminName(e.target.value);
+            if (fieldErrors.adminName)
+              setFieldErrors((prev) => ({ ...prev, adminName: undefined }));
+          }}
           maxLength={70}
           placeholder="Full name"
+          aria-invalid={Boolean(fieldErrors.adminName)}
+          aria-describedby={fieldErrors.adminName ? adminNameErrId : undefined}
         />
+        {fieldErrors.adminName ? (
+          <span id={adminNameErrId} role="alert" className="bl-field-error">
+            {fieldErrors.adminName}
+          </span>
+        ) : null}
       </label>
       <label>
         Administrator’s Renown wallet
         <input
           value={adminAddress}
-          onChange={(e) => setAdminAddress(e.target.value)}
+          onChange={(e) => {
+            setAdminAddress(e.target.value);
+            if (fieldErrors.adminAddress)
+              setFieldErrors((prev) => ({ ...prev, adminAddress: undefined }));
+          }}
           autoComplete="off"
           placeholder="0x…"
+          aria-invalid={Boolean(fieldErrors.adminAddress)}
+          aria-describedby={
+            fieldErrors.adminAddress ? adminAddrErrId : undefined
+          }
         />
+        {fieldErrors.adminAddress ? (
+          <span id={adminAddrErrId} role="alert" className="bl-field-error">
+            {fieldErrors.adminAddress}
+          </span>
+        ) : null}
       </label>
       <p className="bl-callout" data-tone="amber">
         <ShieldCheck aria-hidden="true" />

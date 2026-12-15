@@ -6,6 +6,7 @@ import type {
   InvoiceSnapshot,
   SubmissionSummary,
 } from "../../../billing/protocol.js";
+import { BillingCommandError } from "../lib/billingClient.js";
 import {
   buildSubmissionPayload,
   extractCandidateEvidence,
@@ -106,11 +107,15 @@ export function SubmitConfirmationDialog({
         replaces: replacesId.trim() || null,
       });
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to submit this invoice. Your private draft was not changed.",
-      );
+      if (err instanceof BillingCommandError && err.field) {
+        setError(`${err.message} (${err.field})`);
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to submit this invoice. Your private draft was not changed.",
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -126,7 +131,9 @@ export function SubmitConfirmationDialog({
     >
       <div className="bl-stack">
         <div className="bl-between">
-          <h1 className="bl-money">{formatMoney(total, currency)}</h1>
+          <div className="bl-money" style={{ fontSize: "var(--bl-heading)" }}>
+            {formatMoney(total, currency)}
+          </div>
           <span className="bl-badge" data-tone="slate">
             <LockKeyhole aria-hidden="true" />
             {sourceLabel}

@@ -33,6 +33,7 @@ import { SettingsView } from "./components/SettingsView.js";
 import { SubmissionDetailView } from "./components/SubmissionDetailView.js";
 import { editorConfig } from "./config.js";
 import { useBillingWorkspace } from "./hooks/useBillingWorkspace.js";
+import { BillingCommandError } from "./lib/billingClient.js";
 import {
   computeSubmissionKey,
   loadDraftLinks,
@@ -41,6 +42,7 @@ import {
 import {
   buildWorkspaceCollections,
   deriveRoleViewModel,
+  formatDraftLocation,
   getEntriesForPage,
 } from "./lib/roleViewModel.js";
 import { usePrivateWorkspace } from "./private/index.js";
@@ -51,6 +53,16 @@ import { shortAddress } from "./vocabulary.js";
 type OpenItem =
   | { kind: "draft"; draftId: string; replacesSubmissionId?: string | null }
   | { kind: "submission"; submissionId: string };
+
+/** Move keyboard/screen-reader focus to the active screen's heading after view transitions (M4). */
+function focusContentHeading() {
+  if (typeof window === "undefined") return;
+  requestAnimationFrame(() => {
+    document
+      .querySelector<HTMLElement>(".billing .bl-content h1")
+      ?.focus({ preventScroll: true });
+  });
+}
 
 function AuthenticatedBillingApp({
   driveId,
@@ -108,6 +120,7 @@ function AuthenticatedBillingApp({
         workspace: billingWs.workspace,
         viewModel,
         drafts: privateWs.drafts,
+        locations: privateWs.locations,
         draftLinks,
         address,
         displayName,
@@ -117,6 +130,7 @@ function AuthenticatedBillingApp({
       billingWs.workspace,
       viewModel,
       privateWs.drafts,
+      privateWs.locations,
       draftLinks,
       address,
       displayName,
@@ -184,6 +198,12 @@ function AuthenticatedBillingApp({
     setOpenItem(null);
     setNotice("");
     setDraftActionError(null);
+    focusContentHeading();
+  }, []);
+
+  const handleCloseItem = useCallback(() => {
+    setOpenItem(null);
+    focusContentHeading();
   }, []);
 
   const handleOpenEntry = useCallback((entry: BillingEntry) => {
@@ -194,6 +214,7 @@ function AuthenticatedBillingApp({
     } else {
       setOpenItem({ kind: "submission", submissionId: entry.id });
     }
+    focusContentHeading();
   }, []);
 
   const handleCreateDraft = useCallback(
@@ -208,6 +229,7 @@ function AuthenticatedBillingApp({
           draftId: newDraftId,
           replacesSubmissionId: replacesSubmissionId ?? null,
         });
+        focusContentHeading();
       } catch (err) {
         setDraftActionError(
           err instanceof Error
@@ -232,14 +254,12 @@ function AuthenticatedBillingApp({
         admin: input.admin,
       });
       if (!result.ok) {
-        const msg = result.error.field
-          ? `${result.error.message} (${result.error.field})`
-          : result.error.message;
-        throw new Error(msg);
+        throw new BillingCommandError(result.error);
       }
       setNotice(
         `Administrator assigned for ${input.name}. Continue setup in People and access.`,
       );
+      focusContentHeading();
     },
     [billingWs],
   );
@@ -251,10 +271,7 @@ function AuthenticatedBillingApp({
         directory: next,
       });
       if (!result.ok) {
-        const msg = result.error.field
-          ? `${result.error.message} (${result.error.field})`
-          : result.error.message;
-        throw new Error(msg);
+        throw new BillingCommandError(result.error);
       }
     },
     [billingWs],
@@ -263,15 +280,14 @@ function AuthenticatedBillingApp({
   const handleSubmitDraft = useCallback(
     async (payload: {
       draftId: string;
+      revision: number;
       invoice: InvoiceSnapshot;
       evidence: Evidence[];
       replaces: string | null;
     }) => {
-      const submissionKey = computeSubmissionKey({
+      const submissionKey = await computeSubmissionKey({
         draftId: payload.draftId,
-        invoice: payload.invoice,
-        evidence: payload.evidence,
-        replaces: payload.replaces,
+        revision: payload.revision,
       });
 
       const result = await billingWs.runCommand({
@@ -283,10 +299,7 @@ function AuthenticatedBillingApp({
       });
 
       if (!result.ok) {
-        const msg = result.error.field
-          ? `${result.error.message} (${result.error.field})`
-          : result.error.message;
-        throw new Error(msg);
+        throw new BillingCommandError(result.error);
       }
 
       const submission = result.data.submission;
@@ -296,7 +309,7 @@ function AuthenticatedBillingApp({
           submissionId: submission.id,
           submissionKey,
           submittedAt: submission.submittedAt,
-          revision: 1,
+          revision: payload.revision,
         });
         setDraftLinks(updatedLinks);
         setDetailState({
@@ -315,6 +328,7 @@ function AuthenticatedBillingApp({
         setOpenItem(null);
         setNotice("Invoice submitted for review.");
       }
+      focusContentHeading();
     },
     [address, billingWs, driveId],
   );
@@ -323,10 +337,7 @@ function AuthenticatedBillingApp({
     async (command: Command, successMessage: string) => {
       const result = await billingWs.runCommand(command);
       if (!result.ok) {
-        const msg = result.error.field
-          ? `${result.error.message} (${result.error.field})`
-          : result.error.message;
-        throw new Error(msg);
+        throw new BillingCommandError(result.error);
       }
       if (result.data.submission) {
         setDetailState({
@@ -373,11 +384,20 @@ function AuthenticatedBillingApp({
     [billingWs.workspace],
   );
 
-  // Determine top-bar breadcrumb title when viewing an individual document
   const openDraftDoc =
     openItem?.kind === "draft"
       ? privateWs.drafts.find((d) => d.header.id === openItem.draftId)
       : undefined;
+
+  const isSyncedStorage =
+    (viewModel?.hasFinanceAccess ?? false) ||
+    privateWs.sourceLabel.startsWith("Personal Switchboard") ||
+    Object.values(privateWs.locations).includes("personal");
+
+  const shellLocked =
+    viewModel !== null
+      ? viewModel.shellLocked
+      : billingWs.loading && !billingWs.workspace;
 
   const crumbTitle =
     openItem?.kind === "draft"
@@ -408,20 +428,25 @@ function AuthenticatedBillingApp({
 
     // 2. Open draft editor wrapped in Billing page shell
     if (openItem?.kind === "draft") {
+      const draftLocationLabel = formatDraftLocation(
+        privateWs.locations[openItem.draftId],
+        privateWs.sourceLabel,
+      );
       return (
         <DraftPageShell
           draftId={openItem.draftId}
           draftDoc={openDraftDoc}
-          sourceLabel={privateWs.sourceLabel}
+          draftLocationLabel={draftLocationLabel}
           organizationName={orgName}
           canSubmitToOrg={viewModel?.canSubmitToOrg ?? false}
           linkedSubmission={draftLinks.get(openItem.draftId) ?? null}
           rejectedSubmissions={rejectedResubmittable}
           initialReplacesId={openItem.replacesSubmissionId}
-          onBack={() => setOpenItem(null)}
-          onOpenSubmission={(subId) =>
-            setOpenItem({ kind: "submission", submissionId: subId })
-          }
+          onBack={handleCloseItem}
+          onOpenSubmission={(subId) => {
+            setOpenItem({ kind: "submission", submissionId: subId });
+            focusContentHeading();
+          }}
           onSubmitDraft={handleSubmitDraft}
         />
       );
@@ -447,7 +472,7 @@ function AuthenticatedBillingApp({
               {detailError || "This submission could not be loaded."}
             </div>
             <div>
-              <Button onClick={() => setOpenItem(null)}>Back to list</Button>
+              <Button onClick={handleCloseItem}>Back to list</Button>
             </div>
           </div>
         );
@@ -459,7 +484,7 @@ function AuthenticatedBillingApp({
           meAddress={billingWs.workspace?.me.address ?? address}
           meRoles={billingWs.workspace?.me.roles ?? []}
           loading={detailLoading}
-          onBack={() => setOpenItem(null)}
+          onBack={handleCloseItem}
           onRunCommand={handleRunSubmissionCommand}
           onStartCorrectionDraft={
             viewModel?.canCreateDraft
@@ -478,8 +503,10 @@ function AuthenticatedBillingApp({
           address={address}
           displayName={displayName}
           endpointUrl={billingWs.endpointUrl}
+          refreshing={billingWs.refreshing}
           privateSettings={privateWs.settings}
           onCommitDirectory={handleCommitDirectory}
+          onRefresh={() => void billingWs.refresh()}
         />
       );
     }
@@ -537,8 +564,10 @@ function AuthenticatedBillingApp({
           address={address}
           displayName={displayName}
           endpointUrl={billingWs.endpointUrl}
+          refreshing={billingWs.refreshing}
           privateSettings={privateWs.settings}
           onCommitDirectory={handleCommitDirectory}
+          onRefresh={() => void billingWs.refresh()}
         />
       );
     }
@@ -559,8 +588,10 @@ function AuthenticatedBillingApp({
             <div className="bl-between" style={{ flex: 1 }}>
               <span>
                 {billingWs.error.message}
-                {billingWs.error.code === "UNAVAILABLE" && billingWs.workspace
-                  ? ` Showing cached data from ${new Date(billingWs.workspace.serverTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
+                {billingWs.error.code === "UNAVAILABLE" &&
+                billingWs.workspace &&
+                billingWs.lastRefreshedAt
+                  ? ` Showing cached data from ${new Date(billingWs.lastRefreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
                   : ""}
               </span>
               <div className="bl-row">
@@ -657,16 +688,16 @@ function AuthenticatedBillingApp({
       page={currentPage}
       crumbTitle={crumbTitle}
       sourceLabel={privateWs.sourceLabel}
+      isSyncedStorage={isSyncedStorage}
       scopeLabel={scopeLabel}
+      locked={shellLocked}
       hasContributorAccess={viewModel?.isContributor ?? false}
       hasFinanceAccess={viewModel?.hasFinanceAccess ?? false}
       canCreateDraft={viewModel?.canCreateDraft ?? false}
       creatingDraft={creatingDraft}
-      refreshing={billingWs.refreshing}
       onNavigate={handleNavigate}
       onOpenEntry={handleOpenEntry}
       onCreateDraft={() => void handleCreateDraft()}
-      onRefresh={() => void billingWs.refresh()}
     >
       <section className="bl-content">{renderMainContent()}</section>
     </BillingShell>
@@ -682,91 +713,79 @@ export default function Editor(props: EditorProps) {
 
   const rootClass = theme === "dark" ? "billing dark" : "billing";
 
+  let content;
   if (!driveId) {
-    return (
-      <div className={rootClass}>
-        <style>{BILLING_CSS}</style>
-        <div className="bl-gate">
-          <div
-            className="bl-gate-card bl-stack"
-            style={{ textAlign: "center", alignItems: "center" }}
-          >
-            <BillingIcon size={44} />
-            <span className="bl-spin" aria-hidden="true">
-              <Loader2 aria-hidden="true" />
-            </span>
-            <h2>Loading Billing drive…</h2>
-          </div>
+    content = (
+      <div className="bl-gate">
+        <div
+          className="bl-gate-card bl-stack"
+          style={{ textAlign: "center", alignItems: "center" }}
+        >
+          <BillingIcon size={44} />
+          <span className="bl-spin" aria-hidden="true">
+            <Loader2 aria-hidden="true" />
+          </span>
+          <h2>Loading Billing drive…</h2>
         </div>
       </div>
     );
-  }
-
-  if (auth.state === "resolving") {
-    return (
-      <div className={rootClass}>
-        <style>{BILLING_CSS}</style>
-        <div className="bl-gate">
-          <div className="bl-gate-card bl-stack" style={{ textAlign: "center", alignItems: "center" }}>
-            <BillingIcon size={44} />
-            <span className="bl-spin" aria-hidden="true">
-              <Loader2 aria-hidden="true" />
-            </span>
-            <h2>Checking Renown sign-in…</h2>
-            <p className="bl-note">
-              Billing requires an authenticated Renown identity before loading
-              private drafts or organization invoices.
-            </p>
-          </div>
+  } else if (auth.state === "resolving") {
+    content = (
+      <div className="bl-gate">
+        <div
+          className="bl-gate-card bl-stack"
+          style={{ textAlign: "center", alignItems: "center" }}
+        >
+          <BillingIcon size={44} />
+          <span className="bl-spin" aria-hidden="true">
+            <Loader2 aria-hidden="true" />
+          </span>
+          <h2>Checking Renown sign-in…</h2>
+          <p className="bl-note">
+            Billing requires an authenticated Renown identity before loading
+            private drafts or organization invoices.
+          </p>
         </div>
       </div>
     );
-  }
-
-  if (auth.state !== "authenticated" || !auth.address) {
-    return (
-      <div className={rootClass}>
-        <style>{BILLING_CSS}</style>
-        <div className="bl-gate">
-          <div className="bl-gate-card bl-stack">
-            <div className="bl-row">
-              <BillingIcon size={40} />
-              <div>
-                <h2>Sign in to Billing</h2>
-                <p className="bl-note">Renown identity required</p>
-              </div>
+  } else if (auth.state !== "authenticated" || !auth.address) {
+    content = (
+      <div className="bl-gate">
+        <div className="bl-gate-card bl-stack">
+          <div className="bl-row">
+            <BillingIcon size={40} />
+            <div>
+              <h2>Sign in to Billing</h2>
+              <p className="bl-note">Renown identity required</p>
             </div>
-            <p>
-              Sign in with your Renown wallet to view your private drafts and
-              organization invoices. Private storage and organization roles are
-              scoped to your signed-in account.
-            </p>
-            {auth.error ? (
-              <div className="bl-callout" role="alert" data-tone="red">
-                <AlertCircle aria-hidden="true" />
-                {auth.error.message}
-              </div>
-            ) : null}
-            <Button
-              kind="primary"
-              disabled={auth.pending}
-              onClick={() => auth.login()}
-            >
-              {auth.pending ? "Signing in…" : "Sign in with Renown"}
-            </Button>
           </div>
+          <p>
+            Sign in with your Renown wallet to view your private drafts and
+            organization invoices. Private storage and organization roles are
+            scoped to your signed-in account.
+          </p>
+          {auth.error ? (
+            <div className="bl-callout" role="alert" data-tone="red">
+              <AlertCircle aria-hidden="true" />
+              {auth.error.message}
+            </div>
+          ) : null}
+          <Button
+            kind="primary"
+            disabled={auth.pending}
+            onClick={() => auth.login()}
+          >
+            {auth.pending ? "Signing in…" : "Sign in with Renown"}
+          </Button>
         </div>
       </div>
     );
-  }
+  } else {
+    const normalizedAddress = auth.address.toLowerCase();
+    const displayName =
+      auth.displayName || auth.ensName || shortAddress(normalizedAddress);
 
-  const normalizedAddress = auth.address.toLowerCase();
-  const displayName =
-    auth.displayName || auth.ensName || shortAddress(normalizedAddress);
-
-  return (
-    <div className={rootClass}>
-      <style>{BILLING_CSS}</style>
+    content = (
       <AuthenticatedBillingApp
         key={`${driveId}:${normalizedAddress}`}
         driveId={driveId}
@@ -774,6 +793,15 @@ export default function Editor(props: EditorProps) {
         displayName={displayName}
         onSignInAgain={() => auth.login()}
       />
+    );
+  }
+
+  return (
+    <div className={rootClass}>
+      <style href="billing-app" precedence="default">
+        {BILLING_CSS}
+      </style>
+      {content}
     </div>
   );
 }

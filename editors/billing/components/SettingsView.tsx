@@ -1,10 +1,10 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Building2, LockKeyhole, ShieldCheck } from "lucide-react";
+import { Building2, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
 import type { Directory, Workspace } from "../../../billing/protocol.js";
 import { shortAddress } from "../vocabulary.js";
 import { AccessView } from "./AccessView.js";
-import { Segment } from "./Primitives.js";
+import { Button, Segment } from "./Primitives.js";
 
 type SettingsTab = "Private workspace" | "People and access" | "Organization";
 
@@ -13,15 +13,19 @@ export function SettingsView({
   address,
   displayName,
   endpointUrl,
+  refreshing,
   privateSettings,
   onCommitDirectory,
+  onRefresh,
 }: {
   workspace: Workspace | null;
   address: string;
   displayName: string;
   endpointUrl: string | null;
+  refreshing?: boolean;
   privateSettings: ReactNode;
   onCommitDirectory: (next: Directory) => Promise<void>;
+  onRefresh: () => void;
 }) {
   const hasDirectory = Boolean(workspace?.directory);
   const tabs: SettingsTab[] = hasDirectory
@@ -33,25 +37,35 @@ export function SettingsView({
   );
   const effectiveTab = tabs.includes(tab) ? tab : tabs[0];
 
+  const tabControl = (
+    <Segment
+      label="Settings sections"
+      items={tabs}
+      value={effectiveTab}
+      change={setTab}
+    />
+  );
+
+  // D1: When People and access is open, AccessView owns the single page <h1>
+  if (effectiveTab === "People and access" && workspace?.directory) {
+    return (
+      <div className="bl-stack bl-settings">
+        <AccessView
+          directory={workspace.directory}
+          me={workspace.me.address}
+          headerAccessory={tabControl}
+          onCommit={onCommitDirectory}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="bl-stack bl-settings">
       <div className="bl-between">
         <h1 tabIndex={-1}>Settings</h1>
-        <Segment
-          label="Settings sections"
-          items={tabs}
-          value={effectiveTab}
-          change={setTab}
-        />
+        {tabControl}
       </div>
-
-      {effectiveTab === "People and access" && workspace?.directory ? (
-        <AccessView
-          directory={workspace.directory}
-          me={workspace.me.address}
-          onCommit={onCommitDirectory}
-        />
-      ) : null}
 
       {effectiveTab === "Private workspace" ? (
         <div className="bl-stack bl-settings-narrow">
@@ -77,9 +91,20 @@ export function SettingsView({
             className="bl-panel bl-stack"
             aria-label="Organization workspace"
           >
-            <div className="bl-row">
-              <Building2 aria-hidden="true" />
-              <h2>{workspace?.organization?.name || "Organization"}</h2>
+            <div className="bl-between">
+              <div className="bl-row">
+                <Building2 aria-hidden="true" />
+                <h2>{workspace?.organization?.name || "Organization"}</h2>
+              </div>
+              <Button disabled={refreshing} onClick={onRefresh}>
+                <span
+                  className={refreshing ? "bl-spin" : undefined}
+                  aria-hidden="true"
+                >
+                  <RefreshCw aria-hidden="true" />
+                </span>
+                {refreshing ? "Refreshing…" : "Refresh"}
+              </Button>
             </div>
             <dl className="bl-properties">
               <div>

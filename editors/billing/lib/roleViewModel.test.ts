@@ -127,6 +127,25 @@ describe("deriveRoleViewModel", () => {
     expect(vm.navSections).toEqual([]);
     expect(vm.defaultPage).toBe("Settings");
     expect(vm.allowedPages).toEqual(["Settings"]);
+    expect(vm.shellLocked).toBe(true);
+  });
+
+  it("locks shell search and agent during bootstrap, setup, unconfigured, and admin-only; unlocks when invoices or private drafts are available (D3)", () => {
+    expect(
+      deriveRoleViewModel(makeWorkspace({ phase: "unconfigured", canBootstrap: true })).shellLocked,
+    ).toBe(true);
+    expect(
+      deriveRoleViewModel(makeWorkspace({ phase: "setup", roles: ["admin"] })).shellLocked,
+    ).toBe(true);
+    expect(
+      deriveRoleViewModel(makeWorkspace({ phase: "unconfigured", canBootstrap: false })).shellLocked,
+    ).toBe(true);
+    expect(
+      deriveRoleViewModel(makeWorkspace({ phase: "active", roles: ["contributor"] })).shellLocked,
+    ).toBe(false);
+    expect(
+      deriveRoleViewModel(makeWorkspace({ phase: "active", roles: ["reviewer"] })).shellLocked,
+    ).toBe(false);
   });
 
   it("gives contributor-only the contributor navigation and draft/submit permissions", () => {
@@ -287,6 +306,7 @@ describe("buildWorkspaceCollections", () => {
       workspace,
       viewModel: vm,
       drafts: [draft],
+      locations: { [draft.header.id]: "device" },
       draftLinks: new Map(),
       address: ALICE,
       displayName: "Admin",
@@ -298,6 +318,39 @@ describe("buildWorkspaceCollections", () => {
     expect(collections.paymentEntries).toEqual([]);
     expect(collections.allVisibleEntries).toEqual([]);
     expect(collections.counts).toEqual({});
+  });
+
+  it("labels each draft using privateWs.locations so mixed device and personal drafts show accurate storage (M2)", () => {
+    const deviceDraft = createInvoiceDocument({
+      global: { invoiceNo: "INV-DEV-1", currency: "USD", totalPriceTaxIncl: 500 },
+    });
+    const personalDraft = createInvoiceDocument({
+      global: { invoiceNo: "INV-CLOUD-1", currency: "USD", totalPriceTaxIncl: 900 },
+    });
+    const workspace = makeWorkspace({
+      phase: "active",
+      roles: ["contributor"],
+    });
+    const vm = deriveRoleViewModel(workspace);
+    const collections = buildWorkspaceCollections({
+      workspace,
+      viewModel: vm,
+      drafts: [deviceDraft, personalDraft],
+      locations: {
+        [deviceDraft.header.id]: "device",
+        [personalDraft.header.id]: "personal",
+      },
+      draftLinks: new Map(),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "Personal Switchboard · alice.example",
+    });
+
+    const byNo = new Map(
+      collections.contributorEntries.map((e) => [e.invoiceNo, e.locationLabel]),
+    );
+    expect(byNo.get("INV-DEV-1")).toBe("This device");
+    expect(byNo.get("INV-CLOUD-1")).toBe("Personal Switchboard · alice.example");
   });
 
   it("merges private drafts with own submissions for contributors and routes pages accurately", () => {
@@ -328,6 +381,7 @@ describe("buildWorkspaceCollections", () => {
       workspace,
       viewModel: vm,
       drafts: [draft],
+      locations: { [draft.header.id]: "personal" },
       draftLinks: new Map(),
       address: ALICE,
       displayName: "Alice",
@@ -353,7 +407,7 @@ describe("buildWorkspaceCollections", () => {
 });
 
 describe("buildSubmissionPayload and computeSubmissionKey", () => {
-  it("strips private notes and unselected attachments and produces deterministic idempotency keys", () => {
+  it("strips private notes and unselected attachments and produces opaque SHA-256 keys per draftId:revision (L3)", async () => {
     const doc = createInvoiceDocument({
       global: {
         invoiceNo: "INV-010",
@@ -377,17 +431,12 @@ describe("buildSubmissionPayload and computeSubmissionKey", () => {
     expect(invoice.timeTrackingReport).toBeNull();
     expect(evidence).toHaveLength(1);
 
-    const k1 = computeSubmissionKey({
-      draftId: "draft-abc",
-      invoice,
-      evidence,
-    });
-    const k2 = computeSubmissionKey({
-      draftId: "draft-abc",
-      invoice,
-      evidence,
-    });
+    const k1 = await computeSubmissionKey({ draftId: "draft-abc", revision: 4 });
+    const k2 = await computeSubmissionKey({ draftId: "draft-abc", revision: 4 });
+    const k3 = await computeSubmissionKey({ draftId: "draft-abc", revision: 5 });
     expect(k1).toBe(k2);
+    expect(k1).not.toBe(k3);
     expect(k1).not.toContain("draft-abc");
+    expect(k1).toMatch(/^sub-[0-9a-f]{64}$/);
   });
 });

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -16,6 +16,7 @@ import type {
   Role,
   SubmissionDetail,
 } from "../../../billing/protocol.js";
+import { BillingCommandError } from "../lib/billingClient.js";
 import { getSubmissionActions } from "../lib/roleViewModel.js";
 import { PublishedInvoice } from "../private/index.js";
 import { submissionDetailToInvoiceState } from "../types.js";
@@ -61,6 +62,8 @@ export function SubmissionDetailView({
   >(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [fieldError, setFieldError] = useState<{ field: string; message: string } | null>(null);
+  const fieldErrId = useId();
 
   // Accept form
   const [payAfter, setPayAfter] = useState(() =>
@@ -108,6 +111,7 @@ export function SubmissionDetailView({
   async function submitAction(command: Command, message: string) {
     setBusy(true);
     setError("");
+    setFieldError(null);
     try {
       await onRunCommand(command, message);
       setActiveForm(null);
@@ -116,9 +120,13 @@ export function SubmissionDetailView({
       setTxRef("");
       setIssueText("");
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not complete this action.",
-      );
+      if (err instanceof BillingCommandError && err.field) {
+        setFieldError({ field: err.field, message: err.message });
+      } else {
+        setError(
+          err instanceof Error ? err.message : "Could not complete this action.",
+        );
+      }
     } finally {
       setBusy(false);
     }
@@ -304,8 +312,20 @@ export function SubmissionDetailView({
               type="date"
               value={payAfter}
               disabled={busy}
-              onChange={(e) => setPayAfter(e.target.value)}
+              aria-invalid={fieldError?.field === "payAfter"}
+              aria-describedby={
+                fieldError?.field === "payAfter" ? fieldErrId : undefined
+              }
+              onChange={(e) => {
+                setPayAfter(e.target.value);
+                if (fieldError?.field === "payAfter") setFieldError(null);
+              }}
             />
+            {fieldError?.field === "payAfter" ? (
+              <span id={fieldErrId} role="alert" className="bl-field-error">
+                {fieldError.message}
+              </span>
+            ) : null}
           </label>
           {error ? (
             <p role="alert" className="bl-callout" data-tone="red">
@@ -349,8 +369,20 @@ export function SubmissionDetailView({
               value={rejectReason}
               disabled={busy}
               placeholder="Explain the missing details or correction needed"
-              onChange={(e) => setRejectReason(e.target.value)}
+              aria-invalid={fieldError?.field === "reason"}
+              aria-describedby={
+                fieldError?.field === "reason" ? fieldErrId : undefined
+              }
+              onChange={(e) => {
+                setRejectReason(e.target.value);
+                if (fieldError?.field === "reason") setFieldError(null);
+              }}
             />
+            {fieldError?.field === "reason" ? (
+              <span id={fieldErrId} role="alert" className="bl-field-error">
+                {fieldError.message}
+              </span>
+            ) : null}
           </label>
           <label className="bl-check">
             <input
@@ -409,8 +441,20 @@ export function SubmissionDetailView({
               value={processorRef}
               disabled={busy}
               placeholder="e.g. safe-tx-42 or bank-batch-2026-12"
-              onChange={(e) => setProcessorRef(e.target.value)}
+              aria-invalid={fieldError?.field === "processorRef"}
+              aria-describedby={
+                fieldError?.field === "processorRef" ? fieldErrId : undefined
+              }
+              onChange={(e) => {
+                setProcessorRef(e.target.value);
+                if (fieldError?.field === "processorRef") setFieldError(null);
+              }}
             />
+            {fieldError?.field === "processorRef" ? (
+              <span id={fieldErrId} role="alert" className="bl-field-error">
+                {fieldError.message}
+              </span>
+            ) : null}
           </label>
           <label>
             Planned payment date
@@ -470,8 +514,20 @@ export function SubmissionDetailView({
               value={txRef}
               disabled={busy}
               placeholder="e.g. 0x… or WIRE-2026-1215"
-              onChange={(e) => setTxRef(e.target.value)}
+              aria-invalid={fieldError?.field === "txRef"}
+              aria-describedby={
+                fieldError?.field === "txRef" ? fieldErrId : undefined
+              }
+              onChange={(e) => {
+                setTxRef(e.target.value);
+                if (fieldError?.field === "txRef") setFieldError(null);
+              }}
             />
+            {fieldError?.field === "txRef" ? (
+              <span id={fieldErrId} role="alert" className="bl-field-error">
+                {fieldError.message}
+              </span>
+            ) : null}
           </label>
           {error ? (
             <p role="alert" className="bl-callout" data-tone="red">
@@ -517,8 +573,20 @@ export function SubmissionDetailView({
               value={issueText}
               disabled={busy}
               placeholder="Describe the transfer discrepancy or block"
-              onChange={(e) => setIssueText(e.target.value)}
+              aria-invalid={fieldError?.field === "issue"}
+              aria-describedby={
+                fieldError?.field === "issue" ? fieldErrId : undefined
+              }
+              onChange={(e) => {
+                setIssueText(e.target.value);
+                if (fieldError?.field === "issue") setFieldError(null);
+              }}
             />
+            {fieldError?.field === "issue" ? (
+              <span id={fieldErrId} role="alert" className="bl-field-error">
+                {fieldError.message}
+              </span>
+            ) : null}
           </label>
           {error ? (
             <p role="alert" className="bl-callout" data-tone="red">
@@ -571,8 +639,20 @@ export function SubmissionDetailView({
               min="0"
               value={confirmAmount}
               disabled={busy}
-              onChange={(e) => setConfirmAmount(e.target.value)}
+              aria-invalid={fieldError?.field === "amount"}
+              aria-describedby={
+                fieldError?.field === "amount" ? fieldErrId : undefined
+              }
+              onChange={(e) => {
+                setConfirmAmount(e.target.value);
+                if (fieldError?.field === "amount") setFieldError(null);
+              }}
             />
+            {fieldError?.field === "amount" ? (
+              <span id={fieldErrId} role="alert" className="bl-field-error">
+                {fieldError.message}
+              </span>
+            ) : null}
           </label>
           {error ? (
             <p role="alert" className="bl-callout" data-tone="red">

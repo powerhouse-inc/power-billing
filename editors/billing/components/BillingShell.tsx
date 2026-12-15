@@ -11,7 +11,6 @@ import {
   PanelLeft,
   Plus,
   ReceiptText,
-  RefreshCw,
   Search,
   Settings,
   Sparkles,
@@ -49,16 +48,16 @@ export function BillingShell({
   page,
   crumbTitle,
   sourceLabel,
+  isSyncedStorage,
   scopeLabel,
+  locked = false,
   hasContributorAccess,
   hasFinanceAccess,
   canCreateDraft,
   creatingDraft,
-  refreshing,
   onNavigate,
   onOpenEntry,
   onCreateDraft,
-  onRefresh,
   children,
 }: {
   navSections: readonly NavSection[];
@@ -67,16 +66,16 @@ export function BillingShell({
   page: BillingPage;
   crumbTitle?: string;
   sourceLabel: string;
+  isSyncedStorage: boolean;
   scopeLabel: string;
+  locked?: boolean;
   hasContributorAccess: boolean;
   hasFinanceAccess: boolean;
   canCreateDraft: boolean;
   creatingDraft?: boolean;
-  refreshing?: boolean;
   onNavigate: (dest: BillingPage) => void;
   onOpenEntry: (entry: BillingEntry) => void;
   onCreateDraft: () => void;
-  onRefresh: () => void;
   children: ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -101,9 +100,11 @@ export function BillingShell({
   const askButtonRef = useRef<HTMLButtonElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // Derive scoped conversation state without synchronous setState in an effect
+  // Derive scoped conversation and locked shell states during render
   const history = chatSession.scope === scopeLabel ? chatSession.history : [];
   const text = chatSession.scope === scopeLabel ? chatSession.text : "";
+  const effectiveChat = locked ? "closed" : chat;
+  const effectiveSearchOpen = !locked && searchOpen;
 
   const setHistory = (next: Exchange[]) =>
     setChatSession((prev) => ({
@@ -119,7 +120,8 @@ export function BillingShell({
       text: next,
     }));
 
-  const fullAgent = chat === "full" || (chat === "dock" && narrow);
+  const fullAgent =
+    effectiveChat === "full" || (effectiveChat === "dock" && narrow);
   const activeNavKey: BillingPage | "Agent" = fullAgent ? "Agent" : page;
   const CurrentIcon = PAGE_ICONS[activeNavKey];
   const isCollapsedDesktop = !mobile && collapsed;
@@ -132,7 +134,7 @@ export function BillingShell({
   function go(dest: BillingPage | "Agent") {
     setDrawerOpen(false);
     if (dest === "Agent") {
-      setChat("full");
+      if (!locked) setChat("full");
       return;
     }
     if (fullAgent) setChat("closed");
@@ -162,20 +164,20 @@ export function BillingShell({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && !locked) {
         e.preventDefault();
         setSearchOpen(true);
       } else if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault();
         if (mobile) setDrawerOpen((v) => !v);
         else setCollapsed((v) => !v);
-      } else if (e.key === "Escape" && chat !== "closed") {
+      } else if (e.key === "Escape" && effectiveChat !== "closed") {
         closeChat();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [chat, mobile]);
+  }, [effectiveChat, mobile, locked]);
 
   const allNavPages = navSections.flatMap((s) => s.items);
   const searchActions: SearchAction[] = [
@@ -187,7 +189,9 @@ export function BillingShell({
       label: `Open ${dest}`,
       run: () => go(dest),
     })),
-    { id: "nav-agent", label: "Open Agent", run: () => go("Agent") },
+    ...(!locked
+      ? [{ id: "nav-agent", label: "Open Agent", run: () => go("Agent") }]
+      : []),
     { id: "nav-settings", label: "Open Settings", run: () => go("Settings") },
   ];
 
@@ -207,7 +211,7 @@ export function BillingShell({
         aria-current={name === activeNavKey ? "page" : undefined}
         onClick={() => go(name)}
       >
-        <Icon aria-hidden />
+        <Icon aria-hidden="true" />
         <span>{name}</span>
         {count !== undefined ? <small aria-hidden="true">{count}</small> : null}
       </button>
@@ -221,27 +225,24 @@ export function BillingShell({
           key={section.title ?? `section-${idx}`}
           aria-label={section.title ?? "Billing pages"}
         >
-          {section.title && (
+          {section.title ? (
             <div className="ba-nav-section">{section.title}</div>
-          )}
+          ) : null}
           {section.items.map((item) => renderNavItem(item))}
         </nav>
       ))}
       <div className="ba-foot">
-        {renderNavItem("Agent")}
+        {!locked ? renderNavItem("Agent") : null}
         {renderNavItem("Settings")}
       </div>
     </>
   );
 
-  const showAgent = chat !== "closed";
+  const showAgent = effectiveChat !== "closed";
   const collapseLabel = isCollapsedDesktop
     ? "Expand Billing sidebar"
     : "Collapse Billing sidebar";
-  const isCloudSource =
-    sourceLabel.toLowerCase().includes("switchboard") ||
-    sourceLabel.toLowerCase().includes("cloud") ||
-    sourceLabel.toLowerCase().includes("synced");
+  const syncText = isSyncedStorage ? "Up to date" : "Device only";
   const isMac =
     typeof navigator !== "undefined" &&
     /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
@@ -254,7 +255,7 @@ export function BillingShell({
         (fullAgent ? " ba-agent-page" : "")
       }
     >
-      {!mobile && (
+      {!mobile ? (
         <aside className="ba-side" aria-label="Billing sidebar">
           <div className="ba-brand">
             <BillingIcon size={24} className="ba-brand-icon" />
@@ -266,20 +267,20 @@ export function BillingShell({
               aria-expanded={!isCollapsedDesktop}
               onClick={() => setCollapsed((v) => !v)}
             >
-              <PanelLeft aria-hidden />
+              <PanelLeft aria-hidden="true" />
             </button>
           </div>
           {sidebarContent}
         </aside>
-      )}
+      ) : null}
 
-      {mobile && drawerOpen && (
+      {mobile && drawerOpen ? (
         <Dialog title="Billing" close={() => setDrawerOpen(false)}>
           <div className="ba-drawer">
             <div className="ba-side">{sidebarContent}</div>
           </div>
         </Dialog>
-      )}
+      ) : null}
 
       <div className="ba-body">
         <header className="ba-bar">
@@ -290,34 +291,38 @@ export function BillingShell({
                 aria-label="Open menu"
                 onClick={() => setDrawerOpen(true)}
               >
-                <Menu aria-hidden />
+                <Menu aria-hidden="true" />
               </button>
             ) : (
-              <CurrentIcon aria-hidden />
+              <CurrentIcon aria-hidden="true" />
             )}
             <span>{fullAgent ? "Agent" : (crumbTitle ?? page)}</span>
           </div>
 
-          <button
-            type="button"
-            className="ba-search"
-            aria-label="Search Billing"
-            aria-haspopup="dialog"
-            aria-keyshortcuts="Control+k Meta+k"
-            onClick={() => setSearchOpen(true)}
-          >
-            <Search aria-hidden />
-            <span aria-hidden>
-              {hasFinanceAccess && !hasContributorAccess
-                ? "Search invoices, contributors…"
-                : "Search invoices, organizations…"}
-            </span>
-            <kbd aria-hidden>{isMac ? "⌘" : "Ctrl"}</kbd>
-            <kbd aria-hidden>K</kbd>
-          </button>
+          {!locked ? (
+            <button
+              type="button"
+              className="ba-search"
+              aria-label="Search Billing"
+              aria-haspopup="dialog"
+              aria-keyshortcuts="Control+k Meta+k"
+              onClick={() => setSearchOpen(true)}
+            >
+              <Search aria-hidden="true" />
+              <span aria-hidden="true">
+                {hasFinanceAccess && !hasContributorAccess
+                  ? "Search invoices, contributors…"
+                  : "Search invoices, organizations…"}
+              </span>
+              <kbd aria-hidden="true">{isMac ? "⌘" : "Ctrl"}</kbd>
+              <kbd aria-hidden="true">K</kbd>
+            </button>
+          ) : (
+            <span aria-hidden="true" />
+          )}
 
           <div className="ba-actions">
-            {canCreateDraft && (
+            {canCreateDraft ? (
               <button
                 type="button"
                 className="ba-create"
@@ -326,41 +331,34 @@ export function BillingShell({
                 disabled={creatingDraft}
                 onClick={onCreateDraft}
               >
-                <Plus aria-hidden />
+                <Plus aria-hidden="true" />
                 <span>{creatingDraft ? "Creating…" : "New invoice"}</span>
               </button>
-            )}
-            <span className="ba-sync" title={sourceLabel}>
-              {isCloudSource ? (
-                <CloudCheck aria-hidden />
-              ) : (
-                <Monitor aria-hidden />
-              )}
-              <span>{sourceLabel}</span>
-            </span>
-            <button
-              type="button"
-              title="Refresh workspace"
-              aria-label="Refresh workspace"
-              disabled={refreshing}
-              onClick={onRefresh}
-            >
-              <span className={refreshing ? "bl-spin" : undefined} aria-hidden="true">
-                <RefreshCw aria-hidden="true" />
+            ) : null}
+            {!locked ? (
+              <span className="ba-sync" title={sourceLabel}>
+                {isSyncedStorage ? (
+                  <CloudCheck aria-hidden="true" />
+                ) : (
+                  <Monitor aria-hidden="true" />
+                )}
+                <span>{syncText}</span>
               </span>
-            </button>
-            <button
-              type="button"
-              className="ba-ask"
-              aria-label="Ask the agent"
-              title="Ask the agent"
-              ref={askButtonRef}
-              aria-expanded={showAgent}
-              onClick={() => (showAgent ? closeChat() : setChat("dock"))}
-            >
-              <Mark />
-              <span>Ask the agent</span>
-            </button>
+            ) : null}
+            {!locked ? (
+              <button
+                type="button"
+                className="ba-ask"
+                aria-label="Ask the agent"
+                title="Ask the agent"
+                ref={askButtonRef}
+                aria-expanded={showAgent}
+                onClick={() => (showAgent ? closeChat() : setChat("dock"))}
+              >
+                <Mark />
+                <span>Ask the agent</span>
+              </button>
+            ) : null}
           </div>
         </header>
 
@@ -368,7 +366,7 @@ export function BillingShell({
           <div className="ba-scroll" ref={scrollRef} hidden={fullAgent}>
             {children}
           </div>
-          {showAgent && (
+          {showAgent ? (
             <BillingAssistant
               entries={entries}
               scopeLabel={scopeLabel}
@@ -386,11 +384,11 @@ export function BillingShell({
               text={text}
               onWriteText={setText}
             />
-          )}
+          ) : null}
         </div>
       </div>
 
-      {searchOpen && (
+      {effectiveSearchOpen ? (
         <SearchDialog
           entries={entries}
           isFinanceView={hasFinanceAccess && !hasContributorAccess}
@@ -401,7 +399,7 @@ export function BillingShell({
           actions={searchActions}
           close={() => setSearchOpen(false)}
         />
-      )}
+      ) : null}
     </div>
   );
 }

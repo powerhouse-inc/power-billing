@@ -73,9 +73,6 @@ export function Dialog({
         e.preventDefault();
         close();
       }}
-      onClick={(e) => {
-        if (e.target === ref.current) close();
-      }}
       className={wide ? "bl-dialog bl-dialog-wide" : "bl-dialog"}
     >
       <div className="bl-between">

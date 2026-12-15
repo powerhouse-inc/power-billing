@@ -6,6 +6,7 @@ import {
 } from "../../../billing/protocol.js";
 import type {
   BillingError,
+  BillingErrorCode,
   BillingResult,
   Command,
   CommandOutput,
@@ -36,6 +37,38 @@ export type EndpointResolution =
       ok: false;
       error: BillingError;
     };
+
+/**
+ * Typed error thrown by UI command handlers so form dialogs can preserve
+ * `code` and `field` for inline field-level error messages.
+ */
+export class BillingCommandError extends Error {
+  readonly code: BillingErrorCode;
+  readonly field?: string;
+
+  constructor(error: BillingError) {
+    super(error.message);
+    this.name = "BillingCommandError";
+    this.code = error.code;
+    this.field = error.field;
+  }
+}
+
+/**
+ * Whether an API error should clear the cached workspace snapshot.
+ * - `UNAUTHENTICATED`: always clear (session rejected/expired).
+ * - `FORBIDDEN` on workspace fetch: clear (caller lost drive/workspace read access).
+ * - `FORBIDDEN` on a command: keep cached workspace (role-refused action or stale `can`).
+ * - `UNAVAILABLE` and other domain errors: keep cached workspace.
+ */
+export function shouldClearWorkspaceOnError(
+  code: BillingErrorCode,
+  source: "fetch" | "command",
+): boolean {
+  if (code === "UNAUTHENTICATED") return true;
+  if (code === "FORBIDDEN" && source === "fetch") return true;
+  return false;
+}
 
 function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
@@ -103,51 +136,66 @@ function toBillingSubgraphUrl(parsed: URL): string {
  * Derive the trusted `billing-api` GraphQL endpoint strictly from the
  * Switchboard serving the opened drive (or an explicit loopback-only local dev override).
  * Rejects free-form endpoints, insecure non-loopback HTTP URLs, credentialed URLs,
- * and cross-host overrides.
+ * cross-host overrides, and origin mismatches between located and synced Switchboards.
  */
 export function deriveBillingEndpoint(
   sources: BillingEndpointSources,
 ): EndpointResolution {
-  if (sources.locatedSwitchboardUrl) {
-    const parsed = parseTrustedSwitchboardUrl(
-      sources.locatedSwitchboardUrl,
-      false,
-    );
-    if (!parsed) {
-      return {
-        ok: false,
-        error: {
-          code: "UNAVAILABLE",
-          message:
-            "The Switchboard URL for this drive is not a trusted HTTPS or local endpoint.",
-        },
-      };
-    }
+  const hasLocated = Boolean(sources.locatedSwitchboardUrl?.trim());
+  const hasSynced = Boolean(sources.syncedDriveChannelUrl?.trim());
+
+  const parsedLocated = hasLocated
+    ? parseTrustedSwitchboardUrl(sources.locatedSwitchboardUrl ?? "", false)
+    : null;
+  const parsedSynced = hasSynced
+    ? parseTrustedSwitchboardUrl(sources.syncedDriveChannelUrl ?? "", false)
+    : null;
+
+  if (hasLocated && !parsedLocated) {
+    return {
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message:
+          "The Switchboard URL for this drive is not a trusted HTTPS or local endpoint.",
+      },
+    };
+  }
+
+  if (hasSynced && !parsedSynced) {
+    return {
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message:
+          "The synced Switchboard channel URL for this drive is not a trusted HTTPS or local endpoint.",
+      },
+    };
+  }
+
+  if (parsedLocated && parsedSynced && parsedLocated.origin !== parsedSynced.origin) {
+    return {
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message:
+          "The located Switchboard origin does not match the opened drive's synced Switchboard.",
+      },
+    };
+  }
+
+  if (parsedLocated) {
     return {
       ok: true,
-      url: toBillingSubgraphUrl(parsed),
+      url: toBillingSubgraphUrl(parsedLocated),
       source: "located-switchboard",
     };
   }
 
-  if (sources.syncedDriveChannelUrl) {
-    const parsed = parseTrustedSwitchboardUrl(
-      sources.syncedDriveChannelUrl,
-      false,
-    );
-    if (!parsed) {
-      return {
-        ok: false,
-        error: {
-          code: "UNAVAILABLE",
-          message:
-            "The synced Switchboard channel URL for this drive is not a trusted HTTPS or local endpoint.",
-        },
-      };
-    }
+  if (parsedSynced) {
     return {
       ok: true,
-      url: toBillingSubgraphUrl(parsed),
+      url: toBillingSubgraphUrl(parsedSynced),
       source: "synced-drive",
     };
   }
@@ -182,33 +230,9 @@ export function deriveBillingEndpoint(
     error: {
       code: "UNAVAILABLE",
       message:
-        "This drive is not connected to an organization Switchboard. Open an organization drive to reach the Billing API.",
+        "Billing needs the organization drive. Open a drive served by your organization Switchboard.",
     },
   };
-}
-
-/**
- * Read an explicit local-dev Switchboard override from host configuration (never from URL query params or untrusted storage).
- */
-export function readTrustedLocalDevOverride(): string | null {
-  if (typeof window === "undefined") return null;
-
-  const globalRecord = globalThis as Record<string, unknown>;
-  const globalOverride = globalRecord.__BILLING_LOCAL_API_URL__;
-  if (typeof globalOverride === "string" && globalOverride.trim()) {
-    return globalOverride.trim();
-  }
-
-  if (typeof document !== "undefined") {
-    const meta = document.querySelector<HTMLMetaElement>(
-      'meta[name="billing-local-api-url"]',
-    );
-    if (meta?.content.trim()) {
-      return meta.content.trim();
-    }
-  }
-
-  return null;
 }
 
 export type FetchLike = (
@@ -350,6 +374,7 @@ export class BillingApiClient {
         signal: controller.signal,
       });
 
+      // Switchboard REQUIRE_AUTHENTICATED_CALLER returns HTTP 401 on expired/invalid bearer.
       if (response.status === 401) {
         return {
           ok: false,
@@ -361,17 +386,8 @@ export class BillingApiClient {
         };
       }
 
-      if (response.status === 403) {
-        return {
-          ok: false,
-          error: {
-            code: "FORBIDDEN",
-            message:
-              "This account does not have permission to access Billing on this Switchboard.",
-          },
-        };
-      }
-
+      // All other non-OK HTTP statuses (including proxy/WAF 403) map to UNAVAILABLE so cached data stays intact.
+      // Domain FORBIDDEN comes back inside HTTP 200 BillingResult JSON.
       if (!response.ok) {
         return {
           ok: false,
