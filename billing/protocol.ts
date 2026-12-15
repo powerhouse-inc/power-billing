@@ -1,0 +1,364 @@
+/**
+ * Billing API wire contract, shared by the Connect Drive App (client) and the
+ * `billing-api` subgraph (server). Stable: additive changes only.
+ *
+ * Transport: two GraphQL root fields on the organization Switchboard. Both
+ * return a JSON string (encode inputs with `JSON.stringify`, decode results
+ * with `JSON.parse`). Every result is a `BillingResult<T>`.
+ *
+ *   query    billingWorkspace(driveId: String!): String!              -> BillingResult<Workspace>
+ *   mutation billingCommand(driveId: String!, command: String!): String! -> BillingResult<CommandOutput>
+ *
+ * The server never trusts identity or role data from the client: the caller is
+ * the authenticated Renown address on the request; roles come from the
+ * server-side directory of the canonical drive. Every field below that names
+ * a person is informational only.
+ */
+import type {
+  InvoiceLineItem,
+  InvoiceTag,
+  LegalEntity,
+  Status as InvoiceStatus,
+} from "@powerhousedao/invoice/document-models/invoice";
+
+export const BILLING_PROTOCOL_VERSION = 1 as const;
+
+// ---------------------------------------------------------------------------
+// GraphQL documents
+// ---------------------------------------------------------------------------
+
+export const BILLING_WORKSPACE_QUERY = /* GraphQL */ `
+  query BillingWorkspace($driveId: String!) {
+    billingWorkspace(driveId: $driveId)
+  }
+`;
+
+export const BILLING_COMMAND_MUTATION = /* GraphQL */ `
+  mutation BillingCommand($driveId: String!, $command: String!) {
+    billingCommand(driveId: $driveId, command: $command)
+  }
+`;
+
+// ---------------------------------------------------------------------------
+// Roles and directory (mirrors docs/design-system/access.tsx)
+// ---------------------------------------------------------------------------
+
+export const ROLES = ["admin", "contributor", "reviewer", "payments"] as const;
+export type Role = (typeof ROLES)[number];
+
+/** A wallet address: lowercase `0x` + 40 hex, never the zero address. */
+export type Address = string;
+
+export type Member = {
+  address: Address;
+  /** Display name, 1–70 characters. */
+  name: string;
+  /** At least one role, no duplicates. */
+  roles: Role[];
+};
+
+export type Directory = {
+  /** Organization name, 1–70 characters. */
+  name: string;
+  members: Member[];
+  active: boolean;
+  /**
+   * Optimistic-concurrency token. Send back the revision you last read; the
+   * server rejects a stale write with `STALE_REVISION` and increments it on
+   * every accepted change.
+   */
+  revision: number;
+};
+
+// ---------------------------------------------------------------------------
+// Workspace (billingWorkspace)
+// ---------------------------------------------------------------------------
+
+/**
+ * - `unconfigured`: no organization set up for this drive yet. Only a listed
+ *   Switchboard operator (`me.canBootstrap`) can run `bootstrap`.
+ * - `setup`: an administrator is adding the team; not yet active.
+ * - `active`: contributors can submit.
+ */
+export type WorkspacePhase = "unconfigured" | "setup" | "active";
+
+export type Me = {
+  address: Address;
+  /** Display name from the directory, or null when not a member. */
+  name: string | null;
+  /** Server-side roles in this workspace. Empty when not a member. */
+  roles: Role[];
+  /** True only for a host-listed operator while the phase is `unconfigured`. */
+  canBootstrap: boolean;
+};
+
+export type Workspace = {
+  protocol: typeof BILLING_PROTOCOL_VERSION;
+  /** Canonical drive id (a slug argument is resolved). */
+  driveId: string;
+  phase: WorkspacePhase;
+  me: Me;
+  /** Organization name and activation; null while `unconfigured`. */
+  organization: { name: string; active: boolean } | null;
+  /** Full directory: administrators only, null for everyone else. */
+  directory: Directory | null;
+  /** Caller's own submissions (contributor role), newest first. */
+  mine: SubmissionSummary[];
+  /** `ISSUED` submissions of other members (reviewer role). */
+  review: SubmissionSummary[];
+  /**
+   * `ACCEPTED`, `PAYMENTSCHEDULED`, `PAYMENTSENT`, `PAYMENTISSUE` submissions
+   * of other members (payments role).
+   */
+  payments: SubmissionSummary[];
+  /** Server time, ISO 8601. */
+  serverTime: string;
+};
+
+// ---------------------------------------------------------------------------
+// Submissions
+// ---------------------------------------------------------------------------
+
+export type SubmissionStatus = InvoiceStatus;
+
+/**
+ * Allow-listed invoice fields a contributor publishes. Anything else on the
+ * private invoice (notes, exported data, private tags, payments, rejections,
+ * status, unselected attachments) is dropped. Attachment refs inside
+ * `lineItems[].receipts`, `baseInvoice` and `timeTrackingReport` are kept
+ * only when listed in `evidence`.
+ */
+export type InvoiceSnapshot = {
+  invoiceNo: string;
+  /** YYYY-MM-DD or ISO datetime. Defaults to the submission date. */
+  dateIssued?: string | null;
+  dateDue?: string | null;
+  dateDelivered?: string | null;
+  issuer: LegalEntity;
+  payer: LegalEntity;
+  currency: string;
+  lineItems: InvoiceLineItem[];
+  invoiceTags?: InvoiceTag[];
+  baseInvoice?: string | null;
+  timeTrackingReport?: string | null;
+};
+
+export type EvidenceKind = "baseInvoice" | "timeTrackingReport" | "receipt";
+
+/**
+ * One attachment the contributor chose to share. `ref` must be an
+ * `attachment://` reference held by the organization Switchboard (upload the
+ * bytes there first); private-store refs are not readable by finance.
+ */
+export type Evidence = {
+  ref: string;
+  kind: EvidenceKind;
+  /** Required for `receipt`: the line item it belongs to. */
+  lineItemId?: string;
+  /** Display label, e.g. a file name. 1–120 characters. */
+  label: string;
+};
+
+export type SubmissionSummary = {
+  /** Organization submission id (server generated, unrelated to the draft id). */
+  id: string;
+  contributor: { address: Address; name: string };
+  invoiceNo: string;
+  issuerName: string | null;
+  currency: string;
+  /** totalPriceTaxIncl, recomputed by the server from line items. */
+  total: number;
+  status: SubmissionStatus;
+  submittedAt: string;
+  updatedAt: string;
+  /** ISO datetime set on accept. */
+  payAfter: string | null;
+  /** Latest rejection, if any. */
+  rejection: { reason: string; final: boolean } | null;
+  /** Submission this one replaces (a resubmission after a non-final rejection). */
+  replaces: string | null;
+  /** Submission that replaced this one, if any. Only one in a chain is payable. */
+  replacedBy: string | null;
+  /** Server prediction of the commands the caller may run now. */
+  can: SubmissionAction[];
+};
+
+export type SubmissionPayment = {
+  id: string;
+  processorRef: string | null;
+  paymentDate: string | null;
+  txnRef: string | null;
+  confirmed: boolean;
+  issue: string | null;
+  amount: number | null;
+};
+
+export type HistoryEntry = {
+  at: string;
+  /** Actor address; the display name is resolved from the directory. */
+  actor: Address;
+  actorName: string | null;
+  action: HistoryAction;
+  /** Rejection reason, processor ref, tx ref, issue text, … */
+  detail: string | null;
+  status: SubmissionStatus;
+};
+
+export type HistoryAction =
+  | "SUBMITTED"
+  | "ACCEPTED"
+  | "REJECTED"
+  | "PAYMENT_SCHEDULED"
+  | "PAYMENT_RECORDED"
+  | "PAYMENT_ISSUE"
+  | "RECEIPT_CONFIRMED";
+
+export type SubmissionDetail = SubmissionSummary & {
+  invoice: InvoiceSnapshot & {
+    totalPriceTaxExcl: number;
+    totalPriceTaxIncl: number;
+  };
+  evidence: Evidence[];
+  payments: SubmissionPayment[];
+  history: HistoryEntry[];
+};
+
+export type SubmissionAction =
+  | "accept"
+  | "reject"
+  | "schedulePayment"
+  | "recordPayment"
+  | "reportPaymentIssue"
+  | "confirmReceipt";
+
+// ---------------------------------------------------------------------------
+// Commands (billingCommand)
+// ---------------------------------------------------------------------------
+
+export type Command =
+  /** Listed host operator only, phase `unconfigured`. Saves the first administrator atomically. */
+  | { type: "bootstrap"; name: string; admin: { name: string; address: Address } }
+  /**
+   * Administrator only. Replaces the directory (add, remove, multi-role
+   * assignment, rename, activation). `directory.revision` must equal the
+   * stored revision. Rejected if it removes the last administrator, if the
+   * caller removes or demotes themselves as administrator, or if activation
+   * would leave a role unassigned or a contributor without a different
+   * reviewer and payment operator. Deactivation is not supported.
+   */
+  | { type: "saveDirectory"; directory: Directory }
+  /**
+   * Contributor only, phase `active`. Idempotent on `submissionKey` per
+   * contributor: the same key and content returns the existing submission;
+   * the same key with different content fails with `IDEMPOTENCY_CONFLICT`.
+   * Use one stable key per private draft revision (e.g. a hash of draft id
+   * and revision; do not send private URLs). `replaces` must name the
+   * caller's own non-final `REJECTED` submission that has not been replaced.
+   */
+  | {
+      type: "submit";
+      submissionKey: string;
+      invoice: InvoiceSnapshot;
+      evidence: Evidence[];
+      replaces?: string | null;
+    }
+  /** Any role that may read the submission (owner, reviewer while ISSUED, payments in the payment queue). */
+  | { type: "getSubmission"; submissionId: string }
+  /** Reviewer, not the owner, status ISSUED. `payAfter` defaults to now. */
+  | { type: "accept"; submissionId: string; payAfter?: string | null }
+  /** Reviewer, not the owner, status ISSUED. Reason 1–1000 characters. */
+  | { type: "reject"; submissionId: string; reason: string; final: boolean }
+  /**
+   * Payment operator, not the owner, status ACCEPTED, payAfter reached.
+   * Records an externally arranged payment; moves no money.
+   */
+  | {
+      type: "schedulePayment";
+      submissionId: string;
+      processorRef: string;
+      paymentDate?: string | null;
+    }
+  /** Payment operator, not the owner, status PAYMENTSCHEDULED. External transfer reference. */
+  | {
+      type: "recordPayment";
+      submissionId: string;
+      paymentId: string;
+      txRef: string;
+      timestamp?: string | null;
+    }
+  /** Payment operator, not the owner, status PAYMENTSCHEDULED or PAYMENTSENT. */
+  | { type: "reportPaymentIssue"; submissionId: string; paymentId: string; issue: string }
+  /** Owner only (contributor role), status PAYMENTSENT. `amount` > 0 as received. */
+  | { type: "confirmReceipt"; submissionId: string; paymentId: string; amount: number };
+
+export type CommandType = Command["type"];
+
+export type CommandOutput = {
+  workspace: Workspace;
+  /** Present for submission commands. */
+  submission?: SubmissionDetail;
+  /** `submit` only: true when an earlier identical submission was returned. */
+  duplicate?: boolean;
+};
+
+// ---------------------------------------------------------------------------
+// Results and errors
+// ---------------------------------------------------------------------------
+
+export type BillingErrorCode =
+  | "UNAUTHENTICATED"
+  | "FORBIDDEN"
+  | "NOT_FOUND"
+  | "INVALID_INPUT"
+  | "INVALID_STATE"
+  | "STALE_REVISION"
+  | "LAST_ADMIN"
+  | "SELF_ADMIN_CHANGE"
+  | "SETUP_INCOMPLETE"
+  | "NOT_ACTIVE"
+  | "ALREADY_CONFIGURED"
+  | "SELF_ACTION"
+  | "IDEMPOTENCY_CONFLICT"
+  | "DUPLICATE_INVOICE"
+  | "PAY_AFTER_NOT_REACHED"
+  | "UNAVAILABLE";
+
+export type BillingError = {
+  code: BillingErrorCode;
+  /** Human readable, safe to show; never contains other members' data. */
+  message: string;
+  /** Path of the invalid field for INVALID_INPUT, e.g. "invoice.lineItems.0.quantity". */
+  field?: string;
+};
+
+export type BillingResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: BillingError };
+
+export function decodeBillingResult<T>(json: string): BillingResult<T> {
+  try {
+    const value: unknown = JSON.parse(json);
+    if (
+      typeof value === "object" &&
+      value !== null &&
+      typeof (value as { ok?: unknown }).ok === "boolean"
+    ) {
+      return value as BillingResult<T>;
+    }
+  } catch {
+    // fall through
+  }
+  return {
+    ok: false,
+    error: { code: "UNAVAILABLE", message: "Unreadable response from the billing API." },
+  };
+}
+
+export function encodeBillingCommand(command: Command): string {
+  return JSON.stringify(command);
+}
+
+/** Client-side validation hint; the server applies the same rule. */
+export function isValidAddress(value: string): boolean {
+  return /^0x[0-9a-f]{40}$/i.test(value) && !/^0x0{40}$/i.test(value);
+}
