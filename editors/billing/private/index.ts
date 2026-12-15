@@ -11,13 +11,10 @@ export type {
   InvoiceDocument,
   InvoiceState,
 } from "@powerhousedao/invoice/document-models/invoice";
-export { DraftEditor, type DraftEditorProps } from "./DraftEditor.js";
-export {
-  PublishedInvoice,
-  type PublishedInvoiceProps,
-} from "./PublishedInvoice.js";
-export {
-  usePrivateWorkspace,
-  type PrivateWorkspace,
-} from "./usePrivateWorkspace.js";
+export { DraftEditor } from "./DraftEditor.js";
+export type { DraftEditorProps } from "./DraftEditor.js";
+export { PublishedInvoice } from "./PublishedInvoice.js";
+export type { PublishedInvoiceProps } from "./PublishedInvoice.js";
+export { usePrivateWorkspace } from "./usePrivateWorkspace.js";
+export type { PrivateWorkspace } from "./usePrivateWorkspace.js";
 export type { DraftLocation } from "./workspace.js";

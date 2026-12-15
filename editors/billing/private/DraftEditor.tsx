@@ -7,10 +7,8 @@
  * blocked, and attachments are refused rather than uploaded to the
  * organization. The shell owns the submission confirmation.
  */
-import {
-  isInvoiceDocument,
-  type InvoiceState,
-} from "@powerhousedao/invoice/document-models/invoice";
+import { isInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
+import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
 import { Invoice } from "@powerhousedao/invoice/editors";
 import {
   ToolbarRedoButton,
@@ -29,10 +27,14 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { Suspense, useMemo, useState } from "react";
+import { DeviceOnlyWarning } from "./DeviceOnlyWarning.js";
+import {
+  DownloadDraftButton,
+  DownloadErrorCallout,
+} from "./DownloadDraftButton.js";
 import { useDraftLocation } from "./draft-index.js";
 import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
 import { guardDraftDispatch } from "./guards.js";
-import { PRIVATE_CSS } from "./styles.js";
 import type { DraftLocation } from "./workspace.js";
 
 export interface DraftEditorProps {
@@ -48,9 +50,6 @@ export function DraftEditor({ id, onBack, onSubmit }: DraftEditorProps) {
   useEditorGuards();
   return (
     <section className="bp-draft" aria-label="Private invoice draft">
-      <style href="billing-private-workspace" precedence="default">
-        {PRIVATE_CSS}
-      </style>
       {location === null ? (
         <Notice
           title="This draft is not in your private workspace"
@@ -103,30 +102,39 @@ function GuardedDraft({
   return (
     <EditorDocumentProvider document={document} dispatch={guarded}>
       <DraftBar
+        id={id}
         title={title}
         location={location}
         state={state}
         onBack={onBack}
         onSubmit={onSubmit}
       />
+      {location === "device" ? (
+        <div className="bp-draft-warning">
+          <DeviceOnlyWarning scope="draft" />
+        </div>
+      ) : null}
       <InvoiceEditor document={document} dispatch={guarded} />
     </EditorDocumentProvider>
   );
 }
 
 function DraftBar({
+  id,
   title,
   location,
   state,
   onBack,
   onSubmit,
 }: {
+  id: string;
   title: string;
   location: DraftLocation;
   state: InvoiceState;
   onBack: () => void;
   onSubmit: (state: InvoiceState) => Promise<void>;
 }) {
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const isDraft = state.status === "DRAFT";
@@ -178,6 +186,7 @@ function DraftBar({
       <div className="bp-actions">
         <ToolbarUndoButton />
         <ToolbarRedoButton />
+        <DownloadDraftButton id={id} onError={setDownloadError} />
         <button
           type="button"
           className="bp-button"
@@ -194,17 +203,18 @@ function DraftBar({
           Submit for payment
         </button>
       </div>
-      {!isDraft && (
+      {downloadError ? <DownloadErrorCallout message={downloadError} /> : null}
+      {!isDraft ? (
         <p id="bp-submit-hint" className="bp-muted bp-bar-note">
           Only a draft can be submitted. This copy is{" "}
           {state.status.toLowerCase()}.
         </p>
-      )}
-      {problem && (
+      ) : null}
+      {problem ? (
         <p className="bp-field-error bp-bar-note" role="alert">
           {problem}
         </p>
-      )}
+      ) : null}
     </div>
   );
 }

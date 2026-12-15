@@ -1,0 +1,351 @@
+import { utils } from "@powerhousedao/invoice/document-models/invoice";
+import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
+import { act } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SettingsModel } from "./PrivateWorkspaceSettings.js";
+import { accountKeyFor } from "./registry.js";
+import { mountReact } from "./test-dom.js";
+import type { MountedTree } from "./test-dom.js";
+import type { PrivateWorkspaceView } from "./workspace.js";
+
+const mockDownloadIds: (string | undefined)[] = [];
+const mockDownloadFns = new Map<
+  string,
+  ReturnType<typeof vi.fn<() => Promise<void>>>
+>();
+
+vi.mock("@powerhousedao/reactor-browser", () => ({
+  useSyncList: () => [],
+  useConnectionState: () => undefined,
+  useDownloadDocument: (id: string | undefined) => {
+    mockDownloadIds.push(id);
+    if (id && mockDownloadFns.has(id)) {
+      return mockDownloadFns.get(id)!;
+    }
+    const fn = vi.fn(() => Promise.resolve());
+    if (id) mockDownloadFns.set(id, fn);
+    return fn;
+  },
+}));
+
+import { PrivateWorkspaceSettings } from "./PrivateWorkspaceSettings.js";
+
+const ACCOUNT = accountKeyFor({
+  address: "0x1111111111111111111111111111111111111111",
+  chainId: 1,
+});
+if (!ACCOUNT) throw new Error("invalid test account");
+
+const PERSONAL_RECORD = {
+  driveId: "personal-1",
+  name: "Alice private",
+  url: "https://alice.example/d/personal-1",
+  origin: "https://alice.example",
+  graphqlEndpoint: "https://alice.example/graphql",
+  confirmedAt: "2026-12-15T12:00:00.000Z",
+};
+
+function makeInvoiceDraft(id: string, invoiceNo: string): InvoiceDocument {
+  const doc = utils.createDocument();
+  return {
+    ...doc,
+    header: {
+      ...doc.header,
+      id,
+      name: invoiceNo || "New invoice",
+    },
+    state: {
+      ...doc.state,
+      global: {
+        ...doc.state.global,
+        invoiceNo,
+      },
+    },
+  };
+}
+
+function makeModel(view: PrivateWorkspaceView | null): SettingsModel {
+  return {
+    view,
+    connect: vi.fn(() => Promise.resolve({ kind: "synced" as const })),
+    disconnect: vi.fn(() => Promise.resolve()),
+    choose: vi.fn(),
+    reset: vi.fn(),
+  };
+}
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () => {
+  let mounted: MountedTree | null = null;
+
+  beforeEach(() => {
+    mockDownloadIds.length = 0;
+    mockDownloadFns.clear();
+  });
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+  });
+
+  it("shows the device-only warning and runs .phd export with progress and re-enable when clicked", async () => {
+    const pending = deferred();
+    const downloadDraft1 = vi.fn(() => pending.promise);
+    const downloadDraft2 = vi.fn(() => Promise.resolve());
+    mockDownloadFns.set("draft-1", downloadDraft1);
+    mockDownloadFns.set("draft-2", downloadDraft2);
+
+    const view: PrivateWorkspaceView = {
+      kind: "ready",
+      account: ACCOUNT,
+      record: {
+        version: 1,
+        localDriveId: "local-1",
+        personal: null,
+        destination: "device",
+      },
+      drafts: [
+        {
+          document: makeInvoiceDraft("draft-1", "INV-001"),
+          location: "device",
+        },
+        {
+          document: makeInvoiceDraft("draft-2", "INV-002"),
+          location: "device",
+        },
+      ],
+      create: vi.fn(() => Promise.resolve("draft-3")),
+    };
+
+    mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("only on this device");
+    expect(text).toContain("not moved automatically");
+    expect(text).toContain("ledger");
+    expect(text).toContain("INV-001");
+    expect(text).toContain("INV-002");
+    expect(
+      mounted.container.findOne((el) => el.tagName === "STYLE"),
+    ).toBeNull();
+    expect(mockDownloadIds).toEqual(["draft-1", "draft-2"]);
+
+    const buttons = mounted.container.findAll(
+      (el) =>
+        el.tagName === "BUTTON" && el.textContent.includes("Download .phd"),
+    );
+    expect(buttons).toHaveLength(2);
+    const [firstButton] = buttons;
+    expect(firstButton.disabled).toBe(false);
+
+    // Click Download .phd for draft-1: export runs and button shows progress.
+    act(() => {
+      firstButton.click();
+    });
+    expect(downloadDraft1).toHaveBeenCalledTimes(1);
+    expect(downloadDraft2).not.toHaveBeenCalled();
+    expect(firstButton.disabled).toBe(true);
+    expect(firstButton.getAttribute("aria-busy")).toBe("true");
+    expect(
+      firstButton.findOne((el) => el.className.includes("bp-spin")),
+    ).not.toBeNull();
+
+    // Resolving re-enables the button.
+    await act(async () => {
+      pending.resolve();
+      await pending.promise;
+    });
+    expect(firstButton.disabled).toBe(false);
+    expect(firstButton.getAttribute("aria-busy")).toBeNull();
+    expect(firstButton.textContent).toContain("Download .phd");
+  });
+
+  it("shows a red callout when downloading a device draft fails (L1)", async () => {
+    const failingDownload = vi.fn<() => Promise<void>>(() =>
+      Promise.reject(new Error("Disk full while exporting.")),
+    );
+    mockDownloadFns.set("draft-fail", failingDownload);
+
+    const view: PrivateWorkspaceView = {
+      kind: "ready",
+      account: ACCOUNT,
+      record: {
+        version: 1,
+        localDriveId: "local-1",
+        personal: null,
+        destination: "device",
+      },
+      drafts: [
+        {
+          document: makeInvoiceDraft("draft-fail", "INV-FAIL"),
+          location: "device",
+        },
+      ],
+      create: vi.fn(() => Promise.resolve("draft-new")),
+    };
+
+    mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
+
+    const downloadButton = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" && el.textContent.includes("Download .phd"),
+    );
+    expect(downloadButton).not.toBeNull();
+
+    await act(async () => {
+      downloadButton?.click();
+      await Promise.resolve();
+    });
+
+    expect(failingDownload).toHaveBeenCalledTimes(1);
+    expect(downloadButton?.disabled).toBe(false);
+    const errorCallout = mounted.container.findOne(
+      (el) =>
+        el.className.includes("bp-callout") &&
+        el.getAttribute("data-tone") === "red",
+    );
+    expect(errorCallout).not.toBeNull();
+    expect(errorCallout?.getAttribute("role")).toBe("alert");
+    expect(errorCallout?.textContent).toContain("Disk full while exporting.");
+
+    // Retrying and succeeding clears the error callout.
+    failingDownload.mockImplementationOnce(() => Promise.resolve());
+    await act(async () => {
+      downloadButton?.click();
+      await Promise.resolve();
+    });
+    expect(
+      mounted.container.findOne(
+        (el) =>
+          el.className.includes("bp-callout") &&
+          el.getAttribute("data-tone") === "red",
+      ),
+    ).toBeNull();
+  });
+
+  it("still shows the device-only warning when the browser-only space has no drafts yet", () => {
+    const view: PrivateWorkspaceView = {
+      kind: "ready",
+      account: ACCOUNT,
+      record: {
+        version: 1,
+        localDriveId: "local-1",
+        personal: null,
+        destination: "device",
+      },
+      drafts: [],
+      create: vi.fn(() => Promise.resolve("draft-1")),
+    };
+
+    mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("only on this device");
+    expect(text).toContain("not moved automatically");
+    expect(text).toContain("ledger");
+    expect(
+      mounted.container.findOne(
+        (el) =>
+          el.className.includes("bp-callout") &&
+          el.getAttribute("data-tone") === "amber",
+      ),
+    ).not.toBeNull();
+  });
+
+  it("shows the device-only warning alongside leftover device drafts after switching to a personal Switchboard (L3)", async () => {
+    const downloadDev = vi.fn(() => Promise.resolve());
+    mockDownloadFns.set("draft-dev", downloadDev);
+
+    const view: PrivateWorkspaceView = {
+      kind: "ready",
+      account: ACCOUNT,
+      record: {
+        version: 1,
+        localDriveId: "local-1",
+        personal: PERSONAL_RECORD,
+        destination: "personal",
+      },
+      drafts: [
+        {
+          document: makeInvoiceDraft("draft-dev", "INV-DEV"),
+          location: "device",
+        },
+        {
+          document: makeInvoiceDraft("draft-sb", "INV-SB"),
+          location: "personal",
+        },
+      ],
+      create: vi.fn(() => Promise.resolve("draft-new")),
+    };
+
+    mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("INV-DEV");
+    expect(text).not.toContain("INV-SB");
+    expect(text).toContain("only on this device");
+    expect(text).toContain("not moved automatically");
+    expect(text).toContain("ledger");
+    expect(
+      mounted.container.findOne(
+        (el) =>
+          el.className.includes("bp-callout") &&
+          el.getAttribute("data-tone") === "amber",
+      ),
+    ).not.toBeNull();
+    expect(mockDownloadIds).toEqual(["draft-dev"]);
+
+    const button = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" && el.textContent.includes("Download .phd"),
+    );
+    await act(async () => {
+      button?.click();
+      await Promise.resolve();
+    });
+    expect(downloadDev).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits the device-only warning callout when using a personal Switchboard with no device-only drafts", () => {
+    const view: PrivateWorkspaceView = {
+      kind: "ready",
+      account: ACCOUNT,
+      record: {
+        version: 1,
+        localDriveId: "local-1",
+        personal: PERSONAL_RECORD,
+        destination: "personal",
+      },
+      drafts: [
+        {
+          document: makeInvoiceDraft("draft-sb", "INV-SB"),
+          location: "personal",
+        },
+      ],
+      create: vi.fn(() => Promise.resolve("draft-new")),
+    };
+
+    mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
+
+    const text = mounted.container.textContent;
+    expect(text).not.toContain("not moved automatically");
+    expect(text).not.toContain("Drafts on this device");
+    expect(
+      mounted.container.findOne(
+        (el) =>
+          el.className.includes("bp-callout") &&
+          el.getAttribute("data-tone") === "amber",
+      ),
+    ).toBeNull();
+    expect(mockDownloadIds).toEqual([]);
+  });
+});

@@ -8,16 +8,16 @@
  * It never writes to the organization drive the app is open on.
  */
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
-import {
-  compareRemoteRegistration,
-  type RemoteRegistration,
-  type VerifiedPersonalDrive,
+import { compareRemoteRegistration } from "./personal-endpoint.js";
+import type {
+  RemoteRegistration,
+  VerifiedPersonalDrive,
 } from "./personal-endpoint.js";
-import {
-  accountKeyFor,
-  type AccountKey,
-  type WorkspaceRecord,
-  type WorkspaceRegistry,
+import { accountKeyFor } from "./registry.js";
+import type {
+  AccountKey,
+  WorkspaceRecord,
+  WorkspaceRegistry,
 } from "./registry.js";
 
 /** The local reactor, as the private workspace uses it. */

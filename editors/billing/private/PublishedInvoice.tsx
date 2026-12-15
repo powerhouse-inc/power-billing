@@ -6,10 +6,8 @@
  * attachment guards as a draft apply. If the editor cannot render the
  * snapshot, a plain summary takes its place.
  */
-import {
-  utils,
-  type InvoiceState,
-} from "@powerhousedao/invoice/document-models/invoice";
+import { utils } from "@powerhousedao/invoice/document-models/invoice";
+import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
 import { Invoice } from "@powerhousedao/invoice/editors";
 import { EditorDocumentProvider } from "@powerhousedao/reactor-browser";
 import { LoaderCircle } from "lucide-react";
@@ -17,7 +15,6 @@ import { Suspense, useMemo } from "react";
 import { formatMoney } from "../vocabulary.js";
 import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
 import { readOnlyDispatch } from "./guards.js";
-import { PRIVATE_CSS } from "./styles.js";
 
 export interface PublishedInvoiceProps {
   state: InvoiceState;
@@ -33,9 +30,6 @@ export function PublishedInvoice({ state }: PublishedInvoiceProps) {
   );
   return (
     <section className="bp-snapshot" aria-label="Submitted invoice, read-only">
-      <style href="billing-private-workspace" precedence="default">
-        {PRIVATE_CSS}
-      </style>
       <EditorBoundary fallback={() => <SnapshotSummary state={state} />}>
         <Suspense fallback={<Loading />}>
           <div inert>

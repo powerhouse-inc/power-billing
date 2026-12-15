@@ -4,9 +4,17 @@ Import everything from `editors/billing/private/index.js`:
 
 ```ts
 import {
-  usePrivateWorkspace, DraftEditor, PublishedInvoice,
-  type InvoiceDocument, type InvoiceState, type PrivateWorkspace,
-  type DraftEditorProps, type PublishedInvoiceProps, type DraftLocation,
+  usePrivateWorkspace,
+  DraftEditor,
+  PublishedInvoice,
+} from "./private/index.js";
+import type {
+  InvoiceDocument,
+  InvoiceState,
+  PrivateWorkspace,
+  DraftEditorProps,
+  PublishedInvoiceProps,
+  DraftLocation,
 } from "./private/index.js";
 
 const ws = usePrivateWorkspace({ address, driveId }); // driveId = the ORGANISATION drive the app is open on
@@ -48,3 +56,9 @@ Requests (non-blocking)
 - Router-mode Connect (multi-reactor `fullReactorClient`) now yields the refused view with the no-local-reactor reason, and drafts are written only through the verified in-process client.
 - Connecting a personal drive on the organisation's Switchboard (any origin serving the org drive's sync channel) is refused before any token is sent.
 - Request 3 (declare `@powerhousedao/reactor-attachments`) withdrawn: not needed while private attachments are refused.
+
+## 2026-12-15 — Conformance pass 10a (no contract change)
+
+- Contract unchanged: `usePrivateWorkspace`, `DraftEditor`, `PublishedInvoice`, types.
+- `DraftEditor` and `PrivateWorkspaceSettings` now state plainly when drafts live only on this device (ADR 0005) and offer a `Download .phd` action for each draft using `useDownloadDocument`.
+- Private workspace styles moved from `private/styles.ts` (inline `<style>`) into `design-system/private.css`; root `style.css` should import `./design-system/private.css`.

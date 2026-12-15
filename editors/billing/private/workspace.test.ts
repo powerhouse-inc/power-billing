@@ -1,16 +1,13 @@
 import { describe, expect, it } from "vitest";
-import {
-  accountKeyFor,
-  createWorkspaceRegistry,
-  type WorkspaceRecord,
-} from "./registry.js";
+import { accountKeyFor, createWorkspaceRegistry } from "./registry.js";
+import type { WorkspaceRecord } from "./registry.js";
 import {
   connectPersonalDrive,
   disconnectPersonalDrive,
   setDraftDestination,
   loadPrivateWorkspace,
-  type PrivateStoragePort,
 } from "./workspace.js";
+import type { PrivateStoragePort } from "./workspace.js";
 
 const ALICE = "0x1111111111111111111111111111111111111111";
 const BOB = "0x2222222222222222222222222222222222222222";

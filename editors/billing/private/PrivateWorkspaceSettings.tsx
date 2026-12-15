@@ -7,6 +7,7 @@
  * Switchboard is two steps: the address is checked locally, then the
  * contributor confirms trust in that exact origin before Billing contacts it.
  */
+import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import {
   useConnectionState,
   useSyncList,
@@ -19,12 +20,12 @@ import {
   Monitor,
   TriangleAlert,
 } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
-import {
-  parsePersonalDriveUrl,
-  type ParsedDriveUrl,
-} from "./personal-endpoint.js";
-import { PRIVATE_CSS } from "./styles.js";
+import { useId, useState } from "react";
+import type { FormEvent } from "react";
+import { DeviceOnlyWarning } from "./DeviceOnlyWarning.js";
+import { DownloadDraftButton } from "./DownloadDraftButton.js";
+import { parsePersonalDriveUrl } from "./personal-endpoint.js";
+import type { ParsedDriveUrl } from "./personal-endpoint.js";
 import type { DraftLocation, PrivateWorkspaceView } from "./workspace.js";
 
 export interface SettingsModel {
@@ -55,9 +56,6 @@ export function PrivateWorkspaceSettings({ model }: { model: SettingsModel }) {
   const { view } = model;
   return (
     <div className="bp-private" aria-busy={view === null}>
-      <style href="billing-private-workspace" precedence="default">
-        {PRIVATE_CSS}
-      </style>
       {view === null ? (
         <p className="bp-row bp-muted" role="status">
           <LoaderCircle className="bp-icon bp-spin" aria-hidden />
@@ -177,6 +175,9 @@ function ReadyPanel({
     record.destination === "personal"
       ? `Personal Switchboard · ${hostOf(record.personal.origin)}`
       : "This device";
+  const deviceDrafts = view.drafts
+    .filter((draft) => draft.location === "device")
+    .map((draft) => draft.document);
 
   return (
     <>
@@ -191,6 +192,8 @@ function ReadyPanel({
           drafts stay where they are.
         </span>
       </div>
+
+      {record.destination === "device" ? <DeviceOnlyWarning /> : null}
 
       <fieldset
         className="bp-choices"
@@ -238,6 +241,24 @@ function ReadyPanel({
         </p>
       )}
 
+      {deviceDrafts.length > 0 ? (
+        <section className="bp-section" aria-labelledby={`${legendId}-device`}>
+          <h3 id={`${legendId}-device`} className="bp-section-title">
+            Drafts on this device ({deviceDrafts.length})
+          </h3>
+          {record.destination !== "device" ? <DeviceOnlyWarning /> : null}
+          <p className="bp-muted">
+            Each .phd file holds the draft&rsquo;s full history and can be
+            imported into Connect again.
+          </p>
+          <ul className="bp-draft-list">
+            {deviceDrafts.map((draft) => (
+              <DeviceDraftRow key={draft.header.id} draft={draft} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       <section className="bp-section" aria-labelledby={`${legendId}-personal`}>
         <h3 id={`${legendId}-personal`} className="bp-section-title">
           Personal Switchboard
@@ -255,6 +276,20 @@ function ReadyPanel({
 type PersonalRecord = NonNullable<
   Extract<PrivateWorkspaceView, { kind: "ready" }>["record"]["personal"]
 >;
+
+function DeviceDraftRow({ draft }: { draft: InvoiceDocument }) {
+  const label =
+    draft.state.global.invoiceNo.trim() ||
+    draft.header.name ||
+    "Untitled draft";
+
+  return (
+    <li className="bp-draft-item">
+      <span className="bp-draft-item-name">{label}</span>
+      <DownloadDraftButton id={draft.header.id} />
+    </li>
+  );
+}
 
 function ConnectedDrive({
   model,

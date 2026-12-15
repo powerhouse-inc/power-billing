@@ -1,9 +1,5 @@
-import {
-  Component,
-  useLayoutEffect,
-  type ErrorInfo,
-  type ReactNode,
-} from "react";
+import { Component, useLayoutEffect } from "react";
+import type { ErrorInfo, ReactNode } from "react";
 import { holdPrivateAttachmentService } from "./attachments.js";
 import { installEditorNetworkGuard } from "./guards.js";
 

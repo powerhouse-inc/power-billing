@@ -2,6 +2,7 @@ import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/inv
 import {
   ambientRenownTokenProvider,
   useReactorClient,
+  useSync,
   useUser,
   waitForDocumentReady,
 } from "@powerhousedao/reactor-browser";
@@ -13,31 +14,33 @@ import {
   useReducer,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
+import type { ReactNode } from "react";
 import {
   createConnectStoragePort,
   INVOICE_DOCUMENT_TYPE,
-  localReactor,
+  resolveLocalReactor,
 } from "./connect-port.js";
 import { publishDraftIndex } from "./draft-index.js";
 import {
   discoverPersonalDrive,
   organizationOriginsOf,
-  type ParsedDriveUrl,
 } from "./personal-endpoint.js";
-import {
-  PrivateWorkspaceSettings,
-  type SettingsModel,
-} from "./PrivateWorkspaceSettings.js";
-import { createWorkspaceRegistry, type WorkspaceRegistry } from "./registry.js";
+import type { ParsedDriveUrl } from "./personal-endpoint.js";
+import { PrivateWorkspaceSettings } from "./PrivateWorkspaceSettings.js";
+import type { SettingsModel } from "./PrivateWorkspaceSettings.js";
+import { createWorkspaceRegistry } from "./registry.js";
+import type { WorkspaceRegistry } from "./registry.js";
 import {
   connectPersonalDrive,
   disconnectPersonalDrive,
   loadPrivateWorkspace,
   setDraftDestination,
-  type DraftLocation,
-  type PrivateWorkspaceView,
+} from "./workspace.js";
+import type {
+  DraftLocation,
+  PrivateStoragePort,
+  PrivateWorkspaceView,
 } from "./workspace.js";
 
 export interface PrivateWorkspace {
@@ -56,7 +59,6 @@ export interface PrivateWorkspace {
   settings: ReactNode;
 }
 
-const port = createConnectStoragePort();
 let registrySingleton: WorkspaceRegistry | null = null;
 
 function deviceRegistry(): WorkspaceRegistry | null {
@@ -88,6 +90,10 @@ export function usePrivateWorkspace({
 }): PrivateWorkspace {
   const user = useUser();
   const reactorReady = useReactorClient() !== undefined;
+  // Subscribe to sync availability so effects re-run when Connect boots or swaps
+  // its reactor module; `connect-port` reads client and sync atomically at call time.
+  const sync = useSync();
+  const port = useMemo(() => createConnectStoragePort(), []);
   const [revision, refresh] = useReducer((n: number) => n + 1, 0);
   const userAddress = user?.address;
   const userChainId = user?.chainId;
@@ -135,18 +141,20 @@ export function usePrivateWorkspace({
     userChainId,
     identityKey,
     reactorReady,
+    sync,
+    port,
     revision,
   ]);
 
   // Refresh when any invoice changes in the local reactor (edits, sync arrivals).
   useEffect(() => {
     if (!reactorReady) return;
-    const local = localReactor();
+    const local = resolveLocalReactor();
     if (local.kind === "unavailable") return;
     return local.client.read.subscribe({ type: INVOICE_DOCUMENT_TYPE }, () =>
       refresh(),
     );
-  }, [reactorReady]);
+  }, [reactorReady, sync]);
 
   // Derived during render: a view loaded for another identity is never shown.
   const view = loaded?.key === identityKey ? loaded.view : null;
@@ -180,6 +188,7 @@ export function usePrivateWorkspace({
     organizationDriveId: driveId,
     identityKey,
     latestIdentity,
+    port,
     refresh,
   });
 
@@ -215,12 +224,14 @@ function useSettingsModel({
   organizationDriveId,
   identityKey,
   latestIdentity,
+  port,
   refresh,
 }: {
   view: PrivateWorkspaceView | null;
   organizationDriveId: string;
   identityKey: string;
   latestIdentity: { readonly current: string };
+  port: PrivateStoragePort;
   refresh: () => void;
 }): SettingsModel {
   return useMemo((): SettingsModel => {
@@ -274,7 +285,7 @@ function useSettingsModel({
           now: new Date(),
         });
         refresh();
-        const local = localReactor();
+        const local = resolveLocalReactor();
         if (local.kind === "local") {
           try {
             await waitForDocumentReady(
@@ -316,7 +327,7 @@ function useSettingsModel({
         refresh();
       },
     };
-  }, [view, organizationDriveId, identityKey, latestIdentity, refresh]);
+  }, [view, organizationDriveId, identityKey, latestIdentity, port, refresh]);
 }
 
 export type { ParsedDriveUrl };

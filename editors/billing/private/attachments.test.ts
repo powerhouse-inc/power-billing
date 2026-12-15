@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  holdPrivateAttachmentService,
-  type AttachmentServiceSlot,
-} from "./attachments.js";
+import { holdPrivateAttachmentService } from "./attachments.js";
+import type { AttachmentServiceSlot } from "./attachments.js";
 
 function slot(initial: unknown) {
   let value = initial;
