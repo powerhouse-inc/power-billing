@@ -1,7 +1,9 @@
 /* Billing • import into the package layer only after moving to tracked source.
    Host values inherit Connect. Explicit theme islands use stable preview colors. */
 .billing {
-  --bl-font: "Inter Variable", Inter, system-ui, sans-serif;
+  --bl-font:
+    "Inter Variable", Inter, system-ui, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", sans-serif;
   --bl-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
   --bl-caption: 0.75rem;
   --bl-small: 0.8125rem;

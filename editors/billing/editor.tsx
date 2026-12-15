@@ -3,6 +3,7 @@
  * Keeps `function Editor` declaration so Powerhouse codegen preserves this file.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import {
   AlertCircle,
   Loader2,
@@ -11,9 +12,11 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import {
+  useCloseNode,
   useRenownAuthAsync,
+  useSelectedNode,
   useSetPHAppConfig,
-  useTheme,
+  useSetSelectedNode,
 } from "@powerhousedao/reactor-browser";
 import type { EditorProps } from "document-model";
 import type {
@@ -46,7 +49,6 @@ import {
   getEntriesForPage,
 } from "./lib/roleViewModel.js";
 import { usePrivateWorkspace } from "./private/index.js";
-import { BILLING_CSS } from "./styles/billingCss.js";
 import type {
   BillingEntry,
   BillingPage,
@@ -73,14 +75,21 @@ function AuthenticatedBillingApp({
   address,
   displayName,
   onSignInAgain,
+  children,
 }: {
   driveId: string;
   address: string;
   displayName: string;
   onSignInAgain: () => void;
+  children?: ReactNode;
 }) {
   const privateWs = usePrivateWorkspace({ address, driveId });
   const billingWs = useBillingWorkspace({ driveId, address });
+  const selectedNode = useSelectedNode();
+  const setSelectedNode = useSetSelectedNode();
+  const closeSelectedNode = useCloseNode(selectedNode?.id);
+  const hasOpenDocument =
+    children !== null && children !== undefined && children !== false;
 
   const [selectedPage, setSelectedPage] = useState<BillingPage | null>(null);
   const [openItem, setOpenItem] = useState<OpenItem | null>(null);
@@ -197,33 +206,57 @@ function AuthenticatedBillingApp({
       ? detailState.error
       : null;
 
-  const handleNavigate = useCallback((dest: BillingPage) => {
-    setSelectedPage(dest);
-    setOpenItem(null);
-    setNotice("");
-    setDraftActionError(null);
+  const handleNavigate = useCallback(
+    (dest: BillingPage) => {
+      if (hasOpenDocument || selectedNode) {
+        setSelectedNode(undefined);
+      }
+      setSelectedPage(dest);
+      setOpenItem(null);
+      setNotice("");
+      setDraftActionError(null);
+      focusContentHeading();
+    },
+    [hasOpenDocument, selectedNode, setSelectedNode],
+  );
+
+  const handleCloseDocument = useCallback(() => {
+    if (selectedNode) {
+      closeSelectedNode();
+    } else {
+      setSelectedNode(undefined);
+    }
     focusContentHeading();
-  }, []);
+  }, [closeSelectedNode, selectedNode, setSelectedNode]);
 
   const handleCloseItem = useCallback(() => {
     setOpenItem(null);
     focusContentHeading();
   }, []);
 
-  const handleOpenEntry = useCallback((entry: BillingEntry) => {
-    setNotice("");
-    setDraftActionError(null);
-    if (entry.kind === "draft") {
-      setOpenItem({ kind: "draft", draftId: entry.id });
-    } else {
-      setOpenItem({ kind: "submission", submissionId: entry.id });
-    }
-    focusContentHeading();
-  }, []);
+  const handleOpenEntry = useCallback(
+    (entry: BillingEntry) => {
+      if (hasOpenDocument || selectedNode) {
+        setSelectedNode(undefined);
+      }
+      setNotice("");
+      setDraftActionError(null);
+      if (entry.kind === "draft") {
+        setOpenItem({ kind: "draft", draftId: entry.id });
+      } else {
+        setOpenItem({ kind: "submission", submissionId: entry.id });
+      }
+      focusContentHeading();
+    },
+    [hasOpenDocument, selectedNode, setSelectedNode],
+  );
 
   const handleCreateDraft = useCallback(
     async (replacesSubmissionId?: string | null) => {
       if (creatingDraft) return;
+      if (hasOpenDocument || selectedNode) {
+        setSelectedNode(undefined);
+      }
       setCreatingDraft(true);
       setDraftActionError(null);
       try {
@@ -244,7 +277,7 @@ function AuthenticatedBillingApp({
         setCreatingDraft(false);
       }
     },
-    [creatingDraft, privateWs],
+    [creatingDraft, hasOpenDocument, privateWs, selectedNode, setSelectedNode],
   );
 
   const handleBootstrap = useCallback(
@@ -689,6 +722,7 @@ function AuthenticatedBillingApp({
       counts={collections.counts}
       page={currentPage}
       crumbTitle={crumbTitle}
+      documentTitle={selectedNode?.name || "Document"}
       sourceLabel={privateWs.sourceLabel}
       isSyncedStorage={isSyncedStorage}
       scopeLabel={scopeLabel}
@@ -700,8 +734,10 @@ function AuthenticatedBillingApp({
       onNavigate={handleNavigate}
       onOpenEntry={handleOpenEntry}
       onCreateDraft={() => void handleCreateDraft()}
+      onCloseDocument={handleCloseDocument}
+      view={hasOpenDocument ? null : renderMainContent()}
     >
-      <section className="bl-content">{renderMainContent()}</section>
+      {children}
     </BillingShell>
   );
 }
@@ -709,11 +745,8 @@ function AuthenticatedBillingApp({
 /** Editor component for the Billing Drive App */
 export default function Editor(props: EditorProps) {
   useSetPHAppConfig(editorConfig);
-  const { theme } = useTheme();
   const auth = useRenownAuthAsync();
   const driveId = props.document?.header.id ?? "";
-
-  const rootClass = theme === "dark" ? "billing dark" : "billing";
 
   let content;
   if (!driveId) {
@@ -794,16 +827,11 @@ export default function Editor(props: EditorProps) {
         address={normalizedAddress}
         displayName={displayName}
         onSignInAgain={() => auth.login()}
-      />
+      >
+        {props.children}
+      </AuthenticatedBillingApp>
     );
   }
 
-  return (
-    <div className={rootClass}>
-      <style href="billing-app" precedence="default">
-        {BILLING_CSS}
-      </style>
-      {content}
-    </div>
-  );
+  return <div className="billing">{content}</div>;
 }

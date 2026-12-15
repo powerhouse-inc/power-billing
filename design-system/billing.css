@@ -1,148 +1,10 @@
-/**
- * Scoped Billing design system stylesheet.
- * Ported from the approved Billing design system (tokens, components, shell,
- * access, and responsive register layouts) and scoped strictly under `.billing`
- * so it inherits Connect's light/dark theme and never leaks into Connect chrome
- * or embedded Invoice editors (`.bl-invoice-embed`).
- */
-export const BILLING_CSS = `
 /* ==========================================================================
-   Tokens
+   Billing design system: app & component styles
+   Imported by root style.css after design-system/tokens.css so ph build ships
+   it in @layer external-packages. Scoped strictly under .billing so it follows
+   Connect's light/dark theme and never leaks into Connect chrome, embedded
+   Invoice editors (.bl-invoice-embed), or open drive documents (.bl-drive-document).
    ========================================================================== */
-.billing {
-  --bl-font: "Inter Variable", Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --bl-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
-  --bl-caption: 0.75rem;
-  --bl-small: 0.8125rem;
-  --bl-body: 0.875rem;
-  --bl-lead: 1rem;
-  --bl-title: 1.25rem;
-  --bl-heading: 1.75rem;
-  --bl-display: 2rem;
-  --bl-1: 4px;
-  --bl-2: 8px;
-  --bl-3: 12px;
-  --bl-4: 16px;
-  --bl-5: 20px;
-  --bl-6: 24px;
-  --bl-8: 32px;
-  --bl-10: 40px;
-  --bl-12: 48px;
-  --bl-control: 40px;
-  --bl-radius-sm: 6px;
-  --bl-radius: 10px;
-  --bl-radius-lg: 16px;
-  --bl-fast: 140ms;
-  --bl-enter: 200ms;
-  --bl-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
-  --bl-progress: #329dff;
-  --bl-success: #4fc86f;
-  --bl-warning: #ffa132;
-  --bl-destructive: #ea4335;
-  --bl-purple: #8e55ea;
-  --bl-cyan: #00d4ff;
-  --bl-violet: #7a3aff;
-}
-
-.billing,
-.billing [data-theme="light"],
-.billing[data-theme="light"] {
-  color-scheme: light;
-  --bl-canvas: #f5f6f8;
-  --bl-surface: #ffffff;
-  --bl-rail: #fafbfc;
-  --bl-soft: #f1f3f6;
-  --bl-text: #1c2128;
-  --bl-muted: #5c6573;
-  --bl-line: #e3e7ed;
-  --bl-field: #828b98;
-  --bl-primary: #32373b;
-  --bl-on-primary: #ffffff;
-  --bl-hover: #181d23;
-  --bl-link: #135eb8;
-  --bl-selected: #e8f1ff;
-  --bl-ring: #126acf;
-  --bl-slate: #505b6a;
-  --bl-slate-bg: #eef1f5;
-  --bl-blue: #175bb5;
-  --bl-blue-bg: #e8f2ff;
-  --bl-amber: #8d5004;
-  --bl-amber-bg: #fff2dc;
-  --bl-green: #12683f;
-  --bl-green-bg: #dff7e9;
-  --bl-red: #ac302c;
-  --bl-red-bg: #ffebe9;
-  --bl-purple-ink: #643caf;
-  --bl-purple-bg: #f0eaff;
-  --bl-tint: #edf5ff;
-  --bl-tint-end: #eaeaff;
-  --bl-wave: #6b83ff;
-  --bl-shadow: 0 2px 4px #18264a06, 0 12px 32px #18264a06;
-  --bl-overlay: #0e172c60;
-}
-
-.dark .billing,
-.billing.dark,
-.billing [data-theme="dark"],
-.billing[data-theme="dark"] {
-  color-scheme: dark;
-  --bl-canvas: #101214;
-  --bl-surface: #1a1d22;
-  --bl-rail: #16191e;
-  --bl-soft: #272d35;
-  --bl-text: #f3f5f7;
-  --bl-muted: #bac4d2;
-  --bl-line: #343b46;
-  --bl-field: #8795a7;
-  --bl-primary: #f3f5f7;
-  --bl-on-primary: #101214;
-  --bl-hover: #dbe4f3;
-  --bl-link: #92c8ff;
-  --bl-selected: #203957;
-  --bl-ring: #72bbff;
-  --bl-slate: #d0d8e3;
-  --bl-slate-bg: #2e353f;
-  --bl-blue: #9acaff;
-  --bl-blue-bg: #193858;
-  --bl-amber: #ffcc81;
-  --bl-amber-bg: #422f1b;
-  --bl-green: #8ee4b6;
-  --bl-green-bg: #173c31;
-  --bl-red: #ffa9a3;
-  --bl-red-bg: #4a262b;
-  --bl-purple-ink: #d1b4ff;
-  --bl-purple-bg: #382955;
-  --bl-tint: #1b2c41;
-  --bl-tint-end: #2e2b51;
-  --bl-wave: #a195ff;
-  --bl-shadow: 0 8px 26px #0002;
-  --bl-overlay: #05070ad0;
-}
-
-.billing:not([data-theme]) {
-  --bl-surface: var(--card, light-dark(#fff, #1a1d22));
-  --bl-text: var(--foreground, light-dark(#1c2128, #f3f5f7));
-  --bl-primary: var(--primary, light-dark(#32373b, #f3f5f7));
-  --bl-on-primary: var(--primary-foreground, light-dark(#fff, #101214));
-  --bl-line: var(--border, light-dark(#e3e7ed, #343b46));
-  --bl-rail: var(--background, light-dark(#fafbfc, #16191e));
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .billing {
-    --bl-fast: 0ms;
-    --bl-enter: 0ms;
-  }
-  .billing .bl-spin {
-    animation: none;
-  }
-}
-
-@media (pointer: coarse) {
-  .billing {
-    --bl-control: 44px;
-  }
-}
 
 /* ==========================================================================
    Base & Primitives
@@ -165,36 +27,41 @@ export const BILLING_CSS = `
   flex-direction: column;
 }
 
-.billing :where(h1, h2, h3, p, dl, dd):not(.bl-invoice-embed *) {
+.billing
+  :where(h1, h2, h3, p, dl, dd):not(.bl-invoice-embed *, .bl-drive-document *) {
   margin: 0;
 }
 
-.billing :where(h1, h2, h3):not(.bl-invoice-embed *) {
+.billing :where(h1, h2, h3):not(.bl-invoice-embed *, .bl-drive-document *) {
   font-weight: 640;
   letter-spacing: -0.035em;
   line-height: 1.24;
   text-wrap: balance;
 }
 
-.billing h1:not(.bl-invoice-embed *) {
+.billing h1:not(.bl-invoice-embed *, .bl-drive-document *) {
   font-size: var(--bl-heading);
 }
 
-.billing h2:not(.bl-invoice-embed *) {
+.billing h2:not(.bl-invoice-embed *, .bl-drive-document *) {
   font-size: var(--bl-title);
 }
 
-.billing h3:not(.bl-invoice-embed *) {
+.billing h3:not(.bl-invoice-embed *, .bl-drive-document *) {
   font-size: var(--bl-lead);
 }
 
-.billing :where(input, button, select, textarea):not(.bl-invoice-embed *) {
+.billing
+  :where(input, button, select, textarea):not(
+    .bl-invoice-embed *,
+    .bl-drive-document *
+  ) {
   font: inherit;
   color: inherit;
   min-width: 0;
 }
 
-.billing button:not(.bl-invoice-embed *) {
+.billing button:not(.bl-invoice-embed *, .bl-drive-document *) {
   border: 0;
   background: none;
   cursor: pointer;
@@ -204,17 +71,17 @@ export const BILLING_CSS = `
     color var(--bl-fast);
 }
 
-.billing button:not(.bl-invoice-embed *):disabled {
+.billing button:not(.bl-invoice-embed *, .bl-drive-document *):disabled {
   opacity: 0.52;
   cursor: not-allowed;
 }
 
-.billing a:not(.bl-invoice-embed *) {
+.billing a:not(.bl-invoice-embed *, .bl-drive-document *) {
   color: var(--bl-link);
   text-underline-offset: 3px;
 }
 
-.billing svg.lucide:not(.bl-invoice-embed *) {
+.billing svg.lucide:not(.bl-invoice-embed *, .bl-drive-document *) {
   width: var(--bl-icon, 18px);
   height: var(--bl-icon, 18px);
   flex: none;
@@ -360,7 +227,7 @@ export const BILLING_CSS = `
   box-shadow: 0 1px 4px #17243822;
 }
 
-.billing label:not(.bl-invoice-embed *) {
+.billing label:not(.bl-invoice-embed *, .bl-drive-document *) {
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -368,7 +235,11 @@ export const BILLING_CSS = `
   font-weight: 550;
 }
 
-.billing :where(input:not([type="checkbox"], [type="radio"]), select, textarea):not(.bl-invoice-embed *) {
+.billing
+  :where(input:not([type="checkbox"], [type="radio"]), select, textarea):not(
+    .bl-invoice-embed *,
+    .bl-drive-document *
+  ) {
   background: var(--bl-surface);
   color: var(--bl-text);
   font-size: var(--bl-body);
@@ -380,8 +251,8 @@ export const BILLING_CSS = `
   padding: var(--bl-2) var(--bl-3);
 }
 
-.billing input:not(.bl-invoice-embed *)::placeholder,
-.billing textarea:not(.bl-invoice-embed *)::placeholder {
+.billing input:not(.bl-invoice-embed *, .bl-drive-document *)::placeholder,
+.billing textarea:not(.bl-invoice-embed *, .bl-drive-document *)::placeholder {
   color: var(--bl-muted);
 }
 
@@ -653,7 +524,10 @@ export const BILLING_CSS = `
   width: 58px;
 }
 
-.billing .ba-collapsed .ba-side :is(strong, .ba-brand-icon, small, span, .ba-nav-section) {
+.billing
+  .ba-collapsed
+  .ba-side
+  :is(strong, .ba-brand-icon, small, span, .ba-nav-section) {
   display: none;
 }
 
@@ -667,7 +541,10 @@ export const BILLING_CSS = `
   margin: 0;
 }
 
-.billing .ba-collapsed .ba-side:has(button:focus-visible) .bl-nav:focus-visible {
+.billing
+  .ba-collapsed
+  .ba-side:has(button:focus-visible)
+  .bl-nav:focus-visible {
   outline-offset: 0;
 }
 
@@ -693,6 +570,25 @@ export const BILLING_CSS = `
 .billing .ba-crumb {
   font-size: var(--bl-body);
   font-weight: 490;
+}
+
+.billing .ba-crumb-link {
+  color: var(--bl-muted);
+  font-weight: 490;
+  padding: 4px 6px;
+  white-space: nowrap;
+}
+
+.billing .ba-crumb-sep {
+  color: var(--bl-muted);
+  flex: none;
+}
+
+.billing .ba-crumb-doc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .billing .ba-actions {
@@ -1091,7 +987,7 @@ export const BILLING_CSS = `
   font-weight: 500;
 }
 
-.billing [aria-invalid="true"]:not(.bl-invoice-embed *) {
+.billing [aria-invalid="true"]:not(.bl-invoice-embed *, .bl-drive-document *) {
   border-color: var(--bl-red);
 }
 
@@ -1101,6 +997,13 @@ export const BILLING_CSS = `
   border-radius: var(--bl-radius-lg);
   overflow: clip;
   min-height: 360px;
+}
+
+.billing .bl-drive-document {
+  min-height: 100%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
 }
 
 /* ==========================================================================
@@ -1485,7 +1388,10 @@ export const BILLING_CSS = `
     display: none;
   }
   .billing .ba-bar {
-    grid-template-columns: minmax(122px, 1fr) minmax(180px, 1.8fr) minmax(280px, 1fr);
+    grid-template-columns: minmax(122px, 1fr) minmax(180px, 1.8fr) minmax(
+        280px,
+        1fr
+      );
   }
 }
 
@@ -1689,9 +1595,10 @@ export const BILLING_CSS = `
   .billing {
     --bl-control: 44px;
   }
-  .billing input:not([type="checkbox"], .bl-invoice-embed *),
-  .billing select:not(.bl-invoice-embed *),
-  .billing textarea:not(.bl-invoice-embed *) {
+  .billing
+    input:not([type="checkbox"], .bl-invoice-embed *, .bl-drive-document *),
+  .billing select:not(.bl-invoice-embed *, .bl-drive-document *),
+  .billing textarea:not(.bl-invoice-embed *, .bl-drive-document *) {
     font-size: 1rem;
   }
   .billing .bl-actions > .bl-btn {
@@ -1803,4 +1710,9 @@ export const BILLING_CSS = `
     outline: 2px solid Highlight;
   }
 }
-`;
+
+@media (prefers-reduced-motion: reduce) {
+  .billing .bl-spin {
+    animation: none;
+  }
+}

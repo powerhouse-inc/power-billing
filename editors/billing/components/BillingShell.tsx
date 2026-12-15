@@ -47,6 +47,7 @@ export function BillingShell({
   counts,
   page,
   crumbTitle,
+  documentTitle,
   sourceLabel,
   isSyncedStorage,
   scopeLabel,
@@ -58,6 +59,8 @@ export function BillingShell({
   onNavigate,
   onOpenEntry,
   onCreateDraft,
+  onCloseDocument,
+  view,
   children,
 }: {
   navSections: readonly NavSection[];
@@ -65,6 +68,7 @@ export function BillingShell({
   counts: Partial<Record<BillingPage, number>>;
   page: BillingPage;
   crumbTitle?: string;
+  documentTitle?: string;
   sourceLabel: string;
   isSyncedStorage: boolean;
   scopeLabel: string;
@@ -76,7 +80,9 @@ export function BillingShell({
   onNavigate: (dest: BillingPage) => void;
   onOpenEntry: (entry: BillingEntry) => void;
   onCreateDraft: () => void;
-  children: ReactNode;
+  onCloseDocument?: () => void;
+  view: ReactNode;
+  children?: ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [mobile, setMobile] = useState(() =>
@@ -120,10 +126,16 @@ export function BillingShell({
       text: next,
     }));
 
+  const hasOpenDocument =
+    children !== null && children !== undefined && children !== false;
   const fullAgent =
     effectiveChat === "full" || (effectiveChat === "dock" && narrow);
-  const activeNavKey: BillingPage | "Agent" = fullAgent ? "Agent" : page;
-  const CurrentIcon = PAGE_ICONS[activeNavKey];
+  const activeNavKey: BillingPage | "Agent" | null = fullAgent
+    ? "Agent"
+    : hasOpenDocument
+      ? null
+      : page;
+  const CurrentIcon = PAGE_ICONS[fullAgent ? "Agent" : page];
   const isCollapsedDesktop = !mobile && collapsed;
 
   function closeChat() {
@@ -294,10 +306,36 @@ export function BillingShell({
               >
                 <Menu aria-hidden="true" />
               </button>
-            ) : (
+            ) : !fullAgent && hasOpenDocument ? null : (
               <CurrentIcon aria-hidden="true" />
             )}
-            <span>{fullAgent ? "Agent" : (crumbTitle ?? page)}</span>
+            {fullAgent ? (
+              <span>Agent</span>
+            ) : hasOpenDocument ? (
+              <>
+                <button
+                  type="button"
+                  className="ba-crumb-link"
+                  onClick={() =>
+                    onCloseDocument ? onCloseDocument() : go(page)
+                  }
+                >
+                  {!mobile ? <CurrentIcon aria-hidden="true" /> : null}
+                  <span>{crumbTitle ?? page}</span>
+                </button>
+                <span className="ba-crumb-sep" aria-hidden="true">
+                  /
+                </span>
+                <span
+                  className="ba-crumb-doc"
+                  title={documentTitle ?? "Document"}
+                >
+                  {documentTitle ?? "Document"}
+                </span>
+              </>
+            ) : (
+              <span>{crumbTitle ?? page}</span>
+            )}
           </div>
 
           {!locked ? (
@@ -365,7 +403,11 @@ export function BillingShell({
 
         <div className="ba-panes">
           <div className="ba-scroll" ref={scrollRef} hidden={fullAgent}>
-            {children}
+            {hasOpenDocument ? (
+              <div className="bl-drive-document">{children}</div>
+            ) : (
+              <section className="bl-content">{view}</section>
+            )}
           </div>
           {showAgent ? (
             <BillingAssistant
