@@ -587,6 +587,7 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         invoice: invoice("E2E-001", 8),
         evidence: [],
         replaces: ids.first,
+        changeNote: "8 hours instead of 10",
       });
       ids.second = out.submission?.id ?? "";
       expect(out.submission?.replaces).toBe(ids.first);

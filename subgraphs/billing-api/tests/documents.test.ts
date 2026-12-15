@@ -828,17 +828,21 @@ describe("billing API: directory serialization and protocol fields", () => {
     t.documents.dispatchWorkspace = originalDispatch;
   });
 
-  it("returns documentId: null on SubmissionDetail until 07d moves submissions to invoices", async () => {
+  it("returns the published invoice's documentId on SubmissionDetail (07d)", async () => {
     const t = await activeTeam();
     const out = ok(await t.command(ALICE, submitCommand()));
-    expect(out.submission?.documentId).toBeNull();
+    const documentId = out.submission?.documentId;
+    expect(documentId).toEqual(expect.any(String));
+    expect(t.documents.hostView(documentId!)?.documentType).toBe(
+      "powerhouse/invoice",
+    );
     const fetched = ok(
       await t.command(ALICE, {
         type: "getSubmission",
         submissionId: out.submission!.id,
       }),
     );
-    expect(fetched.submission?.documentId).toBeNull();
+    expect(fetched.submission?.documentId).toBe(documentId);
   });
 });
 

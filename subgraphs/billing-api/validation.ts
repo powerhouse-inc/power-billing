@@ -14,6 +14,7 @@ import {
   type InvoiceSnapshot,
   type Member,
   type Role,
+  type ClosureReason,
 } from "../../billing/protocol.js";
 import { invalid } from "./errors.js";
 
@@ -27,6 +28,7 @@ export const LIMITS = {
   text: 200,
   longText: 1000,
   description: 500,
+  changeNote: 200,
 } as const;
 
 type Json = Record<string, unknown>;
@@ -500,7 +502,24 @@ const TYPES = [
   "recordPayment",
   "reportPaymentIssue",
   "confirmReceipt",
+  "payAgain",
+  "closePayment",
 ] as const satisfies readonly Command["type"][];
+
+const CLOSURE_REASONS: readonly ClosureReason[] = [
+  "UNDERPAID",
+  "OVERPAID",
+  "CANCELLED",
+];
+
+/** A correction's note (ADR 0007): one line; null when absent. */
+function changeNote(value: unknown): string | null {
+  const note = optionalText(value, "changeNote", LIMITS.changeNote);
+  if (note !== null && /[\r\n]/.test(note)) {
+    invalid("changeNote", "Describe what the correction changed in one line.");
+  }
+  return note;
+}
 
 /** Parsed command; payload validation of `submit` happens in the service. */
 export function parseCommand(json: string): Command {
@@ -543,6 +562,7 @@ export function parseCommand(json: string): Command {
           input.replaces === undefined || input.replaces === null
             ? null
             : id(input.replaces, "replaces"),
+        changeNote: changeNote(input.changeNote),
       };
     case "getSubmission":
       return { type, submissionId: submissionId() };
@@ -592,6 +612,17 @@ export function parseCommand(json: string): Command {
           min: Number.MIN_VALUE,
           max: 1e12,
         }),
+      };
+    case "payAgain":
+      return { type, submissionId: submissionId() };
+    case "closePayment":
+      if (!CLOSURE_REASONS.includes(input.reason as ClosureReason)) {
+        invalid("reason", "Choose UNDERPAID, OVERPAID or CANCELLED.");
+      }
+      return {
+        type,
+        submissionId: submissionId(),
+        reason: input.reason as ClosureReason,
       };
   }
 }

@@ -20,6 +20,8 @@ import type { DocumentPermissionService } from "@powerhousedao/reactor-api";
 import type { IRelationalDb } from "@powerhousedao/shared/processors";
 import type { ActionOf, GlobalStateOf, PHDocument } from "document-model";
 import { BillingWorkspace } from "../../document-models/billing-workspace/index.js";
+import { Invoice } from "../../document-models/invoice/index.js";
+import type { InvoiceAction, InvoiceState } from "./invoice.js";
 import {
   BillingIndex,
   type WorkspaceCandidate,
@@ -90,6 +92,34 @@ export interface BillingDocuments {
     actions: readonly WorkspaceAction[],
     request: BillingRequest,
   ): Promise<ActionOutcome[]>;
+
+  /**
+   * Creates an empty `powerhouse/invoice` document in the ledger drive (07d).
+   * It is protected before it exists, has no owner and no grants; only the
+   * host and listed operators can read or write it until 07e grants READ.
+   * Returns the new document's id.
+   */
+  createInvoice(
+    ledgerDriveId: string,
+    name: string,
+    request: BillingRequest,
+  ): Promise<string>;
+
+  /**
+   * Dispatches invoice actions on branch `main` in one job (host-signed),
+   * waits until they are readable, and returns one outcome per action.
+   */
+  dispatchInvoice(
+    documentId: string,
+    actions: readonly InvoiceAction[],
+    request: BillingRequest,
+  ): Promise<ActionOutcome[]>;
+
+  /** Reads an invoice document's global state; throws when it is not an invoice. */
+  readInvoice(
+    documentId: string,
+    request: BillingRequest,
+  ): Promise<InvoiceState>;
 }
 
 // ---------------------------------------------------------------------------
@@ -128,6 +158,7 @@ export type CandidateVerdict =
   | { accept: false; catchingUp: boolean; reason: string };
 
 const WORKSPACE_DOCUMENT_TYPE = BillingWorkspace.documentModel.global.id;
+const INVOICE_DOCUMENT_TYPE = Invoice.documentModel.global.id;
 const DRIVE_DOCUMENT_TYPE = "powerhouse/document-drive";
 const LEDGER_NAME = "Billing Ledger";
 
@@ -398,28 +429,68 @@ export function createSwitchboardDocuments(
       return document.state.global;
     },
 
-    async dispatchWorkspace(workspaceId, actions, request) {
-      const clients = deps.clientsOf(request);
+    dispatchWorkspace(workspaceId, actions, request) {
       // A pre-signed action (K) is kept as signed; the rest are host-signed.
-      const write = await clients.write.execute(workspaceId, "main", [
-        ...actions,
-      ]);
-      const { job } = await write.readable;
-      const results = job.result?.actions ?? [];
-      return results.map((action): ActionOutcome => {
-        switch (action.kind) {
-          case "applied":
-            return { kind: "applied" };
-          case "reducer-error":
-            return {
-              kind: "reducer-error",
-              message: action.message,
-              ...(action.code !== undefined ? { code: action.code } : {}),
-            };
-          case "denied":
-            return { kind: "denied", reason: action.reason };
-        }
+      return execute(deps.clientsOf(request), workspaceId, actions);
+    },
+
+    async createInvoice(ledgerDriveId, name, request) {
+      const permissions = permissionsOrThrow();
+      const clients = deps.clientsOf(request);
+      const invoice = await clients.read.newDocument(INVOICE_DOCUMENT_TYPE, {
+        name,
       });
+      const documentId = invoice.header.id;
+      // Protection before existence, as for the ledger (07c review H1).
+      if (permissions) {
+        await permissions.setDocumentProtection(documentId, true);
+      }
+      const added = await clients.write.drives.addFile(ledgerDriveId, invoice);
+      await added.readable;
+      if (added.documentId !== documentId) {
+        throw new Error("The invoice was created under another id.");
+      }
+      return documentId;
+    },
+
+    dispatchInvoice(documentId, actions, request) {
+      // Unsigned: the shared write client signs as the host (design 07 D3).
+      return execute(deps.clientsOf(request), documentId, actions);
+    },
+
+    async readInvoice(documentId, request) {
+      const document = await deps.clientsOf(request).read.get(documentId);
+      if (!Invoice.utils.isDocumentOfType(document)) {
+        throw new Error(
+          `Document ${documentId} is not a ${INVOICE_DOCUMENT_TYPE}.`,
+        );
+      }
+      return document.state.global;
     },
   };
+}
+
+/** One `execute` job; one outcome per action, as the reactor reports it. */
+async function execute(
+  clients: ReturnType<SwitchboardDocumentsDeps["clientsOf"]>,
+  documentId: string,
+  actions: readonly (WorkspaceAction | InvoiceAction)[],
+): Promise<ActionOutcome[]> {
+  const write = await clients.write.execute(documentId, "main", [...actions]);
+  const { job } = await write.readable;
+  const results = job.result?.actions ?? [];
+  return results.map((action): ActionOutcome => {
+    switch (action.kind) {
+      case "applied":
+        return { kind: "applied" };
+      case "reducer-error":
+        return {
+          kind: "reducer-error",
+          message: action.message,
+          ...(action.code !== undefined ? { code: action.code } : {}),
+        };
+      case "denied":
+        return { kind: "denied", reason: action.reason };
+    }
+  });
 }

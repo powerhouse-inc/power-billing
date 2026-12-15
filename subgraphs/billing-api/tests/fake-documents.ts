@@ -26,6 +26,7 @@ import {
   type DocumentOf,
 } from "document-model";
 import { BillingWorkspace } from "../../../document-models/billing-workspace/index.js";
+import { Invoice } from "../../../document-models/invoice/index.js";
 import {
   BillingIndex,
   type WorkspaceCandidates,
@@ -44,9 +45,27 @@ import {
   type WorkspaceRef,
   type WorkspaceState,
 } from "../documents.js";
+import type { InvoiceAction, InvoiceState } from "../invoice.js";
 import { testBillingSigner } from "./billing-signer.js";
 
 type WorkspaceDocument = DocumentOf<typeof BillingWorkspace>;
+type InvoiceDocument = ReturnType<typeof Invoice.utils.createDocument>;
+
+/**
+ * One injected failure of the next `dispatchInvoice`: `throw` fails before
+ * anything is applied (a lost request), `throw-after-apply` applies and then
+ * fails (a lost answer), `refuse` makes the first action a reducer error,
+ * `{ refuseAt }` makes action N a reducer error (negative counts from the
+ * end) while the rest of the job still runs, as the reactor does, and
+ * `apply-later` fails at once but holds the job until
+ * `releaseHeldInvoiceJobs()` applies it (a late apply).
+ */
+export type InvoiceFault =
+  | "throw"
+  | "throw-after-apply"
+  | "refuse"
+  | "apply-later"
+  | { refuseAt: number };
 
 export type FakeGrant = {
   address: string;
@@ -66,7 +85,7 @@ export type FakeDocumentHostView = {
 
 /** A stored operation: the action as admitted, with its signer did. */
 export type FakeLoggedOperation = {
-  action: WorkspaceAction;
+  action: WorkspaceAction | InvoiceAction;
   signerDid: string | null;
   outcome: ActionOutcome;
 };
@@ -80,6 +99,21 @@ export type FakeBillingDocuments = BillingDocuments & {
   indexLag: boolean;
   /** Optional hook called inside `createLedger` (e.g. to order a race). */
   onCreateLedger?: (appDriveId: string) => Promise<void>;
+  /**
+   * Optional hook awaited before a workspace dispatch joins the document's
+   * queue, e.g. to land a SAVE_DIRECTORY between a fresh read and BEGIN.
+   */
+  beforeWorkspaceDispatch?: (
+    actions: readonly WorkspaceAction[],
+  ) => Promise<void>;
+  /** The next `dispatchInvoice` fails this way once (then resets to null). */
+  invoiceFault: InvoiceFault | null;
+  /** Applies the jobs held back by `apply-later`, in order. */
+  releaseHeldInvoiceJobs(): Promise<void>;
+  /** The name an invoice document was created with. */
+  documentName(documentId: string): string | null;
+  /** An invoice document's state, read directly. */
+  invoiceState(documentId: string): InvoiceState | null;
   /** The dids the index trusts; null means no billing key (SIGNER_MISSING). */
   setTrustedDids(dids: string[] | null): Promise<void>;
   /** Feeds held-back operations to the index. */
@@ -160,6 +194,7 @@ export type FakeBillingDocuments = BillingDocuments & {
 
 const WORKSPACE_TYPE = BillingWorkspace.documentModel.global.id;
 const DRIVE_TYPE = "powerhouse/document-drive";
+const INVOICE_TYPE = Invoice.documentModel.global.id;
 const NAMESPACE = BillingIndex.getNamespace("fake");
 
 export function createFakeBillingDocuments(
@@ -167,6 +202,9 @@ export function createFakeBillingDocuments(
 ): FakeBillingDocuments {
   const hosts = new Map<string, HostRecord>();
   const workspaces = new Map<string, WorkspaceDocument>();
+  const invoices = new Map<string, InvoiceDocument>();
+  const names = new Map<string, string>();
+  const held: Array<() => Promise<unknown>> = [];
   const logs = new Map<string, FakeLoggedOperation[]>();
   const queues = new Map<string, Promise<unknown>>();
   const pendingIndex: Array<() => Promise<void>> = [];
@@ -264,6 +302,51 @@ export function createFakeBillingDocuments(
     return verdict.ok ? { action } : { refused: verdict.code };
   }
 
+  /** The reactor's job over one invoice document: host-signed, reducer outcomes. */
+  async function applyInvoice(
+    documentId: string,
+    actions: readonly Action[],
+    refuseAt: number | null,
+  ): Promise<ActionOutcome[]> {
+    const refused =
+      refuseAt === null
+        ? -1
+        : refuseAt < 0
+          ? actions.length + refuseAt
+          : refuseAt;
+    const outcomes: ActionOutcome[] = [];
+    for (const [index, raw] of actions.entries()) {
+      const admitted = await admit(documentId, raw);
+      if ("refused" in admitted) {
+        outcomes.push({ kind: "denied", reason: admitted.refused });
+        continue;
+      }
+      const doc = invoices.get(documentId);
+      if (!doc) throw new Error(`Invoice ${documentId} not found.`);
+      let outcome: ActionOutcome;
+      if (index === refused) {
+        outcome = { kind: "reducer-error", message: "Injected refusal" };
+      } else {
+        const next = Invoice.reducer(doc, admitted.action);
+        const op = next.operations.global.at(-1);
+        outcome =
+          op?.error !== undefined
+            ? { kind: "reducer-error", message: op.error }
+            : { kind: "applied" };
+        invoices.set(documentId, next);
+      }
+      const log = logs.get(documentId) ?? [];
+      log.push({
+        action: admitted.action,
+        signerDid: admitted.action.context?.signer?.app.key ?? null,
+        outcome,
+      });
+      logs.set(documentId, log);
+      outcomes.push(outcome);
+    }
+    return outcomes;
+  }
+
   async function apply(
     documentId: string,
     actions: readonly Action[],
@@ -294,7 +377,7 @@ export function createFakeBillingDocuments(
       workspaces.set(documentId, next);
       const log = logs.get(documentId) ?? [];
       log.push({
-        action: admitted.action as WorkspaceAction,
+        action: admitted.action,
         signerDid: admitted.action.context?.signer?.app.key ?? null,
         outcome,
       });
@@ -346,6 +429,7 @@ export function createFakeBillingDocuments(
     indexReady: true,
     indexLag: false,
     refusedQueryWrites: 0,
+    invoiceFault: null,
 
     markQuery(request) {
       queryRequests.add(request);
@@ -404,7 +488,79 @@ export function createFakeBillingDocuments(
 
     async dispatchWorkspace(workspaceId, actions, request) {
       assertWritable(request);
+      if (fake.beforeWorkspaceDispatch) {
+        await fake.beforeWorkspaceDispatch(actions);
+      }
       return serialize(workspaceId, () => apply(workspaceId, actions));
+    },
+
+    async createInvoice(ledgerDriveId, name, request) {
+      assertWritable(request);
+      await Promise.resolve();
+      if (!hosts.has(ledgerDriveId)) {
+        throw new Error(`Ledger ${ledgerDriveId} not found.`);
+      }
+      const documentId = nextId("inv");
+      addHost({
+        id: documentId,
+        documentType: INVOICE_TYPE,
+        parentId: ledgerDriveId,
+        protected: true,
+        owner: null,
+        grants: [],
+      });
+      invoices.set(documentId, Invoice.utils.createDocument());
+      names.set(documentId, name);
+      return documentId;
+    },
+
+    async dispatchInvoice(documentId, actions, request) {
+      assertWritable(request);
+      const fault = fake.invoiceFault;
+      fake.invoiceFault = null;
+      if (fault === "throw") {
+        throw new Error("Injected: the invoice job was lost.");
+      }
+      if (fault === "apply-later") {
+        held.push(() =>
+          serialize(documentId, () => applyInvoice(documentId, actions, null)),
+        );
+        throw new Error("Injected: the invoice job is late.");
+      }
+      const refuseAt =
+        fault === "refuse"
+          ? 0
+          : typeof fault === "object" && fault
+            ? fault.refuseAt
+            : null;
+      const outcomes = await serialize(documentId, () =>
+        applyInvoice(documentId, actions, refuseAt),
+      );
+      if (fault === "throw-after-apply") {
+        throw new Error("Injected: the invoice job's answer was lost.");
+      }
+      return outcomes;
+    },
+
+    readInvoice(documentId) {
+      const doc = invoices.get(documentId);
+      if (!doc) {
+        return Promise.reject(new Error(`Invoice ${documentId} not found.`));
+      }
+      return Promise.resolve(structuredClone(doc.state.global));
+    },
+
+    async releaseHeldInvoiceJobs() {
+      for (const job of held.splice(0)) await job();
+    },
+
+    documentName(documentId) {
+      return names.get(documentId) ?? null;
+    },
+
+    invoiceState(documentId) {
+      const doc = invoices.get(documentId);
+      return doc ? structuredClone(doc.state.global) : null;
     },
 
     hostView(documentId) {

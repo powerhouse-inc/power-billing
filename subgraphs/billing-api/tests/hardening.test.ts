@@ -138,12 +138,13 @@ describe("review A fixes", () => {
         await t.command(ALICE, submitCommand("k:2", { dateDue: "2027-01-02" })),
       ),
     ).toBe("DUPLICATE_INVOICE");
-    ok(
+    const correction = ok(
       await t.command(
         ALICE,
-        submitCommand("k:3", { invoiceNo: "INV-005b" }, { replaces: id }),
+        // ADR 0007: a correction keeps the invoice number (was "INV-005b").
+        submitCommand("k:3", { dateDue: "2027-01-05" }, { replaces: id }),
       ),
-    );
+    ).submission!.id;
     // The replaced number cannot start a second payable chain either.
     expect(
       code(
@@ -151,6 +152,20 @@ describe("review A fixes", () => {
       ),
     ).toBe("DUPLICATE_INVOICE");
     expect(ok(await t.workspace(REVIEWER)).review).toHaveLength(1);
+    // Once the correction is finally rejected, the number stays closed.
+    ok(
+      await t.command(REVIEWER, {
+        type: "reject",
+        submissionId: correction,
+        reason: "no",
+        final: true,
+      }),
+    );
+    expect(
+      code(
+        await t.command(ALICE, submitCommand("k:5", { dateDue: "2027-01-04" })),
+      ),
+    ).toBe("DUPLICATE_INVOICE");
   });
 
   it("wallet: the RPC URL is not published and the address must be a wallet", async () => {

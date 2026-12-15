@@ -41,7 +41,7 @@ export class BillingApiSubgraph extends Subgraph {
         clientsOf: (request) => this.clientsOf(this.#contexts.get(request)),
         requireProtection: !allowOpenPolicy,
       });
-      this.#api = createBillingApi(documents, this.relationalDb, {
+      this.#api = createBillingApi(documents, {
         allowOpenPolicy,
         // The billing signing key K (design 07 A12), loaded once per process.
         loadSigner: () => loadBillingSigner(),

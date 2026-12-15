@@ -4,15 +4,16 @@
  * → canonical drive id → server-side directory roles. Nothing the client
  * says about identity or roles is trusted.
  */
-import type { IRelationalDb } from "@powerhousedao/shared/processors";
 import {
   ROLES,
+  type BillingErrorCode,
   type Command,
   type CommandOutput,
   type Directory,
-  type HistoryAction,
+  type Evidence,
   type Member,
   type Role,
+  type SubmissionDetail,
   type SubmissionStatus,
   type Workspace,
 } from "../../billing/protocol.js";
@@ -20,18 +21,52 @@ import { BillingWorkspace } from "../../document-models/billing-workspace/index.
 import type { BillingSigner } from "../../processors/billing-index/signer.js";
 import { actionSignerIdentity, actionSigningTarget } from "document-model";
 import { createHash, randomUUID } from "node:crypto";
+import { invoiceChanges } from "./changes.js";
 import type {
+  ActionOutcome,
   BillingDocuments,
   BillingRequest,
   WorkspaceAction,
   WorkspaceRef,
   WorkspaceState,
 } from "./documents.js";
-import { assertActionsApplied, fail, notFound, toResult } from "./errors.js";
-import { buildIssuedInvoice, transition, type Transition } from "./invoice.js";
-import { BillingStore, type StoredSubmission } from "./store.js";
-import { evidence, invoiceSnapshot, parseCommand } from "./validation.js";
-import { canRead, detail, has, workspaceView, type Viewer } from "./view.js";
+import {
+  assertActionsApplied,
+  BillingFailure,
+  fail,
+  notFound,
+  toResult,
+} from "./errors.js";
+import {
+  decisionAction,
+  dryRunDecision,
+  dryRunIssue,
+  invoiceActions,
+  issuedAsExpected,
+  refusal,
+  untouched,
+  type Decision,
+  type InvoiceAction,
+  type InvoiceState,
+} from "./invoice.js";
+import {
+  evidence,
+  invoiceSnapshot,
+  parseCommand,
+  type SanitizedInvoice,
+} from "./validation.js";
+import {
+  canAct,
+  canView,
+  detail,
+  evidenceOf,
+  has,
+  readablePrevious,
+  workspaceView,
+  type DetailSources,
+  type SubmissionRecord,
+  type Viewer,
+} from "./view.js";
 
 export type { BillingRequest } from "./documents.js";
 
@@ -72,6 +107,102 @@ export function activationGap(members: readonly Member[]): string | null {
   return null;
 }
 
+/** The registry id of a submission: content-addressed, so retries collide (design 07 D1). */
+export function submissionRecordId(
+  contributor: string,
+  submissionKey: string,
+): string {
+  const digest = createHash("sha256")
+    .update(`${contributor.toLowerCase()}:${submissionKey}`)
+    .digest("hex");
+  return `sub_${digest.slice(0, 32)}`;
+}
+
+const findRecord = (
+  records: readonly SubmissionRecord[],
+  id: string | null,
+): SubmissionRecord | null =>
+  id === null ? null : (records.find((r) => r.id === id) ?? null);
+
+type TransitionAction = Parameters<
+  typeof BillingWorkspace.actions.beginTransition
+>[0]["action"];
+
+/**
+ * Who takes each decision from which status, and the status the invoice
+ * model's action reaches. Mirrors the workspace's BEGIN_TRANSITION rules,
+ * which stay the arbiter; this table only orders the API's answers.
+ */
+const TRANSITIONS: Readonly<
+  Record<
+    TransitionAction,
+    {
+      by: "reviewer" | "payments" | "owner";
+      from: readonly SubmissionStatus[];
+      to: SubmissionStatus;
+    }
+  >
+> = {
+  ACCEPT: { by: "reviewer", from: ["ISSUED"], to: "ACCEPTED" },
+  REJECT: { by: "reviewer", from: ["ISSUED"], to: "REJECTED" },
+  SCHEDULE: { by: "payments", from: ["ACCEPTED"], to: "PAYMENTSCHEDULED" },
+  RECORD: { by: "payments", from: ["PAYMENTSCHEDULED"], to: "PAYMENTSENT" },
+  ISSUE: {
+    by: "payments",
+    from: ["PAYMENTSCHEDULED", "PAYMENTSENT"],
+    to: "PAYMENTISSUE",
+  },
+  PAY_AGAIN: {
+    by: "payments",
+    from: ["PAYMENTISSUE", "PAYMENTCLOSED"],
+    to: "ACCEPTED",
+  },
+  CLOSE: {
+    by: "payments",
+    from: ["ACCEPTED", "PAYMENTSCHEDULED", "PAYMENTISSUE"],
+    to: "PAYMENTCLOSED",
+  },
+  CONFIRM: { by: "owner", from: ["PAYMENTSENT"], to: "PAYMENTRECEIVED" },
+  REPORT_ISSUE: { by: "owner", from: ["PAYMENTSENT"], to: "PAYMENTISSUE" },
+};
+
+/**
+ * Runs workspace actions in order through the reducer on a copy of `state`
+ * and fails with the first reducer error, so a refusal leaves no operation
+ * behind.
+ */
+function dryRunWorkspace(
+  state: WorkspaceState,
+  ...actions: WorkspaceAction[]
+): void {
+  let document = BillingWorkspace.utils.createDocument(
+    BillingWorkspace.utils.createState({ global: structuredClone(state) }),
+  );
+  for (const action of actions) {
+    document = BillingWorkspace.reducer(document, action);
+    dryRunFailure(document.operations.global.at(-1));
+  }
+}
+
+function dryRunFailure(
+  operation: { error?: string; errorCode?: string } | undefined,
+): void {
+  if (operation?.error !== undefined) {
+    assertActionsApplied(
+      [
+        {
+          kind: "reducer-error",
+          message: operation.error,
+          ...(operation.errorCode !== undefined
+            ? { code: operation.errorCode }
+            : {}),
+        },
+      ],
+      1,
+    );
+  }
+}
+
 /**
  * Runs BOOTSTRAP through the reducer on an empty document and fails with the
  * reducer's error, so bad input never leaves an orphan ledger behind.
@@ -108,6 +239,41 @@ function dryRunBootstrap(
     );
   }
 }
+
+/** Where the claim reducer's `summary.*` fields came from in the submit command (07d review L1). */
+const SUMMARY_FIELDS: Readonly<Record<string, string>> = {
+  "summary.invoiceNo": "invoice.invoiceNo",
+  "summary.issuerName": "invoice.issuer.name",
+  "summary.currency": "invoice.currency",
+  "summary.total": "invoice.lineItems",
+};
+
+/** Runs a claim step, naming the client's field instead of the registry's. */
+async function asSubmitted<T>(run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    const field =
+      error instanceof BillingFailure && error.field !== undefined
+        ? SUMMARY_FIELDS[error.field]
+        : undefined;
+    if (field)
+      fail(
+        (error as BillingFailure).code,
+        (error as BillingFailure).message,
+        field,
+      );
+    throw error;
+  }
+}
+
+/** A refusal by the host's permission check, as opposed to an outage (07d review L4). */
+const isDenial = (error: unknown) =>
+  (error as { extensions?: { code?: unknown } } | null)?.extensions?.code ===
+  "FORBIDDEN";
+
+const STILL_PUBLISHING =
+  "This submission is still being published. Try again shortly.";
 
 const sameRoles = (a: readonly Role[], b: readonly Role[]) =>
   a.length === b.length && a.every((role) => b.includes(role));
@@ -153,8 +319,15 @@ export type BillingApiOptions = {
    * After that the index decides (07c SL6).
    */
   indexLagWindowMs?: number;
-  /** How long a bootstrap waits for another one on the same drive (default 30 s). */
+  /** How long a bootstrap, or a submit of the same key, waits for the one before it (default 30 s). */
   bootstrapLockTimeoutMs?: number;
+  /**
+   * How long an invoice job may stay unanswered before the next command on
+   * that record treats it as lost (default 10 min): a decision in flight is
+   * then completed FAILED, a half-built publishing claim abandoned. Before
+   * that, the command answers UNAVAILABLE (07d review M2, M3).
+   */
+  staleAfterMs?: number;
   onUnexpected?: (error: unknown) => void;
 };
 
@@ -163,13 +336,15 @@ const SIGNER_UNAVAILABLE =
 
 /**
  * `canWrite`: the request is a mutation. Query-bound host clients refuse
- * writes, so a query never writes (07c SM2).
+ * writes, so a query never writes (07c SM2). `restricted`: admitted without
+ * drive READ, only as the owner of submissions here (ADR 0008).
  */
 type Caller = {
   address: string;
   driveId: string;
   hostAdmin: boolean;
   canWrite: boolean;
+  restricted?: boolean;
 };
 
 /** A write-through entry; `graceUntil` is 0 once the index has listed it. */
@@ -177,7 +352,6 @@ type KnownWorkspace = { ref: WorkspaceRef; graceUntil: number };
 
 export function createBillingApi(
   documents: BillingDocuments,
-  relationalDb: IRelationalDb,
   options: BillingApiOptions = {},
 ) {
   const now = options.now ?? (() => new Date());
@@ -188,26 +362,32 @@ export function createBillingApi(
   const createdHere = new Set<string>();
   const lockTimeoutMs = options.bootstrapLockTimeoutMs ?? 30_000;
   const bootstrapLocks = new Map<string, Promise<void>>();
-  let opening: Promise<BillingStore> | undefined;
-  const store = () => {
-    opening ??= BillingStore.open(relationalDb).catch((error: unknown) => {
-      opening = undefined;
-      throw error;
-    });
-    return opening;
-  };
+  // One submit per record id at a time in this process; across replicas the
+  // workspace reducers arbitrate (ATTACH_INVOICE keeps the first document).
+  const submitLocks = new Map<string, Promise<void>>();
+  const staleAfterMs = options.staleAfterMs ?? 600_000;
+  const isStale = (at: string) =>
+    now().getTime() - Date.parse(at) > staleAfterMs;
 
-  async function withBootstrapLock<T>(
+  function withBootstrapLock<T>(
     appDriveId: string,
     run: () => Promise<T>,
   ): Promise<T> {
-    const previous = bootstrapLocks.get(appDriveId) ?? Promise.resolve();
+    return withLock(bootstrapLocks, appDriveId, run);
+  }
+
+  async function withLock<T>(
+    locks: Map<string, Promise<void>>,
+    key: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const previous = locks.get(key) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((resolve) => {
       release = resolve;
     });
     const tail = previous.then(() => current);
-    bootstrapLocks.set(appDriveId, tail);
+    locks.set(key, tail);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const timedOut = await Promise.race([
@@ -219,16 +399,16 @@ export function createBillingApi(
       if (timedOut) {
         fail(
           "UNAVAILABLE",
-          "Another setup for this drive is still running. Try again shortly.",
+          locks === bootstrapLocks
+            ? "Another setup for this drive is still running. Try again shortly."
+            : "This submission is still being published. Try again shortly.",
         );
       }
       return await run();
     } finally {
       clearTimeout(timer);
       release();
-      if (bootstrapLocks.get(appDriveId) === tail) {
-        bootstrapLocks.delete(appDriveId);
-      }
+      if (locks.get(key) === tail) locks.delete(key);
     }
   }
 
@@ -262,8 +442,17 @@ export function createBillingApi(
     try {
       await host.assertCanRead(driveId, request);
       canonical = await host.resolveCanonicalDocumentId(driveId, request);
-    } catch {
-      return fail("FORBIDDEN", "You do not have access to this drive.");
+    } catch (error) {
+      // Only a denial may fall back to the former-member view; an outage of
+      // the permission service must not turn members into former members.
+      if (!isDenial(error)) {
+        options.onUnexpected?.(error);
+        fail(
+          "UNAVAILABLE",
+          "Billing cannot check your access right now. Try again shortly.",
+        );
+      }
+      return admitFormerMember(driveId, address, request, canWrite);
     }
     if (
       (await host.documentType(canonical, request).catch(() => null)) !==
@@ -277,6 +466,44 @@ export function createBillingApi(
       hostAdmin: host.isListedAdmin(request),
       canWrite,
     };
+  }
+
+  /**
+   * ADR 0008: without drive READ, a caller is admitted only when the trusted
+   * workspace of that exact drive id holds a published submission they own.
+   * Everyone else gets the same FORBIDDEN as any caller without access.
+   */
+  async function admitFormerMember(
+    driveId: string,
+    address: string,
+    request: BillingRequest,
+    canWrite: boolean,
+  ): Promise<Caller> {
+    const caller: Caller = {
+      address: address.toLowerCase(),
+      driveId,
+      hostAdmin: false,
+      canWrite,
+      restricted: true,
+    };
+    let owner = false;
+    try {
+      const loaded = await loadWorkspace(
+        { ...caller, canWrite: false },
+        request,
+      );
+      owner =
+        !!loaded &&
+        loaded.state.submissions.some(
+          (s) =>
+            s.phase === "PUBLISHED" &&
+            s.contributor.toLowerCase() === caller.address,
+        );
+    } catch {
+      owner = false;
+    }
+    if (!owner) fail("FORBIDDEN", "You do not have access to this drive.");
+    return caller;
   }
 
   async function billingSigner(): Promise<BillingSigner> {
@@ -442,23 +669,19 @@ export function createBillingApi(
   }
 
   function viewerOf(caller: Caller, ws: WorkspaceState | null): Viewer {
-    const members =
-      ws?.organization && !ws.organization.retired ? ws.members : [];
+    const live = ws?.organization && !ws.organization.retired ? ws : null;
+    const members = live?.members ?? [];
     return {
       address: caller.address,
-      member: members.find((m) => m.address === caller.address) ?? null,
+      // A caller admitted only as a former member (ADR 0008) has no roles here.
+      member: caller.restricted
+        ? null
+        : (members.find((m) => m.address.toLowerCase() === caller.address) ??
+          null),
       now: now(),
+      separateApproverAndPayer:
+        live?.policies.separateApproverAndPayer ?? false,
     };
-  }
-
-  async function context(caller: Caller, request: BillingRequest) {
-    const [db, loaded] = await Promise.all([
-      store(),
-      loadWorkspace(caller, request),
-    ]);
-    const ws = loaded?.state ?? null;
-    const viewer = viewerOf(caller, ws);
-    return { db, ref: loaded?.ref ?? null, ws, viewer };
   }
 
   async function workspaceFor(
@@ -467,15 +690,29 @@ export function createBillingApi(
   ): Promise<Workspace> {
     const loaded = await loadWorkspace(caller, request);
     const ws = loaded?.state ?? null;
-    const viewer = viewerOf(caller, ws);
-    return workspaceView(store, caller.driveId, ws, viewer, caller.hostAdmin);
+    return workspaceView(
+      caller.driveId,
+      ws,
+      viewerOf(caller, ws),
+      caller.hostAdmin,
+    );
   }
+
+  /** Commands a former member may still run on their own submissions (ADR 0008). */
+  const FORMER_MEMBER_COMMANDS: readonly Command["type"][] = [
+    "getSubmission",
+    "confirmReceipt",
+    "reportPaymentIssue",
+  ];
 
   async function run(
     caller: Caller,
     command: Command,
     request: BillingRequest,
   ): Promise<CommandOutput> {
+    if (caller.restricted && !FORMER_MEMBER_COMMANDS.includes(command.type)) {
+      fail("FORBIDDEN", "You do not have access to this drive.");
+    }
     switch (command.type) {
       case "bootstrap":
         return bootstrap(caller, command, request);
@@ -484,41 +721,39 @@ export function createBillingApi(
       case "submit":
         return submit(caller, command, request);
       case "getSubmission": {
-        const { db, ws, viewer } = await context(caller, request);
-        const found = await readable(db, caller, viewer, command.submissionId);
+        const loaded = await loadWorkspace(caller, request);
+        const ws = loaded?.state ?? null;
+        const viewer = viewerOf(caller, ws);
+        const found = ws
+          ? findRecord(ws.submissions, command.submissionId)
+          : null;
+        if (!ws || !found || !canView(viewer, ws.submissions, found)) {
+          return notFound();
+        }
         return {
-          workspace: await workspaceView(
-            () => Promise.resolve(db),
+          workspace: workspaceView(
             caller.driveId,
             ws,
             viewer,
             caller.hostAdmin,
           ),
-          submission: detail(
-            viewer,
-            ws?.members ?? [],
-            found,
-            await db.events(found.id),
-          ),
+          submission: await detailOf(viewer, ws, found, request),
         };
       }
       case "accept":
-        return act(caller, request, command.submissionId, {
-          role: "reviewer",
-          from: ["ISSUED"],
-          build: () => {
-            const payAfter = command.payAfter ?? now().toISOString();
+        return decide(caller, request, command.submissionId, {
+          action: () => "ACCEPT",
+          build: (_record, _invoice, at) => {
+            const payAfter = command.payAfter ?? at;
             return {
               change: { type: "accept", payAfter },
-              action: "ACCEPTED",
-              detail: `Pay after ${payAfter}`,
+              complete: { payAfter, detail: `Pay after ${payAfter}` },
             };
           },
         });
       case "reject":
-        return act(caller, request, command.submissionId, {
-          role: "reviewer",
-          from: ["ISSUED"],
+        return decide(caller, request, command.submissionId, {
+          action: () => "REJECT",
           build: () => ({
             change: {
               type: "reject",
@@ -526,84 +761,72 @@ export function createBillingApi(
               reason: command.reason,
               final: command.final,
             },
-            action: "REJECTED",
-            detail: command.reason,
+            complete: {
+              rejection: { reason: command.reason, final: command.final },
+              detail: command.reason,
+            },
           }),
         });
       case "schedulePayment":
-        return act(caller, request, command.submissionId, {
-          role: "payments",
-          from: ["ACCEPTED"],
-          build: (current) => {
-            const payAfter = current.state.payAfter
-              ? Date.parse(current.state.payAfter)
-              : 0;
-            if (payAfter > now().getTime()) {
-              fail(
-                "PAY_AFTER_NOT_REACHED",
-                "This invoice cannot be paid before its pay-after date.",
-              );
-            }
-            return {
-              change: {
-                type: "schedulePayment",
-                id: randomUUID(),
-                processorRef: command.processorRef,
-                paymentDate: command.paymentDate ?? null,
-              },
-              action: "PAYMENT_SCHEDULED",
-              detail: command.processorRef,
-            };
-          },
+        return decide(caller, request, command.submissionId, {
+          action: () => "SCHEDULE",
+          build: () => ({
+            change: {
+              type: "schedulePayment",
+              // The payment id is chosen here and travels in the input.
+              id: randomUUID(),
+              processorRef: command.processorRef,
+              paymentDate: command.paymentDate ?? null,
+            },
+            complete: { detail: command.processorRef },
+          }),
         });
       case "recordPayment":
-        return act(caller, request, command.submissionId, {
-          role: "payments",
-          from: ["PAYMENTSCHEDULED"],
-          build: () => ({
+        return decide(caller, request, command.submissionId, {
+          action: () => "RECORD",
+          build: (_record, _invoice, at) => ({
             change: {
               type: "registerPaymentTx",
               id: command.paymentId,
               txRef: command.txRef,
               // Stored payment time is the server's; a payer-supplied time is only a claim.
-              timestamp: now().toISOString(),
+              timestamp: at,
             },
-            action: "PAYMENT_RECORDED",
-            detail: command.timestamp
-              ? `${command.txRef} (transfer time claimed: ${command.timestamp})`
-              : command.txRef,
+            complete: {
+              detail: command.timestamp
+                ? `${command.txRef} (transfer time claimed: ${command.timestamp})`
+                : command.txRef,
+            },
           }),
         });
       case "reportPaymentIssue":
-        return act(caller, request, command.submissionId, {
-          role: "payments",
-          from: ["PAYMENTSCHEDULED", "PAYMENTSENT"],
+        return decide(caller, request, command.submissionId, {
+          // Finance reports on a scheduled or sent payment; the owner on a
+          // sent one (ADR 0004, 0008).
+          action: (own) => (own ? "REPORT_ISSUE" : "ISSUE"),
           build: () => ({
             change: {
               type: "reportPaymentIssue",
               id: command.paymentId,
               issue: command.issue,
             },
-            action: "PAYMENT_ISSUE",
-            detail: command.issue,
+            complete: { detail: command.issue },
           }),
         });
       case "confirmReceipt":
-        return act(caller, request, command.submissionId, {
-          role: "contributor",
-          owner: true,
-          from: ["PAYMENTSENT"],
-          build: (current) => {
+        return decide(caller, request, command.submissionId, {
+          action: () => "CONFIRM",
+          build: (_record, invoice) => {
             // The contributor confirms the full invoice total. A different amount
             // is a payment issue for finance, not a receipt.
-            const total = current.state.totalPriceTaxIncl;
+            const total = invoice.totalPriceTaxIncl;
             if (
               Math.abs(command.amount - total) >
               1e-9 * Math.max(1, Math.abs(total))
             ) {
               fail(
                 "INVALID_INPUT",
-                `Confirm the invoice total (${total} ${current.state.currency}). If you received a different amount, tell finance.`,
+                `Confirm the invoice total (${total} ${invoice.currency}). If you received a different amount, tell finance.`,
                 "amount",
               );
             }
@@ -613,10 +836,25 @@ export function createBillingApi(
                 id: command.paymentId,
                 amount: command.amount,
               },
-              action: "RECEIPT_CONFIRMED",
-              detail: String(command.amount),
+              complete: { detail: String(command.amount) },
             };
           },
+        });
+      case "payAgain":
+        return decide(caller, request, command.submissionId, {
+          action: () => "PAY_AGAIN",
+          build: () => ({
+            change: { type: "reapprovePayment" },
+            complete: { detail: null },
+          }),
+        });
+      case "closePayment":
+        return decide(caller, request, command.submissionId, {
+          action: () => "CLOSE",
+          build: () => ({
+            change: { type: "closePayment", reason: command.reason },
+            complete: { detail: command.reason },
+          }),
         });
     }
   }
@@ -780,71 +1018,386 @@ export function createBillingApi(
     return { workspace: await workspaceFor(caller, request) };
   }
 
-  type Step = {
-    role: Role;
-    /** True: only the owner may act. False (default): anyone with the role but the owner. */
-    owner?: boolean;
-    from: readonly SubmissionStatus[];
-    build: (current: StoredSubmission) => {
-      change: Transition;
-      action: HistoryAction;
-      detail: string;
-    };
+  type CompleteFields = {
+    payAfter?: string;
+    rejection?: { reason: string; final: boolean };
+    detail: string | null;
   };
 
-  async function act(
+  type DecisionStep = {
+    /** The gate's action; `own`: the caller owns the submission. */
+    action: (own: boolean) => TransitionAction;
+    /** Ids and server times are chosen here and travel in the inputs. */
+    build: (
+      record: SubmissionRecord,
+      invoice: InvoiceState,
+      at: string,
+    ) => { change: Decision; complete: CompleteFields };
+  };
+
+  function completeAction(
+    id: string,
+    transitionId: string,
+    outcome: { applied: true; fields: CompleteFields } | { applied: false },
+    actor: string,
+    at: string,
+  ): WorkspaceAction {
+    return BillingWorkspace.actions.completeTransition({
+      id,
+      transitionId,
+      ...(outcome.applied
+        ? { ...outcome.fields, outcome: "APPLIED" as const }
+        : { outcome: "FAILED" as const, detail: null }),
+      actor,
+      at,
+    });
+  }
+
+  /**
+   * COMPLETE_TRANSITION for a decision. A refusal because someone already
+   * settled this transition (the next command on the record, below) is
+   * fine when the record ended where `settledTo` says; anything else fails.
+   */
+  async function completeTransition(
+    ref: WorkspaceRef,
+    id: string,
+    transitionId: string,
+    outcome: { applied: true; fields: CompleteFields } | { applied: false },
+    settledTo: SubmissionStatus | null,
+    caller: Caller,
+    request: BillingRequest,
+  ): Promise<void> {
+    const outcomes = await documents.dispatchWorkspace(
+      ref.workspaceId,
+      [
+        completeAction(
+          id,
+          transitionId,
+          outcome,
+          caller.address,
+          now().toISOString(),
+        ),
+      ],
+      request,
+    );
+    if (outcomes.length === 1 && outcomes[0].kind === "applied") return;
+    const after = findRecord(
+      (await documents.readWorkspace(ref.workspaceId, request)).submissions,
+      id,
+    );
+    const settled =
+      !!after &&
+      after.pending?.transitionId !== transitionId &&
+      (settledTo === null || after.status === settledTo);
+    if (!settled) assertActionsApplied(outcomes, 1);
+  }
+
+  /**
+   * What an APPLIED COMPLETE records when the decision is settled from the
+   * invoice document because its own answer was lost: the invoice holds the
+   * pay-after date, the rejection and the closure reason; other details
+   * were lost with the command.
+   */
+  function settledFields(
+    action: TransitionAction,
+    invoice: InvoiceState,
+    at: string,
+  ): CompleteFields {
+    switch (action) {
+      case "ACCEPT": {
+        const payAfter = invoice.payAfter ?? at;
+        return { payAfter, detail: `Pay after ${payAfter}` };
+      }
+      case "REJECT": {
+        const last = invoice.rejections.at(-1);
+        const rejection = {
+          reason: last?.reason ?? "",
+          final: last?.final ?? false,
+        };
+        return { rejection, detail: rejection.reason };
+      }
+      case "CLOSE":
+        return { detail: invoice.closureReason ?? null };
+      default:
+        return { detail: null };
+    }
+  }
+
+  /**
+   * Brings the record in line with its invoice before a decision (design 07
+   * D5, D7; 07d review M2, M3). A decision in flight is completed APPLIED
+   * once the invoice reached its status; FAILED only once its job is stale,
+   * because a job that failed to answer may still apply; before that the
+   * command answers UNAVAILABLE. Then a mirror that differs from the invoice
+   * (a job that applied after a FAILED) is repaired with SYNC_STATUS. The
+   * background repair of records nobody touches is 07e.
+   */
+  async function reconcile(
+    caller: Caller,
+    ref: WorkspaceRef,
+    state: WorkspaceState,
+    record: SubmissionRecord,
+    invoice: InvoiceState,
+    request: BillingRequest,
+  ): Promise<{ state: WorkspaceState; record: SubmissionRecord }> {
+    let current = { state, record };
+    const reread = async () => {
+      const fresh = await documents.readWorkspace(ref.workspaceId, request);
+      const found = findRecord(fresh.submissions, record.id);
+      if (!found) return notFound();
+      current = { state: fresh, record: found };
+    };
+    const pending = record.pending;
+    if (pending) {
+      const target = TRANSITIONS[pending.action].to;
+      if (invoice.status === target) {
+        await completeTransition(
+          ref,
+          record.id,
+          pending.transitionId,
+          {
+            applied: true,
+            fields: settledFields(pending.action, invoice, now().toISOString()),
+          },
+          target,
+          caller,
+          request,
+        );
+      } else if (isStale(pending.at)) {
+        await completeTransition(
+          ref,
+          record.id,
+          pending.transitionId,
+          { applied: false },
+          null,
+          caller,
+          request,
+        );
+      } else {
+        fail(
+          "UNAVAILABLE",
+          "A decision on this invoice is still being completed. Try again shortly.",
+        );
+      }
+      await reread();
+    }
+    const mirror = current.record;
+    if (
+      mirror.pending === null &&
+      mirror.phase === "PUBLISHED" &&
+      mirror.status !== invoice.status
+    ) {
+      const sync = BillingWorkspace.actions.syncStatus({
+        id: record.id,
+        status: invoice.status,
+        actor: caller.address,
+        at: now().toISOString(),
+      });
+      try {
+        dryRunWorkspace(current.state, sync);
+      } catch (error) {
+        // E.g. a REJECTED invoice whose rejection the record never got: 07e.
+        options.onUnexpected?.(error);
+        fail(
+          "UNAVAILABLE",
+          "This invoice needs repair before it can change. Ask the operator.",
+        );
+      }
+      assertActionsApplied(
+        await documents.dispatchWorkspace(ref.workspaceId, [sync], request),
+        1,
+      );
+      await reread();
+    }
+    return current;
+  }
+
+  /**
+   * A decision on a published invoice (design 07 D7): fresh read →
+   * BEGIN_TRANSITION (the race arbiter: one pending decision per record and
+   * the status the caller saw) → the invoice model's action → COMPLETE_TRANSITION
+   * with APPLIED or FAILED. When the invoice's answer is lost and its status
+   * has not moved, the decision stays pending (outcome unknown) and is
+   * settled by a later command (`reconcile`) or by 07e's repair.
+   */
+  async function decide(
     caller: Caller,
     request: BillingRequest,
     id: string,
-    step: Step,
+    step: DecisionStep,
   ): Promise<CommandOutput> {
-    const { db, viewer } = await context(caller, request);
-    const current = await readable(db, caller, viewer, id);
-    const own = current.contributor === caller.address;
-    if (
-      step.owner ? !own || !has(viewer, step.role) : !has(viewer, step.role)
-    ) {
+    const loaded = await loadWorkspace(caller, request);
+    if (!loaded) return notFound();
+    const { ref } = loaded;
+    const viewer = viewerOf(caller, loaded.state);
+    const found = findRecord(loaded.state.submissions, id);
+    if (!found || !canAct(viewer, found) || !found.documentId) {
+      return notFound();
+    }
+    const documentId = found.documentId;
+    const own = found.contributor.toLowerCase() === caller.address;
+    const action = step.action(own);
+    const rule = TRANSITIONS[action];
+    if (rule.by === "owner" ? !own : !has(viewer, rule.by)) {
       fail("FORBIDDEN", "Your role does not allow this.");
     }
-    if (!step.owner && own)
+    if (rule.by !== "owner" && own) {
       fail("SELF_ACTION", "Nobody can approve or pay their own invoice.");
-    if (!step.from.includes(current.status) || current.replacedBy) {
+    }
+    const invoice = await documents.readInvoice(documentId, request);
+    const { state, record } = await reconcile(
+      caller,
+      ref,
+      loaded.state,
+      found,
+      invoice,
+      request,
+    );
+    if (!rule.from.includes(record.status) || record.replacedBy !== null) {
       fail(
         "INVALID_STATE",
-        `This submission is ${current.status.toLowerCase()} and cannot change that way.`,
+        `This submission is ${record.status.toLowerCase()} and cannot change that way.`,
       );
     }
-    const { change, action, detail: note } = step.build(current);
-    const state = transition(current.state, change);
+
     const at = now().toISOString();
-    const saved = await db.updateSubmission(
-      current,
-      {
-        status: state.status,
-        state,
-        finalRejected:
-          change.type === "reject" ? change.final : current.finalRejected,
-        updatedAt: at,
-      },
-      { at, actor: caller.address, action, detail: note, status: state.status },
+    const { change, complete } = step.build(record, invoice, at);
+    const invoiceAction = decisionAction(change);
+    const transitionId = randomUUID();
+    const begin = BillingWorkspace.actions.beginTransition({
+      id,
+      transitionId,
+      action,
+      expectStatus: record.status,
+      actor: caller.address,
+      at,
+    });
+    // BEGIN, an APPLIED COMPLETE and the invoice action are checked on copies
+    // first, so a refused decision leaves no operation behind and an applied
+    // invoice action is never followed by a refused COMPLETE (07d review L8);
+    // the dispatched BEGIN still decides races.
+    dryRunWorkspace(
+      state,
+      begin,
+      completeAction(
+        id,
+        transitionId,
+        { applied: true, fields: complete },
+        caller.address,
+        at,
+      ),
     );
-    if (!saved)
+    dryRunDecision(invoice, invoiceAction);
+    assertActionsApplied(
+      await documents.dispatchWorkspace(ref.workspaceId, [begin], request),
+      1,
+    );
+
+    const outcome = await applyDecision(
+      documentId,
+      invoiceAction,
+      rule.to,
+      request,
+    );
+    if (outcome.kind === "unknown") {
+      // Not FAILED: the job may still apply. `pending` stays; the next
+      // command on this record, or 07e's repair, settles it.
       fail(
-        "INVALID_STATE",
-        "This submission changed meanwhile. Reload and try again.",
+        "UNAVAILABLE",
+        "The change was sent to the invoice but not confirmed yet. Try again shortly.",
       );
+    }
+    await completeTransition(
+      ref,
+      id,
+      transitionId,
+      outcome.kind === "applied"
+        ? { applied: true, fields: complete }
+        : { applied: false },
+      outcome.kind === "applied" ? rule.to : null,
+      caller,
+      request,
+    );
+    if (outcome.kind === "refused") fail(outcome.code, outcome.message);
     return output(caller, request, id, {}, true);
   }
 
-  async function readable(
-    db: BillingStore,
-    caller: Caller,
+  /**
+   * Dispatches one decision to the invoice document. A refusal is definite.
+   * When the call fails without an answer, only a status that reached the
+   * target is definite (applied); otherwise the outcome is unknown.
+   */
+  async function applyDecision(
+    documentId: string,
+    action: InvoiceAction,
+    target: SubmissionStatus,
+    request: BillingRequest,
+  ): Promise<
+    | { kind: "applied" }
+    | { kind: "unknown" }
+    | { kind: "refused"; code: BillingErrorCode; message: string }
+  > {
+    let outcomes: ActionOutcome[];
+    try {
+      outcomes = await documents.dispatchInvoice(documentId, [action], request);
+    } catch (error) {
+      options.onUnexpected?.(error);
+      const state = await documents
+        .readInvoice(documentId, request)
+        .catch(() => null);
+      return state?.status === target
+        ? { kind: "applied" }
+        : { kind: "unknown" };
+    }
+    const refused = outcomes.find((outcome) => outcome.kind !== "applied");
+    if (refused) {
+      return {
+        kind: "refused",
+        code: "INVALID_STATE",
+        message:
+          refused.kind === "reducer-error"
+            ? refusal(refused.message)
+            : "The invoice model refused the change.",
+      };
+    }
+    return outcomes.length === 1 ? { kind: "applied" } : { kind: "unknown" };
+  }
+
+  /** The detail view: the record, its invoice document and, for a correction, the version it replaces. */
+  async function detailOf(
     viewer: Viewer,
-    id: string,
-  ) {
-    const found = await db.getSubmission(caller.driveId, id);
-    if (!found || !canRead(viewer, found)) return notFound();
-    return found;
+    ws: WorkspaceState,
+    record: SubmissionRecord,
+    request: BillingRequest,
+  ): Promise<SubmissionDetail> {
+    if (!record.documentId) return notFound();
+    const invoice = await documents.readInvoice(record.documentId, request);
+    // Only a caller who may open the previous version sees it (07d review H1).
+    const previousRecord = readablePrevious(viewer, ws.submissions, record);
+    let previous: DetailSources["previous"] = null;
+    if (previousRecord) {
+      const previousInvoice = previousRecord.documentId
+        ? await documents
+            .readInvoice(previousRecord.documentId, request)
+            .catch((error: unknown) => {
+              options.onUnexpected?.(error);
+              return null;
+            })
+        : null;
+      previous = {
+        record: previousRecord,
+        changes: previousInvoice
+          ? invoiceChanges(
+              {
+                invoice: previousInvoice,
+                evidence: evidenceOf(previousRecord),
+              },
+              { invoice, evidence: evidenceOf(record) },
+            )
+          : null,
+      };
+    }
+    return detail(viewer, ws, record, { invoice, previous });
   }
 
   /**
@@ -858,37 +1411,47 @@ export function createBillingApi(
     extra: Partial<CommandOutput> = {},
     actedOn = false,
   ): Promise<CommandOutput> {
-    const { db, ws, viewer } = await context(caller, request);
-    const found = await db.getSubmission(caller.driveId, id);
-    const workspace = await workspaceView(
-      () => Promise.resolve(db),
+    const loaded = await loadWorkspace(caller, request);
+    const ws = loaded?.state ?? null;
+    const viewer = viewerOf(caller, ws);
+    const workspace = workspaceView(
       caller.driveId,
       ws,
       viewer,
       caller.hostAdmin,
     );
-    return found && (actedOn || canRead(viewer, found))
-      ? {
-          ...extra,
-          workspace,
-          submission: detail(
-            viewer,
-            ws?.members ?? [],
-            found,
-            await db.events(found.id),
-          ),
-        }
-      : { ...extra, workspace };
+    const found = ws ? findRecord(ws.submissions, id) : null;
+    if (
+      !ws ||
+      !found ||
+      found.phase !== "PUBLISHED" ||
+      !(actedOn || canView(viewer, ws.submissions, found))
+    ) {
+      return { ...extra, workspace };
+    }
+    return {
+      ...extra,
+      workspace,
+      submission: await detailOf(viewer, ws, found, request),
+    };
   }
 
+  /**
+   * Submit (design 07 D7): dry run → CLAIM_SUBMISSION (content-addressed id)
+   * → create the protected invoice → ATTACH_INVOICE → the invoice actions in
+   * one job, ISSUE last → PUBLISH_SUBMISSION. The same key and content
+   * resumes a PUBLISHING record; other content is IDEMPOTENCY_CONFLICT.
+   */
   async function submit(
     caller: Caller,
     command: Extract<Command, { type: "submit" }>,
     request: BillingRequest,
   ): Promise<CommandOutput> {
-    const { db, ws, viewer } = await context(caller, request);
+    const loaded = await loadWorkspace(caller, request);
+    const ws = loaded?.state ?? null;
+    const viewer = viewerOf(caller, ws);
     const organization = ws?.organization;
-    if (!organization || organization.retired || !viewer.member)
+    if (!loaded || !organization || organization.retired || !viewer.member)
       fail("FORBIDDEN", "You are not a member of this organization.");
     if (!has(viewer, "contributor"))
       fail("FORBIDDEN", "Only contributors can submit invoices.");
@@ -900,119 +1463,290 @@ export function createBillingApi(
       invoice.lineItems.map((l) => l.id),
     );
     const replaces = command.replaces ?? null;
+    const changeNote = command.changeNote ?? null;
     const contentHash = createHash("sha256")
-      .update(stableJson({ invoice, evidence: chosen, replaces }))
+      .update(
+        stableJson({
+          invoice,
+          evidence: chosen,
+          replaces,
+          changeNote: changeNote ?? undefined,
+        }),
+      )
       .digest("hex");
-
-    const previous = await db.findByKey(
-      caller.driveId,
-      caller.address,
-      command.submissionKey,
+    // An unissuable invoice claims nothing.
+    const expected = dryRunIssue(
+      invoiceActions(invoice, chosen, now().toISOString().slice(0, 10)),
     );
-    if (previous) return sameKey(caller, request, previous, contentHash);
+    const id = submissionRecordId(caller.address, command.submissionKey);
+    const { ref } = loaded;
 
-    if (replaces) {
-      const old = await db.getSubmission(caller.driveId, replaces);
-      if (!old || old.contributor !== caller.address) return notFound();
-      if (old.status !== "REJECTED" || old.finalRejected || old.replacedBy) {
-        fail(
-          "INVALID_STATE",
-          "Only a returned, not finally rejected, submission can be replaced once.",
+    return withLock(submitLocks, id, async () => {
+      const fresh = await documents.readWorkspace(ref.workspaceId, request);
+      const previous = findRecord(fresh.submissions, id);
+      if (previous && previous.phase !== "ABANDONED") {
+        if (previous.contentHash !== contentHash) {
+          fail(
+            "IDEMPOTENCY_CONFLICT",
+            "This draft revision was already submitted with different content.",
+          );
+        }
+        if (previous.phase === "PUBLISHED") {
+          return output(caller, request, id, { duplicate: true });
+        }
+      } else {
+        // An own claim on this number whose publish stopped: while its job
+        // may still land, say so; once stale, release it (07d review M3).
+        let current = fresh;
+        for (const other of fresh.submissions) {
+          if (
+            other.id === id ||
+            other.phase !== "PUBLISHING" ||
+            other.contributor.toLowerCase() !== caller.address ||
+            other.invoiceNoKey !== invoice.invoiceNo.toLowerCase()
+          ) {
+            continue;
+          }
+          if (!isStale(other.updatedAt)) {
+            fail(
+              "UNAVAILABLE",
+              "An earlier submission of this invoice is still being published. Try again shortly.",
+            );
+          }
+          await abandon(
+            caller,
+            ref,
+            other.id,
+            request,
+            "Released: its invoice job was lost and a new revision was submitted.",
+          );
+          current = await documents.readWorkspace(ref.workspaceId, request);
+        }
+        const claim = BillingWorkspace.actions.claimSubmission({
+          id,
+          submissionKey: command.submissionKey,
+          contentHash,
+          summary: {
+            invoiceNo: invoice.invoiceNo,
+            issuerName: invoice.issuer.name ?? null,
+            currency: invoice.currency,
+            total: expected.totalPriceTaxIncl,
+          },
+          evidence: chosen.map((e) => ({
+            ref: e.ref,
+            kind: e.kind,
+            lineItemId: e.lineItemId ?? null,
+            label: e.label,
+          })),
+          replaces,
+          changeNote,
+          maxIssued: options.maxIssuedPerContributor ?? 50,
+          actor: caller.address,
+          at: now().toISOString(),
+        });
+        // The reducer's refusal, without a refused operation in the history,
+        // at the field the client sent (07d review L1).
+        await asSubmitted(() => dryRunWorkspace(current, claim));
+        const outcomes = await documents.dispatchWorkspace(
+          ref.workspaceId,
+          [claim],
+          request,
         );
+        await asSubmitted(() => assertActionsApplied(outcomes, 1));
       }
-    }
-
-    const invoiceNoKey = invoice.invoiceNo.toLowerCase();
-    // A rejected number comes back only as the one linked correction of a
-    // returned (not final, not yet replaced) submission.
-    const rejected = await db.rejectedWithNumber(
-      caller.driveId,
-      caller.address,
-      invoiceNoKey,
-    );
-    if (rejected.some((r) => r.finalRejected)) {
-      fail(
-        "DUPLICATE_INVOICE",
-        "This invoice number was finally rejected and cannot be submitted again.",
-      );
-    }
-    if (
-      rejected.length > 0 &&
-      !rejected.some((r) => r.id === replaces && !r.replacedBy)
-    ) {
-      fail(
-        "DUPLICATE_INVOICE",
-        "This invoice number was returned. Submit the corrected invoice as a replacement of the returned one.",
-      );
-    }
-    const maxIssued = options.maxIssuedPerContributor ?? 50;
-    if ((await db.countIssued(caller.driveId, caller.address)) >= maxIssued) {
-      fail(
-        "LIMIT_REACHED",
-        `You already have ${maxIssued} submissions waiting for review.`,
-      );
-    }
-
-    const at = now().toISOString();
-    const state = buildIssuedInvoice(invoice, chosen, at.slice(0, 10));
-    const id = randomUUID();
-    const result = await db.insertSubmission(
-      {
+      const claimed = findRecord(
+        (await documents.readWorkspace(ref.workspaceId, request)).submissions,
         id,
-        driveId: caller.driveId,
-        contributor: caller.address,
-        submissionKey: command.submissionKey,
-        contentHash,
-        invoiceNoKey,
-        status: "ISSUED",
-        state,
-        evidence: chosen,
-        replaces,
-        submittedAt: at,
-        updatedAt: at,
-      },
-      {
-        at,
-        actor: caller.address,
-        action: "SUBMITTED",
-        detail: null,
-        status: "ISSUED",
-      },
-    );
-    switch (result) {
-      case "inserted":
-        return output(caller, request, id, { duplicate: false });
-      case "duplicate-key": {
-        const winner = await db.findByKey(
-          caller.driveId,
-          caller.address,
-          command.submissionKey,
-        );
-        return sameKey(caller, request, winner!, contentHash);
-      }
-      case "duplicate-invoice":
+      );
+      if (!claimed || claimed.contentHash !== contentHash) {
         return fail(
-          "DUPLICATE_INVOICE",
-          "You already have a live submission with this invoice number.",
+          "IDEMPOTENCY_CONFLICT",
+          "This draft revision was already submitted with different content.",
         );
-      case "replace-conflict":
-        return fail("INVALID_STATE", "That submission was already replaced.");
-    }
+      }
+      await publish(caller, ref, claimed, invoice, chosen, request);
+      return output(caller, request, id, { duplicate: false });
+    });
   }
 
-  function sameKey(
+  /**
+   * Takes a PUBLISHING record to PUBLISHED, from wherever it stopped. Only
+   * definite evidence abandons it (07d review M1, M3): a refused action in
+   * the invoice job, whatever the document then shows, or a document that
+   * is half built and stale. An outcome that is not known yet leaves the
+   * record PUBLISHING with UNAVAILABLE, and the same key resumes it. An
+   * abandoned record releases its number and replacement; its document
+   * stays hidden (no grants, not in any list), and the same key starts over.
+   */
+  async function publish(
     caller: Caller,
+    ref: WorkspaceRef,
+    record: SubmissionRecord,
+    invoice: SanitizedInvoice,
+    chosen: Evidence[],
     request: BillingRequest,
-    previous: StoredSubmission,
-    contentHash: string,
-  ) {
-    if (previous.contentHash !== contentHash) {
+  ): Promise<void> {
+    if (record.phase === "PUBLISHED") return;
+    // The issue date is the claim's, so a resumed publish builds the same list.
+    const actions = invoiceActions(
+      invoice,
+      chosen,
+      record.submittedAt.slice(0, 10),
+    );
+    const expected = dryRunIssue(actions);
+    let documentId = record.documentId ?? null;
+    // True when another replica's document won ATTACH: its job is theirs to send.
+    let theirs = false;
+    if (documentId === null) {
+      // Named after the record, so 07e repair can find orphans (07d review L3).
+      const created = await documents.createInvoice(
+        ref.ledgerDriveId,
+        `Invoice ${invoice.invoiceNo} · ${record.id}`,
+        request,
+      );
+      const outcomes = await documents.dispatchWorkspace(
+        ref.workspaceId,
+        [
+          BillingWorkspace.actions.attachInvoice({
+            id: record.id,
+            documentId: created,
+            actor: caller.address,
+            at: now().toISOString(),
+          }),
+        ],
+        request,
+      );
+      documentId = created;
+      if (outcomes.length !== 1 || outcomes[0].kind !== "applied") {
+        // Another replica attached its own document first (07d review L2).
+        const winner = findRecord(
+          (await documents.readWorkspace(ref.workspaceId, request)).submissions,
+          record.id,
+        );
+        if (!winner?.documentId || winner.documentId === created) {
+          assertActionsApplied(outcomes, 1);
+        }
+        if (winner!.phase === "PUBLISHED") return;
+        documentId = winner!.documentId!;
+        theirs = true;
+      }
+    }
+
+    const current = await documents.readInvoice(documentId, request);
+    if (!issuedAsExpected(current, expected)) {
+      if (untouched(current) && !theirs) {
+        await sendInvoiceJob(
+          caller,
+          ref,
+          record,
+          documentId,
+          actions,
+          expected,
+          request,
+        );
+      } else if (!untouched(current) && isStale(record.updatedAt)) {
+        await abandon(caller, ref, record.id, request);
+        fail(
+          "UNAVAILABLE",
+          "The invoice could not be published. Submit it again.",
+        );
+      } else {
+        fail("UNAVAILABLE", STILL_PUBLISHING);
+      }
+    }
+
+    assertActionsApplied(
+      await documents.dispatchWorkspace(
+        ref.workspaceId,
+        [
+          BillingWorkspace.actions.publishSubmission({
+            id: record.id,
+            actor: caller.address,
+            at: now().toISOString(),
+          }),
+        ],
+        request,
+      ),
+      1,
+    );
+  }
+
+  /** The invoice job of a publish; returns once the document is issued as dry-run. */
+  async function sendInvoiceJob(
+    caller: Caller,
+    ref: WorkspaceRef,
+    record: SubmissionRecord,
+    documentId: string,
+    actions: InvoiceAction[],
+    expected: InvoiceState,
+    request: BillingRequest,
+  ): Promise<void> {
+    let outcomes: ActionOutcome[] | null = null;
+    try {
+      outcomes = await documents.dispatchInvoice(documentId, actions, request);
+    } catch (error) {
+      options.onUnexpected?.(error);
+    }
+    if (outcomes) {
+      const refused = outcomes.find((o) => o.kind !== "applied");
+      if (!refused && outcomes.length === actions.length) return;
+      // Every outcome must be `applied`; otherwise abandon, whatever the
+      // document shows (07d review M1).
+      const after = await documents
+        .readInvoice(documentId, request)
+        .catch(() => null);
+      await abandon(caller, ref, record.id, request);
+      if (
+        refused?.kind === "reducer-error" &&
+        !(after && issuedAsExpected(after, expected))
+      ) {
+        fail("INVALID_STATE", refusal(refused.message));
+      }
+      // Refused because an earlier, late job had already issued it.
       fail(
-        "IDEMPOTENCY_CONFLICT",
-        "This draft revision was already submitted with different content.",
+        "UNAVAILABLE",
+        "The invoice could not be published. Submit it again.",
       );
     }
-    return output(caller, request, previous.id, { duplicate: true });
+    // The answer was lost. Only a document issued exactly as dry-run is
+    // definite; anything else may still be the job applying.
+    const after = await documents
+      .readInvoice(documentId, request)
+      .catch(() => null);
+    if (after && issuedAsExpected(after, expected)) return;
+    fail(
+      "UNAVAILABLE",
+      "The invoice could not be published yet. Submit it again to finish.",
+    );
+  }
+
+  /** Best effort: a record left PUBLISHING is hidden and resolved by a retry or by repair (07e). */
+  async function abandon(
+    caller: Caller,
+    ref: WorkspaceRef,
+    id: string,
+    request: BillingRequest,
+    reason = "The invoice document could not be issued.",
+  ): Promise<void> {
+    try {
+      assertActionsApplied(
+        await documents.dispatchWorkspace(
+          ref.workspaceId,
+          [
+            BillingWorkspace.actions.abandonSubmission({
+              id,
+              reason,
+              actor: caller.address,
+              at: now().toISOString(),
+            }),
+          ],
+          request,
+        ),
+        1,
+      );
+    } catch (error) {
+      options.onUnexpected?.(error);
+    }
   }
 
   return {

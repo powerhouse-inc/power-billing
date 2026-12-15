@@ -42,7 +42,15 @@ export type FakeHost = BillingHost & {
   admins: Set<string>;
   policy: string;
   hasPermissionService: boolean;
+  /** When set, the permission check fails this way (an outage, not a denial). */
+  outage: Error | null;
 };
+
+/** A denial as Switchboard's ForbiddenError reports it (a GraphQLError). */
+export const forbidden = () =>
+  Object.assign(new Error("Forbidden"), {
+    extensions: { code: "FORBIDDEN" },
+  });
 
 /** Drives by canonical id; a slug resolves to drive-1. Readers per drive. */
 export function fakeHost(): FakeHost {
@@ -59,20 +67,20 @@ export function fakeHost(): FakeHost {
     admins,
     policy: "DOCUMENT_PERMISSIONS",
     hasPermissionService: true,
+    outage: null,
     assertCanRead(id, request) {
+      if (host.outage) return Promise.reject(host.outage);
       const doc = canonical(id);
       const who = caller(request);
       if (who && admins.has(who)) return Promise.resolve();
       if (!doc || !who || !(readers.get(doc)?.has(who) ?? id === "note-1")) {
-        return Promise.reject(new Error("Forbidden"));
+        return Promise.reject(forbidden());
       }
       return Promise.resolve();
     },
     resolveCanonicalDocumentId(id) {
       const doc = canonical(id);
-      return doc
-        ? Promise.resolve(doc)
-        : Promise.reject(new Error("Forbidden"));
+      return doc ? Promise.resolve(doc) : Promise.reject(forbidden());
     },
     isListedAdmin: (request) => admins.has(caller(request) ?? ""),
     documentType: (id) =>
@@ -107,7 +115,7 @@ export function setup(
     documentsByDb.set(database, docs);
   }
   const host = fakeHost();
-  const api = createBillingApi(docs, database, {
+  const api = createBillingApi(docs, {
     // The billing signing key K (design 07 A12); a test may pass undefined.
     loadSigner: testBillingSigner,
     ...options,
@@ -128,12 +136,45 @@ export function setup(
   ) =>
     decodeBillingResult<CommandOutput>(
       await api.command(
-        { driveId, command: JSON.stringify(cmd) },
+        { driveId, command: JSON.stringify(ownUploads(who, cmd)) },
         as(who),
         host,
       ),
     );
   return { db: database, documents: docs, host, api, workspace, command };
+}
+
+/**
+ * Each contributor shares files they uploaded themselves: the claim refuses
+ * an attachment another contributor already shared (07a, `evidence.N.ref`).
+ * `submitCommand` uses one set of refs, so a submit by anyone but ALICE gets
+ * the same files under that caller's own refs.
+ */
+function ownUploads(
+  who: string | undefined,
+  cmd: Command | Record<string, unknown>,
+): Command | Record<string, unknown> {
+  const evidence = (cmd as { evidence?: unknown }).evidence;
+  if (
+    cmd.type !== "submit" ||
+    !who ||
+    who === ALICE ||
+    !Array.isArray(evidence)
+  ) {
+    return cmd;
+  }
+  const salt = BigInt(who) << 96n;
+  return {
+    ...cmd,
+    evidence: evidence.map((item: Record<string, unknown>) => {
+      const match = /^attachment:\/\/v1:([0-9a-f]{64})$/.exec(String(item.ref));
+      if (!match) return item;
+      const hex = ((BigInt(`0x${match[1]}`) + salt) % (1n << 256n))
+        .toString(16)
+        .padStart(64, "0");
+      return { ...item, ref: `attachment://v1:${hex}` };
+    }),
+  };
 }
 
 export function ok<T>(result: BillingResult<T>): T {
@@ -248,6 +289,7 @@ export function privateInvoice(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** A correction (`extra.replaces`) gets a change note unless `extra` sets one (ADR 0007). */
 export const submitCommand = (
   key = "draft-a:1",
   overrides: Record<string, unknown> = {},
@@ -260,5 +302,8 @@ export const submitCommand = (
     { ref: REF(1), kind: "baseInvoice", label: "Invoice.pdf" },
     { ref: REF(2), kind: "receipt", lineItemId: "l1", label: "Timesheet.pdf" },
   ],
+  ...(extra.replaces
+    ? { changeNote: "Fixed what the reviewer asked for." }
+    : {}),
   ...extra,
 });

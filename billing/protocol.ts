@@ -90,6 +90,13 @@ export type Me = {
   roles: Role[];
   /** True only for a host-listed operator while the phase is `unconfigured`. */
   canBootstrap: boolean;
+  /**
+   * Added 2026-12-15 (ADR 0008): true when the caller is not in the directory
+   * but owns submissions here. Such a former member is served only `mine`
+   * and may only read, confirm receipt and report a payment problem on their
+   * own submissions. Absent from older servers.
+   */
+  former?: boolean;
 };
 
 export type Workspace = {
@@ -111,6 +118,19 @@ export type Workspace = {
    * of other members (payments role).
    */
   payments: SubmissionSummary[];
+  /**
+   * Added 2026-12-15 (ADR 0004): `PAYMENTCLOSED` submissions of other members
+   * (payments role), oldest first. A closed payment can be reopened with
+   * `payAgain`. Absent from older servers.
+   */
+  closedPayments?: SubmissionSummary[];
+  /**
+   * Added 2026-12-15 (ADR 0006, "Decided by you"): submissions of other
+   * members the caller accepted, returned or finally rejected (reviewer
+   * role), most recently changed first. Read-only: commands on them follow
+   * the queues above. Absent from older servers.
+   */
+  decided?: SubmissionSummary[];
   /** Server time, ISO 8601. */
   serverTime: string;
 };
@@ -177,13 +197,45 @@ export type SubmissionSummary = {
   payAfter: string | null;
   /** Latest rejection, if any. */
   rejection: { reason: string; final: boolean } | null;
-  /** Submission this one replaces (a resubmission after a non-final rejection). */
+  /**
+   * Submission this one replaces (a resubmission after a non-final rejection).
+   * Null as well when the caller may not open that submission (2026-12-15).
+   */
   replaces: string | null;
   /** Submission that replaced this one, if any. Only one in a chain is payable. */
   replacedBy: string | null;
   /** Server prediction of the commands the caller may run now. */
   can: SubmissionAction[];
+  /**
+   * Added 2026-12-15 (ADR 0004): payment-problem commands the caller may run
+   * now, kept apart from `can` so older clients show no new buttons. Finance:
+   * `payAgain`, `closePayment`; the owner: `reportPaymentIssue` once the
+   * payment was sent (next to `confirmReceipt`).
+   */
+  problemActions?: PaymentProblemAction[];
+  /** Added 2026-12-15 (ADR 0007): 1 for a first version, +1 for each correction. */
+  round?: number;
+  /** Added 2026-12-15 (ADR 0007): the contributor's one-line note on what a correction changed; null on a first version. */
+  changeNote?: string | null;
+  /** Added 2026-12-15 (ADR 0007): submission time of the chain's first version; the review queue is ordered by it. */
+  chainStartedAt?: string;
+  /**
+   * Added 2026-12-15 (ADR 0007): on a correction, why the previous version
+   * was returned, and whether the caller returned it ("Returned by you").
+   * Null on a first version, and when the caller may not open the previous
+   * version.
+   */
+  returned?: { reason: string; byYou: boolean } | null;
 };
+
+/** Added 2026-12-15 (ADR 0004). */
+export type PaymentProblemAction =
+  | "payAgain"
+  | "closePayment"
+  | "reportPaymentIssue";
+
+/** Added 2026-12-15 (ADR 0004): why finance closed a payment (the invoice model's `ClosureReason`). */
+export type ClosureReason = "UNDERPAID" | "OVERPAID" | "CANCELLED";
 
 export type SubmissionPayment = {
   id: string;
@@ -204,6 +256,44 @@ export type HistoryEntry = {
   /** Rejection reason, processor ref, tx ref, issue text, … */
   detail: string | null;
   status: SubmissionStatus;
+  /**
+   * Added 2026-12-15: the exact event. Equals `action` except for the
+   * payment-problem events, which older clients see as their nearest
+   * `action`: `PAYMENT_REAPPROVED` as `ACCEPTED`, `PAYMENT_CLOSED` as
+   * `PAYMENT_ISSUE` (with the closure reason in `detail`).
+   */
+  kind?: HistoryKind;
+};
+
+/** Added 2026-12-15 (ADR 0004): every history event, including the payment-problem ones. */
+export type HistoryKind =
+  | HistoryAction
+  | "PAYMENT_REAPPROVED"
+  | "PAYMENT_CLOSED";
+
+/** Added 2026-12-15 (ADR 0007): one changed field, by dotted path (e.g. "issuer.address.city"). */
+export type FieldChange = {
+  field: string;
+  before: string | number | boolean | null;
+  after: string | number | boolean | null;
+};
+
+/**
+ * Added 2026-12-15 (ADR 0007): what a correction changed against the version
+ * it replaces, computed by the server from the two published invoice
+ * documents.
+ */
+export type SubmissionChanges = {
+  /** Invoice fields (dates, currency, parties, invoice tags), old and new. */
+  fields: FieldChange[];
+  lineItems: {
+    added: InvoiceLineItem[];
+    removed: InvoiceLineItem[];
+    changed: { id: string; description: string; fields: FieldChange[] }[];
+  };
+  total: { before: number; after: number; currency: string };
+  /** Shared attachments added or removed. */
+  evidence: { added: Evidence[]; removed: Evidence[] };
 };
 
 export type HistoryAction =
@@ -222,6 +312,18 @@ export type SubmissionDetail = SubmissionSummary & {
    * until submissions are stored on invoice documents.
    */
   documentId: string | null;
+  /**
+   * Added 2026-12-15 (ADR 0007): on a correction, the version it replaces.
+   * Given only to callers who may open that version with getSubmission: the
+   * owner, the reviewer who decided it (ADR 0006), and reviewers other than
+   * the contributor while the correction waits for review. Null otherwise,
+   * and on a first version.
+   */
+  previous?: { submissionId: string; documentId: string | null } | null;
+  /** Added 2026-12-15 (ADR 0007): what a correction changed; null on a first version, or when the caller may not open (or the server cannot read) the previous version. */
+  changes?: SubmissionChanges | null;
+  /** Added 2026-12-15 (ADR 0004): why finance closed the payment; null unless closed. */
+  closureReason?: ClosureReason | null;
   invoice: InvoiceSnapshot & {
     totalPriceTaxExcl: number;
     totalPriceTaxIncl: number;
@@ -269,7 +371,11 @@ export type Command =
    * An invoice number that was returned comes back only as that replacement;
    * one that was finally rejected never comes back (`DUPLICATE_INVOICE`).
    * At most 50 of a contributor's submissions may wait in review
-   * (`LIMIT_REACHED`).
+   * (`LIMIT_REACHED`). A correction keeps the invoice number and needs
+   * `changeNote` (added 2026-12-15, ADR 0007): one line, 1–200 characters,
+   * on what changed (`INVALID_INPUT` on `changeNote` otherwise; refused
+   * without `replaces`). An attachment another contributor already shared is
+   * refused (`INVALID_INPUT` on `evidence.N.ref`).
    */
   | {
       type: "submit";
@@ -277,8 +383,14 @@ export type Command =
       invoice: InvoiceSnapshot;
       evidence: Evidence[];
       replaces?: string | null;
+      changeNote?: string | null;
     }
-  /** Any role that may read the submission (owner, reviewer while ISSUED, payments in the payment queue). */
+  /**
+   * Any caller who may read the submission: the owner (also after leaving the
+   * organization, ADR 0008); reviewers while it is ISSUED, on what they
+   * decided (ADR 0006), and on every version of a chain whose correction is
+   * ISSUED (ADR 0007); payments in the payment queue or closed.
+   */
   | { type: "getSubmission"; submissionId: string }
   /** Reviewer, not the owner, status ISSUED. `payAfter` defaults to now. */
   | { type: "accept"; submissionId: string; payAfter?: string | null }
@@ -306,7 +418,10 @@ export type Command =
       txRef: string;
       timestamp?: string | null;
     }
-  /** Payment operator, not the owner, status PAYMENTSCHEDULED or PAYMENTSENT. */
+  /**
+   * Payment operator, not the owner, status PAYMENTSCHEDULED or PAYMENTSENT;
+   * or (added 2026-12-15, ADR 0004/0008) the owner, status PAYMENTSENT.
+   */
   | {
       type: "reportPaymentIssue";
       submissionId: string;
@@ -323,7 +438,19 @@ export type Command =
       submissionId: string;
       paymentId: string;
       amount: number;
-    };
+    }
+  /**
+   * Added 2026-12-15 (ADR 0004). Payment operator, not the owner, status
+   * PAYMENTISSUE or PAYMENTCLOSED: back to ACCEPTED so the payment can be
+   * scheduled again.
+   */
+  | { type: "payAgain"; submissionId: string }
+  /**
+   * Added 2026-12-15 (ADR 0004). Payment operator, not the owner, status
+   * ACCEPTED, PAYMENTSCHEDULED or PAYMENTISSUE: closes the payment with a
+   * reason. `payAgain` reopens it.
+   */
+  | { type: "closePayment"; submissionId: string; reason: ClosureReason };
 
 export type CommandType = Command["type"];
 

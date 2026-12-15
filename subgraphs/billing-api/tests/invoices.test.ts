@@ -1,0 +1,1464 @@
+/**
+ * Ticket 07d: submissions on `powerhouse/invoice` documents, decisions through
+ * the workspace gate, and amendments A2 (payment problems), A3 (decided by
+ * you), A4 (second review) and A5 (former members). Observed through the
+ * resolvers and the fake's host view and operation logs.
+ */
+import { describe, expect, it } from "vitest";
+import type { SubmissionDetail } from "../../../billing/protocol.js";
+import { BillingWorkspace } from "../../../document-models/billing-workspace/index.js";
+import { Invoice } from "@powerhousedao/invoice/document-models/invoice";
+import { dryRunIssue, invoiceActions, issuedAsExpected } from "../invoice.js";
+import { invoiceSnapshot } from "../validation.js";
+import {
+  ADMIN,
+  ALICE,
+  BOB,
+  DRIVE,
+  DRIVE_SLUG,
+  PAYER,
+  REF,
+  REVIEWER,
+  STRANGER,
+  TEAM,
+  activeTeam,
+  advance,
+  code,
+  ok,
+  privateInvoice,
+  submitCommand,
+  wallet,
+} from "./harness.js";
+
+type Team = Awaited<ReturnType<typeof activeTeam>>;
+
+async function workspaceOf(t: Team) {
+  const [ref] = await t.documents.liveWorkspaces(DRIVE);
+  return ref;
+}
+
+async function workspaceLog(t: Team) {
+  const ref = await workspaceOf(t);
+  return t.documents.operationLog(ref.workspaceId);
+}
+
+const types = (log: { action: { type: string } }[]) =>
+  log.map((entry) => entry.action.type);
+
+async function submitted(who = ALICE, key = "draft-a:1") {
+  const t = await activeTeam();
+  const out = ok(await t.command(who, submitCommand(key)));
+  return {
+    ...t,
+    id: out.submission!.id,
+    documentId: out.submission!.documentId!,
+  };
+}
+
+async function paymentSent(t: Team, id: string) {
+  ok(await t.command(REVIEWER, { type: "accept", submissionId: id }));
+  const paymentId = ok(
+    await t.command(PAYER, {
+      type: "schedulePayment",
+      submissionId: id,
+      processorRef: "wire-1",
+    }),
+  ).submission!.payments[0].id;
+  ok(
+    await t.command(PAYER, {
+      type: "recordPayment",
+      submissionId: id,
+      paymentId,
+      txRef: "tx-1",
+    }),
+  );
+  return paymentId;
+}
+
+async function saveTeam(
+  t: Team,
+  members: readonly {
+    address: string;
+    name: string;
+    roles: readonly string[];
+  }[],
+) {
+  const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+  ok(
+    await t.command(ADMIN, {
+      type: "saveDirectory",
+      directory: { name: "Acme", members, active: true, revision },
+    }),
+  );
+}
+
+describe("07d: submit publishes an invoice document", () => {
+  it("creates a protected, ownerless invoice under the ledger, built by the model's actions with ISSUE last", async () => {
+    const t = await submitted();
+    const ref = await workspaceOf(t);
+    expect(t.documents.hostView(t.documentId)).toMatchObject({
+      documentType: "powerhouse/invoice",
+      parentId: ref.ledgerDriveId,
+      protected: true,
+      owner: null,
+      grants: [],
+    });
+    const invoiceLog = t.documents.operationLog(t.documentId);
+    expect(invoiceLog.at(-1)?.action.type).toBe("ISSUE");
+    expect(invoiceLog.every((entry) => entry.outcome.kind === "applied")).toBe(
+      true,
+    );
+    // Invoices stay host-signed; only BOOTSTRAP and RETIRE carry K (07c).
+    const hostDid = await t.documents.hostDid();
+    expect(new Set(invoiceLog.map((entry) => entry.signerDid))).toEqual(
+      new Set([hostDid]),
+    );
+    expect(t.documents.invoiceState(t.documentId)).toMatchObject({
+      status: "ISSUED",
+      invoiceNo: "INV-005",
+      totalPriceTaxIncl: 5000,
+      baseInvoice: REF(1),
+    });
+    expect(types(await workspaceLog(t)).slice(-3)).toEqual([
+      "CLAIM_SUBMISSION",
+      "ATTACH_INVOICE",
+      "PUBLISH_SUBMISSION",
+    ]);
+    const record = t.documents
+      .workspaceState(ref.workspaceId)!
+      .submissions.find((s) => s.id === t.id);
+    expect(record).toMatchObject({
+      phase: "PUBLISHED",
+      status: "ISSUED",
+      documentId: t.documentId,
+      contributor: ALICE,
+    });
+    // The id is content-addressed from (contributor, key).
+    expect(t.id).toMatch(/^sub_[0-9a-f]{32}$/);
+  });
+
+  it("an unissuable invoice claims nothing and creates no document", async () => {
+    const t = await activeTeam();
+    const before = (await workspaceLog(t)).length;
+    expect(
+      code(
+        await t.command(
+          ALICE,
+          submitCommand("k1", {
+            currency: "USDC",
+            lineItems: [
+              { id: "l1", description: "x", quantity: 1, unitPriceTaxExcl: 1 },
+            ],
+          }),
+        ),
+      ),
+    ).toBe("INVALID_STATE");
+    expect((await workspaceLog(t)).length).toBe(before);
+    expect(t.documents.documentsOfType("powerhouse/invoice")).toEqual([]);
+  });
+
+  it("a lost invoice job leaves the claim hidden, and a retry with the same key resumes it on the same document", async () => {
+    const t = await activeTeam();
+    t.documents.invoiceFault = "throw";
+    expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
+      "UNAVAILABLE",
+    );
+    expect(ok(await t.workspace(ALICE)).mine).toEqual([]);
+    expect(ok(await t.workspace(REVIEWER)).review).toEqual([]);
+    const [created] = t.documents.documentsOfType("powerhouse/invoice");
+    expect(t.documents.invoiceState(created.id)?.status).toBe("DRAFT");
+    // Other content under the same key is refused while it is publishing.
+    expect(
+      code(
+        await t.command(ALICE, submitCommand("k1", { dateDue: "2027-01-31" })),
+      ),
+    ).toBe("IDEMPOTENCY_CONFLICT");
+
+    const retried = ok(await t.command(ALICE, submitCommand("k1")));
+    expect(retried.submission).toMatchObject({
+      status: "ISSUED",
+      documentId: created.id,
+    });
+    expect(t.documents.documentsOfType("powerhouse/invoice")).toHaveLength(1);
+    expect(ok(await t.workspace(REVIEWER)).review.map((s) => s.id)).toEqual([
+      retried.submission!.id,
+    ]);
+    const again = ok(await t.command(ALICE, submitCommand("k1")));
+    expect(again.duplicate).toBe(true);
+  });
+
+  it("an answer lost after the invoice was issued is resumed in the same call", async () => {
+    const t = await activeTeam();
+    t.documents.invoiceFault = "throw-after-apply";
+    const out = ok(await t.command(ALICE, submitCommand("k1")));
+    expect(out.submission?.status).toBe("ISSUED");
+    expect(t.documents.documentsOfType("powerhouse/invoice")).toHaveLength(1);
+  });
+
+  it("an invoice action the model refuses abandons the claim; a retry with the same key starts over on a new document", async () => {
+    const t = await activeTeam();
+    t.documents.invoiceFault = "refuse";
+    expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
+      "INVALID_STATE",
+    );
+    const ref = await workspaceOf(t);
+    const [record] = t.documents.workspaceState(ref.workspaceId)!.submissions;
+    expect(record.phase).toBe("ABANDONED");
+    expect(ok(await t.workspace(ALICE)).mine).toEqual([]);
+    const [first] = t.documents.documentsOfType("powerhouse/invoice");
+
+    const retried = ok(await t.command(ALICE, submitCommand("k1")));
+    expect(retried.submission!.id).toBe(record.id);
+    expect(retried.submission!.documentId).not.toBe(first.id);
+    // The abandoned document is not what was dry-run (the first action was
+    // refused); no record publishes it and it has no readers.
+    expect(t.documents.invoiceState(first.id)?.currency).toBe("");
+    expect(t.documents.hostView(first.id)?.grants).toEqual([]);
+    const ref2 = await workspaceOf(t);
+    expect(
+      t.documents
+        .workspaceState(ref2.workspaceId)!
+        .submissions.filter((s) => s.documentId === first.id),
+    ).toEqual([]);
+  });
+
+  it("refuses evidence another contributor already shared, at evidence.N.ref", async () => {
+    const t = await activeTeam();
+    const bob = ok(
+      await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" })),
+    ).submission!;
+    const borrowed = bob.evidence[0].ref;
+    const out = await t.command(ALICE, {
+      ...submitCommand("a1"),
+      evidence: [
+        { ref: REF(1), kind: "baseInvoice", label: "Invoice.pdf" },
+        {
+          ref: borrowed,
+          kind: "receipt",
+          lineItemId: "l1",
+          label: "Borrowed.pdf",
+        },
+      ],
+    });
+    expect(out).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "evidence.1.ref" },
+    });
+    // The refusal names nobody.
+    expect(JSON.stringify(out)).not.toContain(BOB);
+    expect(JSON.stringify(out)).not.toContain("Bob");
+  });
+
+  it("returns documentId on the detail for the owner and the reviewer", async () => {
+    const t = await submitted();
+    expect(
+      ok(
+        await t.command(REVIEWER, {
+          type: "getSubmission",
+          submissionId: t.id,
+        }),
+      ).submission?.documentId,
+    ).toBe(t.documentId);
+  });
+});
+
+describe("07d: decisions through the workspace gate", () => {
+  it("accept runs BEGIN, the invoice's ACCEPT and an APPLIED COMPLETE; the invoice shows ISSUE then ACCEPT", async () => {
+    const t = await submitted();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    expect(types(t.documents.operationLog(t.documentId)).slice(-2)).toEqual([
+      "ISSUE",
+      "ACCEPT",
+    ]);
+    const log = await workspaceLog(t);
+    expect(types(log).slice(-2)).toEqual([
+      "BEGIN_TRANSITION",
+      "COMPLETE_TRANSITION",
+    ]);
+    expect(log.at(-2)?.action.input).toMatchObject({
+      action: "ACCEPT",
+      actor: REVIEWER,
+      expectStatus: "ISSUED",
+    });
+    expect(log.at(-1)?.action.input).toMatchObject({ outcome: "APPLIED" });
+  });
+
+  it("two concurrent schedules: exactly one APPLIED, one payment", async () => {
+    const t = await submitted();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    const results = await Promise.all([
+      t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "one",
+      }),
+      t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "two",
+      }),
+    ]);
+    expect(results.map(code).sort()).toEqual(["INVALID_STATE", "OK"]);
+    // The gate decided: both calls reached BEGIN, and the second was refused there.
+    const begins = (await workspaceLog(t)).filter(
+      (entry) =>
+        entry.action.type === "BEGIN_TRANSITION" &&
+        (entry.action.input as { action: string }).action === "SCHEDULE",
+    );
+    expect(begins.map((entry) => entry.outcome.kind).sort()).toEqual([
+      "applied",
+      "reducer-error",
+    ]);
+    const applied = (await workspaceLog(t)).filter(
+      (entry) =>
+        entry.action.type === "COMPLETE_TRANSITION" &&
+        (entry.action.input as { outcome: string }).outcome === "APPLIED",
+    );
+    expect(applied).toHaveLength(2); // ACCEPT and one SCHEDULE
+    const schedules = t.documents
+      .operationLog(t.documentId)
+      .filter((entry) => entry.action.type === "SCHEDULE_PAYMENT");
+    expect(schedules).toHaveLength(1);
+    expect(t.documents.invoiceState(t.documentId)?.payments).toHaveLength(1);
+  });
+
+  it("a payer removed by saveDirectory before BEGIN is refused", async () => {
+    const t = await submitted();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    t.documents.beforeWorkspaceDispatch = async (actions) => {
+      if (actions[0]?.type !== "BEGIN_TRANSITION") return;
+      t.documents.beforeWorkspaceDispatch = undefined;
+      await saveTeam(
+        t,
+        TEAM.filter((m) => m.address !== PAYER),
+      );
+    };
+    expect(
+      code(
+        await t.command(PAYER, {
+          type: "schedulePayment",
+          submissionId: t.id,
+          processorRef: "x",
+        }),
+      ),
+    ).toBe("FORBIDDEN");
+    expect(t.documents.invoiceState(t.documentId)).toMatchObject({
+      status: "ACCEPTED",
+      payments: [],
+    });
+    const record = t.documents
+      .workspaceState((await workspaceOf(t)).workspaceId)!
+      .submissions.find((s) => s.id === t.id);
+    expect(record).toMatchObject({ status: "ACCEPTED", pending: null });
+  });
+
+  it("a decision the invoice model refuses leaves no gate operation", async () => {
+    const t = await submitted();
+    await paymentSent(t, t.id);
+    const before = (await workspaceLog(t)).length;
+    expect(
+      code(
+        await t.command(ALICE, {
+          type: "confirmReceipt",
+          submissionId: t.id,
+          paymentId: "no-such-payment",
+          amount: 5000,
+        }),
+      ),
+    ).toBe("INVALID_STATE");
+    expect((await workspaceLog(t)).length).toBe(before);
+  });
+
+  it("a lost invoice answer is settled from the invoice's status: APPLIED when it moved, FAILED when it did not", async () => {
+    const t = await submitted();
+    t.documents.invoiceFault = "throw";
+    expect(
+      code(await t.command(REVIEWER, { type: "accept", submissionId: t.id })),
+    ).toBe("UNAVAILABLE");
+    // Fix pass M2: one read right after a lost answer is not proof that the
+    // job failed, so nothing is completed until the job is stale.
+    expect(types(await workspaceLog(t)).at(-1)).toBe("BEGIN_TRANSITION");
+    expect(ok(await t.workspace(REVIEWER)).review.map((s) => s.id)).toEqual([
+      t.id,
+    ]);
+    advance(STALE);
+
+    t.documents.invoiceFault = "throw-after-apply";
+    const accepted = ok(
+      await t.command(REVIEWER, { type: "accept", submissionId: t.id }),
+    );
+    expect(accepted.submission?.status).toBe("ACCEPTED");
+    const completes = (await workspaceLog(t)).filter(
+      (entry) => entry.action.type === "COMPLETE_TRANSITION",
+    );
+    expect(completes.at(-2)?.action.input).toMatchObject({
+      outcome: "FAILED",
+    });
+    expect((await workspaceLog(t)).at(-1)?.action.input).toMatchObject({
+      outcome: "APPLIED",
+    });
+  });
+
+  it("records the server's time and the chosen payment id in the inputs", async () => {
+    const t = await submitted();
+    const paymentId = await paymentSent(t, t.id);
+    const record = t.documents
+      .operationLog(t.documentId)
+      .find((entry) => entry.action.type === "REGISTER_PAYMENT_TX");
+    expect(record?.action.input).toMatchObject({
+      id: paymentId,
+      txRef: "tx-1",
+      timestamp: new Date(
+        Date.parse(ok(await t.workspace(ALICE)).serverTime),
+      ).toISOString(),
+    });
+  });
+});
+
+describe("A2: payment problems (ADR 0004)", () => {
+  it("finance pays again after an issue; the history keeps the exact event", async () => {
+    const t = await submitted();
+    const paymentId = await paymentSent(t, t.id);
+    ok(
+      await t.command(PAYER, {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId,
+        issue: "Bounced",
+      }),
+    );
+    const payer = ok(await t.workspace(PAYER)).payments[0];
+    expect(payer).toMatchObject({
+      status: "PAYMENTISSUE",
+      can: [],
+      problemActions: ["payAgain", "closePayment"],
+    });
+    expect(
+      code(await t.command(ALICE, { type: "payAgain", submissionId: t.id })),
+    ).toBe("FORBIDDEN");
+    const again = ok(
+      await t.command(PAYER, { type: "payAgain", submissionId: t.id }),
+    ).submission!;
+    expect(again.status).toBe("ACCEPTED");
+    expect(again.history.at(-1)).toMatchObject({
+      action: "ACCEPTED",
+      kind: "PAYMENT_REAPPROVED",
+      actor: PAYER,
+    });
+    ok(
+      await t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "wire-2",
+      }),
+    );
+    expect(t.documents.invoiceState(t.documentId)?.payments).toHaveLength(2);
+  });
+
+  it("finance closes a payment with a reason; it moves to Closed and can be reopened", async () => {
+    const t = await submitted();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    expect(
+      code(
+        await t.command(PAYER, {
+          type: "closePayment",
+          submissionId: t.id,
+          reason: "LOST",
+        }),
+      ),
+    ).toBe("INVALID_INPUT");
+    const closed = ok(
+      await t.command(PAYER, {
+        type: "closePayment",
+        submissionId: t.id,
+        reason: "CANCELLED",
+      }),
+    ).submission!;
+    expect(closed).toMatchObject({
+      status: "PAYMENTCLOSED",
+      closureReason: "CANCELLED",
+    });
+    expect(closed.history.at(-1)).toMatchObject({
+      action: "PAYMENT_ISSUE",
+      kind: "PAYMENT_CLOSED",
+      detail: "CANCELLED",
+    });
+    const payer = ok(await t.workspace(PAYER));
+    expect(payer.payments).toEqual([]);
+    expect(payer.closedPayments?.map((s) => [s.id, s.problemActions])).toEqual([
+      [t.id, ["payAgain"]],
+    ]);
+    // Payers keep reading a closed payment.
+    ok(await t.command(PAYER, { type: "getSubmission", submissionId: t.id }));
+    ok(await t.command(PAYER, { type: "payAgain", submissionId: t.id }));
+    expect(ok(await t.workspace(PAYER)).payments.map((s) => s.id)).toEqual([
+      t.id,
+    ]);
+  });
+
+  it("the owner reports a problem once the payment was sent, next to confirming", async () => {
+    const t = await submitted();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    const paymentId = ok(
+      await t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "x",
+      }),
+    ).submission!.payments[0].id;
+    expect(
+      code(
+        await t.command(ALICE, {
+          type: "reportPaymentIssue",
+          submissionId: t.id,
+          paymentId,
+          issue: "Not yet",
+        }),
+      ),
+    ).toBe("INVALID_STATE");
+    ok(
+      await t.command(PAYER, {
+        type: "recordPayment",
+        submissionId: t.id,
+        paymentId,
+        txRef: "tx",
+      }),
+    );
+    expect(ok(await t.workspace(ALICE)).mine[0]).toMatchObject({
+      can: ["confirmReceipt"],
+      problemActions: ["reportPaymentIssue"],
+    });
+    const reported = ok(
+      await t.command(ALICE, {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId,
+        issue: "Received 4000",
+      }),
+    ).submission!;
+    expect(reported.status).toBe("PAYMENTISSUE");
+    expect(reported.history.at(-1)).toMatchObject({
+      action: "PAYMENT_ISSUE",
+      actor: ALICE,
+    });
+    const gate = (await workspaceLog(t)).find(
+      (entry) =>
+        entry.action.type === "BEGIN_TRANSITION" &&
+        (entry.action.input as { action: string }).action === "REPORT_ISSUE",
+    );
+    expect(gate?.outcome.kind).toBe("applied");
+  });
+
+  it("with the separation policy, the approver cannot schedule, close or pay again", async () => {
+    const t = await submitted();
+    const ref = await workspaceOf(t);
+    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+    const [policy] = await t.documents.dispatchWorkspace(
+      ref.workspaceId,
+      [
+        BillingWorkspace.actions.setPolicies({
+          expectedRevision: revision,
+          separateApproverAndPayer: true,
+          adminRoleChangesNeedAnotherAdmin: false,
+          actor: ADMIN,
+          at: new Date().toISOString(),
+        }),
+      ],
+      {},
+    );
+    expect(policy.kind).toBe("applied");
+    // PAYER also reviews: they accept, then may not pay.
+    ok(await t.command(PAYER, { type: "accept", submissionId: t.id }));
+    expect(ok(await t.workspace(PAYER)).payments[0]).toMatchObject({
+      can: [],
+      problemActions: [],
+    });
+    for (const command of [
+      { type: "schedulePayment", submissionId: t.id, processorRef: "x" },
+      { type: "closePayment", submissionId: t.id, reason: "CANCELLED" },
+    ]) {
+      expect(code(await t.command(PAYER, command))).toBe("SELF_ACTION");
+    }
+  });
+});
+
+describe("A3: reviewers keep read on what they decided (ADR 0006)", () => {
+  it("lists decided invoices for their reviewer until the role is gone", async () => {
+    const t = await submitted();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    const rita = ok(await t.workspace(REVIEWER));
+    expect(rita.review).toEqual([]);
+    expect(rita.decided?.map((s) => [s.id, s.status, s.can])).toEqual([
+      [t.id, "ACCEPTED", []],
+    ]);
+    expect(
+      ok(
+        await t.command(REVIEWER, {
+          type: "getSubmission",
+          submissionId: t.id,
+        }),
+      ).submission?.status,
+    ).toBe("ACCEPTED");
+    // Another reviewer who did not decide sees nothing.
+    expect(ok(await t.workspace(PAYER)).decided).toEqual([]);
+
+    await saveTeam(
+      t,
+      TEAM.map((m) =>
+        m.address === REVIEWER ? { ...m, roles: ["contributor"] } : m,
+      ),
+    );
+    expect(ok(await t.workspace(REVIEWER)).decided).toEqual([]);
+    expect(
+      code(
+        await t.command(REVIEWER, {
+          type: "getSubmission",
+          submissionId: t.id,
+        }),
+      ),
+    ).toBe("NOT_FOUND");
+  });
+});
+
+describe("A4: second review (ADR 0007)", () => {
+  it("requires a one-line change note on a correction, and only there", async () => {
+    const t = await submitted();
+    ok(
+      await t.command(REVIEWER, {
+        type: "reject",
+        submissionId: t.id,
+        reason: "Wrong rate",
+        final: false,
+      }),
+    );
+    for (const changeNote of [null, "  ", "line one\nline two"]) {
+      expect(
+        await t.command(
+          ALICE,
+          submitCommand("draft-a:2", {}, { replaces: t.id, changeNote }),
+        ),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_INPUT", field: "changeNote" },
+      });
+    }
+    expect(
+      await t.command(
+        ALICE,
+        submitCommand("draft-b:1", { invoiceNo: "INV-9" }, { changeNote: "x" }),
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "changeNote" },
+    });
+  });
+
+  it("queues a correction by its first submission, flags it, compares it, and lets reviewers read the chain", async () => {
+    const t = await submitted();
+    advance(60_000);
+    const bob = ok(
+      await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" })),
+    ).submission!.id;
+    ok(
+      await t.command(REVIEWER, {
+        type: "reject",
+        submissionId: t.id,
+        reason: "Wrong rate",
+        final: false,
+      }),
+    );
+    advance(60_000);
+    const correction = ok(
+      await t.command(ALICE, {
+        ...submitCommand(
+          "draft-a:2",
+          {
+            dateDue: "2027-01-15",
+            lineItems: [
+              {
+                id: "l1",
+                description: "Design work",
+                quantity: 8,
+                unitPriceTaxExcl: 500,
+              },
+              {
+                id: "l2",
+                description: "Hosting",
+                quantity: 1,
+                unitPriceTaxExcl: 100,
+              },
+            ],
+          },
+          { replaces: t.id, changeNote: "Fewer hours, hosting added" },
+        ),
+        evidence: [{ ref: REF(3), kind: "baseInvoice", label: "v2.pdf" }],
+      }),
+    ).submission!;
+    expect(correction).toMatchObject({
+      replaces: t.id,
+      round: 2,
+      changeNote: "Fewer hours, hosting added",
+    });
+
+    const rita = ok(await t.workspace(REVIEWER));
+    expect(rita.review.map((s) => s.id)).toEqual([correction.id, bob]);
+    expect(rita.review[0].returned).toEqual({
+      reason: "Wrong rate",
+      byYou: true,
+    });
+    expect(ok(await t.workspace(PAYER)).review[0].returned?.byYou).toBe(false);
+
+    const seen: SubmissionDetail = ok(
+      await t.command(PAYER, {
+        type: "getSubmission",
+        submissionId: correction.id,
+      }),
+    ).submission!;
+    const first = ok(
+      await t.command(ALICE, { type: "getSubmission", submissionId: t.id }),
+    ).submission!;
+    expect(seen.previous).toEqual({
+      submissionId: t.id,
+      documentId: first.documentId,
+    });
+    const changes = seen.changes!;
+    expect(changes.fields).toContainEqual({
+      field: "dateDue",
+      before: first.invoice.dateDue,
+      after: seen.invoice.dateDue,
+    });
+    expect(changes.lineItems.added.map((l) => l.id)).toEqual(["l2"]);
+    expect(changes.lineItems.removed).toEqual([]);
+    expect(changes.lineItems.changed[0]).toMatchObject({ id: "l1" });
+    expect(changes.lineItems.changed[0].fields).toContainEqual(
+      expect.objectContaining({ field: "quantity", before: 10, after: 8 }),
+    );
+    expect(changes.total).toEqual({
+      before: 5000,
+      after: 4100,
+      currency: "USD",
+    });
+    expect(changes.evidence.added.map((e) => e.ref)).toEqual([REF(3)]);
+    expect(changes.evidence.removed.map((e) => e.ref)).toEqual([
+      REF(1),
+      REF(2),
+    ]);
+
+    // While the correction waits, every reviewer but the contributor reads the previous version.
+    ok(await t.command(PAYER, { type: "getSubmission", submissionId: t.id }));
+    expect(
+      code(await t.command(BOB, { type: "getSubmission", submissionId: t.id })),
+    ).toBe("NOT_FOUND");
+    // Only the newest version can be decided.
+    expect(
+      code(await t.command(PAYER, { type: "accept", submissionId: t.id })),
+    ).toBe("NOT_FOUND");
+
+    ok(
+      await t.command(REVIEWER, {
+        type: "accept",
+        submissionId: correction.id,
+      }),
+    );
+    // Decided: the chain wait is over; the deciding reviewer keeps both.
+    ok(
+      await t.command(REVIEWER, { type: "getSubmission", submissionId: t.id }),
+    );
+    expect(
+      code(
+        await t.command(PAYER, { type: "getSubmission", submissionId: t.id }),
+      ),
+    ).toBe("NOT_FOUND");
+  });
+
+  it("counts rounds without limit", async () => {
+    const t = await submitted();
+    let id = t.id;
+    for (const round of [2, 3]) {
+      ok(
+        await t.command(REVIEWER, {
+          type: "reject",
+          submissionId: id,
+          reason: `Round ${round - 1} wrong`,
+          final: false,
+        }),
+      );
+      const next = ok(
+        await t.command(
+          ALICE,
+          submitCommand(
+            `draft-a:${round}`,
+            { dateDue: `2027-01-1${round}` },
+            { replaces: id, changeNote: `Fix ${round}` },
+          ),
+        ),
+      ).submission!;
+      expect(next.round).toBe(round);
+      id = next.id;
+    }
+    expect(ok(await t.workspace(REVIEWER)).review.map((s) => s.round)).toEqual([
+      3,
+    ]);
+  });
+});
+
+describe("A5: former members keep a narrow view (ADR 0008)", () => {
+  async function removedAlice() {
+    const t = await submitted();
+    const paymentId = await paymentSent(t, t.id);
+    await saveTeam(
+      t,
+      TEAM.filter((m) => m.address !== ALICE),
+    );
+    t.host.readers.get(DRIVE)!.delete(ALICE);
+    t.host.readers.get(DRIVE)!.delete(BOB);
+    return { ...t, paymentId };
+  }
+
+  it("serves only their own submissions after the drive READ is gone", async () => {
+    const t = await removedAlice();
+    const alice = ok(await t.workspace(ALICE));
+    expect(alice).toMatchObject({
+      driveId: DRIVE,
+      me: { address: ALICE, name: null, roles: [], former: true },
+      organization: null,
+      directory: null,
+      review: [],
+      payments: [],
+    });
+    expect(alice.mine.map((s) => [s.id, s.can, s.problemActions])).toEqual([
+      [t.id, ["confirmReceipt"], ["reportPaymentIssue"]],
+    ]);
+    ok(await t.command(ALICE, { type: "getSubmission", submissionId: t.id }));
+    expect(code(await t.command(ALICE, submitCommand("draft-a:2")))).toBe(
+      "FORBIDDEN",
+    );
+    // Finance keeps paying them; the name is the snapshot.
+    expect(ok(await t.workspace(PAYER)).payments[0]?.contributor).toEqual({
+      address: ALICE,
+      name: "Alice (former member)",
+    });
+    const confirmed = ok(
+      await t.command(ALICE, {
+        type: "confirmReceipt",
+        submissionId: t.id,
+        paymentId: t.paymentId,
+        amount: 5000,
+      }),
+    );
+    expect(confirmed.submission?.status).toBe("PAYMENTRECEIVED");
+  });
+
+  it("can report a problem on a sent payment", async () => {
+    const t = await removedAlice();
+    const out = ok(
+      await t.command(ALICE, {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId: t.paymentId,
+        issue: "Nothing arrived",
+      }),
+    );
+    expect(out.submission?.status).toBe("PAYMENTISSUE");
+  });
+
+  it("gives everyone else without READ the same FORBIDDEN", async () => {
+    const t = await removedAlice();
+    for (const who of [BOB, STRANGER]) {
+      expect(code(await t.workspace(who))).toBe("FORBIDDEN");
+      expect(
+        code(
+          await t.command(who, { type: "getSubmission", submissionId: t.id }),
+        ),
+      ).toBe("FORBIDDEN");
+    }
+    // Only the exact drive id admits a former member; a slug does not resolve.
+    expect(code(await t.workspace(ALICE, DRIVE_SLUG))).toBe("FORBIDDEN");
+    expect(
+      code(
+        await t.command(ALICE, {
+          type: "accept",
+          submissionId: t.id,
+        }),
+      ),
+    ).toBe("FORBIDDEN");
+  });
+
+  it("an owner who lost the contributor role but keeps READ can still confirm", async () => {
+    const t = await submitted();
+    const paymentId = await paymentSent(t, t.id);
+    await saveTeam(
+      t,
+      TEAM.map((m) =>
+        m.address === ALICE ? { ...m, roles: ["reviewer"] } : m,
+      ),
+    );
+    expect(ok(await t.workspace(ALICE)).mine.map((s) => s.id)).toEqual([t.id]);
+    ok(
+      await t.command(ALICE, {
+        type: "confirmReceipt",
+        submissionId: t.id,
+        paymentId,
+        amount: 5000,
+      }),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fix pass (review 2026-12-15): H1, M1, M2, M3 and the lows.
+
+const FIONA = wallet(7);
+/** A little more than the default time before a lost invoice job counts as lost. */
+const STALE = 10 * 60_000 + 1;
+
+async function withFiona(t: Team) {
+  t.host.readers.get(DRIVE)!.add(FIONA);
+  await saveTeam(t, [
+    ...TEAM,
+    { address: FIONA, name: "Fiona Finance", roles: ["payments"] },
+  ]);
+}
+
+async function recordOf(t: Team, id: string) {
+  return t.documents
+    .workspaceState((await workspaceOf(t)).workspaceId)!
+    .submissions.find((s) => s.id === id)!;
+}
+
+const lastOf = async (t: Team, type: string) =>
+  (await workspaceLog(t)).filter((entry) => entry.action.type === type).at(-1);
+
+describe("H1: the version a correction replaces is shown only to its readers", () => {
+  /** ALICE's correction of a returned invoice, accepted by REVIEWER. */
+  async function acceptedCorrection() {
+    const t = await submitted();
+    await withFiona(t);
+    ok(
+      await t.command(REVIEWER, {
+        type: "reject",
+        submissionId: t.id,
+        reason: "secret reason",
+        final: false,
+      }),
+    );
+    const correction = ok(
+      await t.command(
+        ALICE,
+        submitCommand(
+          "draft-a:2",
+          { dateDue: "2027-01-15" },
+          { replaces: t.id, changeNote: "New due date" },
+        ),
+      ),
+    ).submission!.id;
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: correction }));
+    return { ...t, correction };
+  }
+
+  const hidden = {
+    previous: null,
+    changes: null,
+    returned: null,
+    replaces: null,
+  };
+
+  it("a payments-only member gets no previous, changes, returned or replaces, and nothing that names them", async () => {
+    const t = await acceptedCorrection();
+    expect(
+      code(
+        await t.command(FIONA, { type: "getSubmission", submissionId: t.id }),
+      ),
+    ).toBe("NOT_FOUND");
+    const seen = ok(
+      await t.command(FIONA, {
+        type: "getSubmission",
+        submissionId: t.correction,
+      }),
+    ).submission!;
+    expect(seen).toMatchObject(hidden);
+    const row = ok(await t.workspace(FIONA)).payments.find(
+      (s) => s.id === t.correction,
+    )!;
+    expect(row).toMatchObject({ returned: null, replaces: null });
+    for (const leak of ["secret reason", t.id, t.documentId]) {
+      expect(JSON.stringify(seen)).not.toContain(leak);
+      expect(JSON.stringify(row)).not.toContain(leak);
+    }
+  });
+
+  it("a reviewer who did not decide the first version loses it once the correction is decided", async () => {
+    const t = await acceptedCorrection();
+    // PAYER reviews and pays, and decided neither version.
+    expect(
+      code(
+        await t.command(PAYER, { type: "getSubmission", submissionId: t.id }),
+      ),
+    ).toBe("NOT_FOUND");
+    expect(
+      ok(
+        await t.command(PAYER, {
+          type: "getSubmission",
+          submissionId: t.correction,
+        }),
+      ).submission,
+    ).toMatchObject(hidden);
+  });
+
+  it("the deciding reviewer, the owner and the owner as a former member still see both versions", async () => {
+    const t = await acceptedCorrection();
+    const rita = ok(
+      await t.command(REVIEWER, {
+        type: "getSubmission",
+        submissionId: t.correction,
+      }),
+    ).submission!;
+    expect(rita).toMatchObject({
+      previous: { submissionId: t.id, documentId: t.documentId },
+      returned: { reason: "secret reason", byYou: true },
+      replaces: t.id,
+    });
+    expect(rita.changes?.fields.map((f) => f.field)).toContain("dateDue");
+
+    const alice = ok(
+      await t.command(ALICE, {
+        type: "getSubmission",
+        submissionId: t.correction,
+      }),
+    ).submission!;
+    expect(alice).toMatchObject({
+      previous: { submissionId: t.id },
+      returned: { reason: "secret reason", byYou: false },
+      replaces: t.id,
+    });
+    expect(alice.changes).not.toBeNull();
+
+    await saveTeam(
+      t,
+      [
+        ...TEAM,
+        { address: FIONA, name: "Fiona Finance", roles: ["payments"] },
+      ].filter((m) => m.address !== ALICE),
+    );
+    t.host.readers.get(DRIVE)!.delete(ALICE);
+    const former = ok(
+      await t.command(ALICE, {
+        type: "getSubmission",
+        submissionId: t.correction,
+      }),
+    ).submission!;
+    expect(former).toMatchObject({
+      previous: { submissionId: t.id },
+      returned: { reason: "secret reason" },
+      replaces: t.id,
+    });
+  });
+});
+
+describe("M1: any refused invoice action abandons the submission", () => {
+  it("a refused receipt before an applied ISSUE abandons, never publishes; the same key starts over", async () => {
+    const t = await activeTeam();
+    // The action before ISSUE is the receipt for line l1.
+    t.documents.invoiceFault = { refuseAt: -2 };
+    expect(await t.command(ALICE, submitCommand("k1"))).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_STATE" },
+    });
+    const [first] = t.documents.documentsOfType("powerhouse/invoice");
+    // The job ran on: the document is ISSUED, without the refused receipt.
+    expect(t.documents.invoiceState(first.id)).toMatchObject({
+      status: "ISSUED",
+    });
+    expect(t.documents.invoiceState(first.id)?.lineItems[0]?.receipts).toEqual(
+      [],
+    );
+    const ref = await workspaceOf(t);
+    const [record] = t.documents.workspaceState(ref.workspaceId)!.submissions;
+    expect(record.phase).toBe("ABANDONED");
+    expect(types(await workspaceLog(t))).not.toContain("PUBLISH_SUBMISSION");
+    expect(ok(await t.workspace(REVIEWER)).review).toEqual([]);
+
+    const retried = ok(await t.command(ALICE, submitCommand("k1")));
+    expect(retried.submission!.documentId).not.toBe(first.id);
+    expect(retried.submission!.status).toBe("ISSUED");
+  });
+
+  it("a resumed publish compares the whole issued document, receipts included", () => {
+    const actions = invoiceActions(
+      invoiceSnapshot(privateInvoice()),
+      [
+        { ref: REF(1), kind: "baseInvoice", label: "Invoice.pdf" },
+        { ref: REF(2), kind: "receipt", lineItemId: "l1", label: "T.pdf" },
+      ],
+      "2026-12-01",
+    );
+    const expected = dryRunIssue(actions);
+    expect(issuedAsExpected(dryRunIssue(actions), expected)).toBe(true);
+    const withoutReceipt = actions.filter(
+      (a) => a.type !== "ADD_LINE_ITEM_RECEIPT",
+    );
+    expect(issuedAsExpected(dryRunIssue(withoutReceipt), expected)).toBe(false);
+  });
+});
+
+describe("M2: a decision whose outcome is unknown stays in flight", () => {
+  it("a late apply is not recorded as FAILED; retries answer UNAVAILABLE, then settle APPLIED", async () => {
+    const t = await submitted();
+    t.documents.invoiceFault = "apply-later";
+    expect(
+      code(await t.command(REVIEWER, { type: "accept", submissionId: t.id })),
+    ).toBe("UNAVAILABLE");
+    expect(types(await workspaceLog(t)).at(-1)).toBe("BEGIN_TRANSITION");
+    expect((await recordOf(t, t.id)).pending).toMatchObject({
+      action: "ACCEPT",
+    });
+    expect(ok(await t.workspace(REVIEWER)).review[0]?.can).toEqual([]);
+
+    // While the decision is in flight every retry says so, not INVALID_STATE.
+    for (const command of [
+      { type: "accept", submissionId: t.id },
+      { type: "reject", submissionId: t.id, reason: "x", final: false },
+    ]) {
+      const out = await t.command(REVIEWER, command);
+      expect(out).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE" },
+      });
+      expect(!out.ok && out.error.message).toMatch(/still being completed/);
+    }
+
+    await t.documents.releaseHeldInvoiceJobs();
+    expect(t.documents.invoiceState(t.documentId)?.status).toBe("ACCEPTED");
+    const retried = await t.command(REVIEWER, {
+      type: "accept",
+      submissionId: t.id,
+    });
+    expect(retried).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_STATE" },
+    });
+    expect(!retried.ok && retried.error.message).toMatch(/accepted/);
+    expect(
+      (await lastOf(t, "COMPLETE_TRANSITION"))?.action.input,
+    ).toMatchObject({ outcome: "APPLIED" });
+    expect(await recordOf(t, t.id)).toMatchObject({
+      status: "ACCEPTED",
+      pending: null,
+    });
+    expect(ok(await t.workspace(PAYER)).payments[0]).toMatchObject({
+      id: t.id,
+      can: ["schedulePayment"],
+    });
+    expect(ok(await t.workspace(REVIEWER)).decided?.map((s) => s.id)).toEqual([
+      t.id,
+    ]);
+  });
+
+  it("a job that never arrives is settled FAILED only after the threshold, and the decision can be taken again", async () => {
+    const t = await submitted();
+    t.documents.invoiceFault = "throw";
+    expect(
+      code(await t.command(REVIEWER, { type: "accept", submissionId: t.id })),
+    ).toBe("UNAVAILABLE");
+    expect(await lastOf(t, "COMPLETE_TRANSITION")).toBeUndefined();
+    advance(STALE);
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    const completes = (await workspaceLog(t))
+      .filter((entry) => entry.action.type === "COMPLETE_TRANSITION")
+      .map((entry) => (entry.action.input as { outcome: string }).outcome);
+    expect(completes).toEqual(["FAILED", "APPLIED"]);
+  });
+
+  it("an invoice that moved after a FAILED settle is synced with SYNC_STATUS by the next decision", async () => {
+    const t = await submitted();
+    t.documents.invoiceFault = "apply-later";
+    expect(
+      code(await t.command(REVIEWER, { type: "accept", submissionId: t.id })),
+    ).toBe("UNAVAILABLE");
+    advance(STALE);
+    // The owner's refused command settles the stale decision as FAILED.
+    expect(
+      code(
+        await t.command(ALICE, {
+          type: "confirmReceipt",
+          submissionId: t.id,
+          paymentId: "p",
+          amount: 5000,
+        }),
+      ),
+    ).toBe("INVALID_STATE");
+    expect(
+      (await lastOf(t, "COMPLETE_TRANSITION"))?.action.input,
+    ).toMatchObject({ outcome: "FAILED" });
+    // Then the late job lands: the invoice is ACCEPTED, the mirror ISSUED.
+    await t.documents.releaseHeldInvoiceJobs();
+    expect((await recordOf(t, t.id)).status).toBe("ISSUED");
+
+    const again = await t.command(REVIEWER, {
+      type: "accept",
+      submissionId: t.id,
+    });
+    expect(!again.ok && again.error).toMatchObject({ code: "INVALID_STATE" });
+    expect((await lastOf(t, "SYNC_STATUS"))?.action.input).toMatchObject({
+      id: t.id,
+      status: "ACCEPTED",
+    });
+    expect((await recordOf(t, t.id)).status).toBe("ACCEPTED");
+    ok(
+      await t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "wire",
+      }),
+    );
+  });
+});
+
+describe("M3: nothing stays blocked with a misleading answer", () => {
+  it("a lost COMPLETE is settled APPLIED by the next command on the record", async () => {
+    const t = await submitted();
+    t.documents.beforeWorkspaceDispatch = (actions) => {
+      if (actions[0]?.type !== "COMPLETE_TRANSITION") return Promise.resolve();
+      t.documents.beforeWorkspaceDispatch = undefined;
+      return Promise.reject(new Error("Injected: COMPLETE was lost."));
+    };
+    expect(
+      code(await t.command(REVIEWER, { type: "accept", submissionId: t.id })),
+    ).toBe("UNAVAILABLE");
+    expect(t.documents.invoiceState(t.documentId)?.status).toBe("ACCEPTED");
+
+    const reject = await t.command(REVIEWER, {
+      type: "reject",
+      submissionId: t.id,
+      reason: "late",
+      final: false,
+    });
+    expect(!reject.ok && reject.error.code).toBe("INVALID_STATE");
+    expect(!reject.ok && reject.error.message).toMatch(/accepted/);
+    expect(await recordOf(t, t.id)).toMatchObject({
+      status: "ACCEPTED",
+      pending: null,
+    });
+    const settled = (await lastOf(t, "COMPLETE_TRANSITION"))?.action.input;
+    expect(settled).toMatchObject({ outcome: "APPLIED" });
+    expect((settled as { payAfter?: string }).payAfter).toBeTruthy();
+    ok(
+      await t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "wire",
+      }),
+    );
+  });
+
+  it("a late publish job is resumed by a retry with the same key", async () => {
+    const t = await activeTeam();
+    t.documents.invoiceFault = "apply-later";
+    expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
+      "UNAVAILABLE",
+    );
+    await t.documents.releaseHeldInvoiceJobs();
+    const out = ok(await t.command(ALICE, submitCommand("k1")));
+    expect(out.submission?.status).toBe("ISSUED");
+    expect(t.documents.documentsOfType("powerhouse/invoice")).toHaveLength(1);
+  });
+
+  it("a retry that re-sent the job before the late one landed still publishes once", async () => {
+    const t = await activeTeam();
+    t.documents.invoiceFault = "apply-later";
+    expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
+      "UNAVAILABLE",
+    );
+    const out = ok(await t.command(ALICE, submitCommand("k1")));
+    await t.documents.releaseHeldInvoiceJobs();
+    const detail = ok(
+      await t.command(ALICE, {
+        type: "getSubmission",
+        submissionId: out.submission!.id,
+      }),
+    ).submission!;
+    expect(detail.status).toBe("ISSUED");
+    expect(detail.invoice.lineItems).toHaveLength(1);
+  });
+
+  it("a half-built document with an unknown outcome waits, then is released, and the same key starts over", async () => {
+    const t = await activeTeam();
+    t.documents.invoiceFault = "throw";
+    expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
+      "UNAVAILABLE",
+    );
+    const [first] = t.documents.documentsOfType("powerhouse/invoice");
+    // Part of a job lands (as a late, partly refused job would leave it).
+    await t.documents.dispatchInvoice(
+      first.id,
+      [Invoice.actions.editInvoice({ currency: "EUR" })],
+      {},
+    );
+    const waiting = await t.command(ALICE, submitCommand("k1"));
+    expect(!waiting.ok && waiting.error.code).toBe("UNAVAILABLE");
+    expect(!waiting.ok && waiting.error.message).toMatch(
+      /still being published/,
+    );
+    advance(STALE);
+    expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
+      "UNAVAILABLE",
+    );
+    const ref = await workspaceOf(t);
+    expect(
+      t.documents.workspaceState(ref.workspaceId)!.submissions[0],
+    ).toMatchObject({ phase: "ABANDONED" });
+    const out = ok(await t.command(ALICE, submitCommand("k1")));
+    expect(out.submission!.documentId).not.toBe(first.id);
+  });
+
+  it("a hidden claim on the same number answers UNAVAILABLE, and is released once stale for a new draft revision", async () => {
+    const t = await activeTeam();
+    t.documents.invoiceFault = "throw";
+    expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
+      "UNAVAILABLE",
+    );
+    const next = submitCommand("k2", { dateDue: "2027-01-31" });
+    const early = await t.command(ALICE, next);
+    expect(!early.ok && early.error.code).toBe("UNAVAILABLE");
+    expect(!early.ok && early.error.message).toMatch(/still being published/);
+    advance(STALE);
+    const out = ok(await t.command(ALICE, next));
+    expect(out.submission?.status).toBe("ISSUED");
+    const ref = await workspaceOf(t);
+    const phases = t.documents
+      .workspaceState(ref.workspaceId)!
+      .submissions.map((s) => [s.submissionKey, s.phase]);
+    expect(phases).toEqual([
+      ["k1", "ABANDONED"],
+      ["k2", "PUBLISHED"],
+    ]);
+  });
+});
+
+describe("Lows", () => {
+  it("L1: a correction under another number names invoice.invoiceNo", async () => {
+    const t = await submitted();
+    ok(
+      await t.command(REVIEWER, {
+        type: "reject",
+        submissionId: t.id,
+        reason: "fix",
+        final: false,
+      }),
+    );
+    expect(
+      await t.command(
+        ALICE,
+        submitCommand(
+          "draft-a:2",
+          { invoiceNo: "INV-006" },
+          { replaces: t.id },
+        ),
+      ),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "invoice.invoiceNo" },
+    });
+  });
+
+  it("L2: when another replica attached its document first, the retry publishes that one", async () => {
+    const t = await activeTeam();
+    const ref = await workspaceOf(t);
+    let theirs = "";
+    t.documents.beforeWorkspaceDispatch = async (actions) => {
+      const [attach] = actions;
+      if (attach.type !== "ATTACH_INVOICE") return;
+      t.documents.beforeWorkspaceDispatch = undefined;
+      theirs = await t.documents.createInvoice(ref.ledgerDriveId, "theirs", {});
+      await t.documents.dispatchWorkspace(
+        ref.workspaceId,
+        [
+          BillingWorkspace.actions.attachInvoice({
+            id: (attach.input as { id: string }).id,
+            documentId: theirs,
+            actor: ALICE,
+            at: new Date().toISOString(),
+          }),
+        ],
+        {},
+      );
+    };
+    const first = await t.command(ALICE, submitCommand("k1"));
+    expect(!first.ok && first.error.code).toBe("UNAVAILABLE");
+    const out = ok(await t.command(ALICE, submitCommand("k1")));
+    expect(out.submission?.documentId).toBe(theirs);
+    expect(out.submission?.status).toBe("ISSUED");
+  });
+
+  it("L3: an invoice document is named after its record, so repair can find orphans", async () => {
+    const t = await submitted();
+    expect(t.documents.documentName(t.documentId)).toBe(
+      `Invoice INV-005 · ${t.id}`,
+    );
+  });
+
+  it("L4: a permission-service outage is UNAVAILABLE, never the former-member view", async () => {
+    const t = await submitted();
+    t.host.outage = new Error("database down");
+    for (const who of [ALICE, REVIEWER]) {
+      expect(code(await t.workspace(who))).toBe("UNAVAILABLE");
+      expect(
+        code(
+          await t.command(who, { type: "getSubmission", submissionId: t.id }),
+        ),
+      ).toBe("UNAVAILABLE");
+    }
+  });
+
+  it("L6: with the separation policy, the approver cannot record, report or pay again either", async () => {
+    const t = await submitted();
+    await withFiona(t);
+    const ref = await workspaceOf(t);
+    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+    const [policy] = await t.documents.dispatchWorkspace(
+      ref.workspaceId,
+      [
+        BillingWorkspace.actions.setPolicies({
+          expectedRevision: revision,
+          separateApproverAndPayer: true,
+          adminRoleChangesNeedAnotherAdmin: false,
+          actor: ADMIN,
+          at: new Date().toISOString(),
+        }),
+      ],
+      {},
+    );
+    expect(policy.kind).toBe("applied");
+    ok(await t.command(PAYER, { type: "accept", submissionId: t.id }));
+    const paymentId = ok(
+      await t.command(FIONA, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "wire",
+      }),
+    ).submission!.payments[0].id;
+    for (const command of [
+      { type: "recordPayment", submissionId: t.id, paymentId, txRef: "tx" },
+      {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId,
+        issue: "x",
+      },
+    ]) {
+      expect(code(await t.command(PAYER, command))).toBe("SELF_ACTION");
+    }
+    ok(
+      await t.command(FIONA, {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId,
+        issue: "Bounced",
+      }),
+    );
+    expect(
+      code(await t.command(PAYER, { type: "payAgain", submissionId: t.id })),
+    ).toBe("SELF_ACTION");
+    ok(await t.command(FIONA, { type: "payAgain", submissionId: t.id }));
+  });
+});

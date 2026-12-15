@@ -13,6 +13,7 @@ import {
 import type { PHDocument } from "document-model";
 import { afterEach, describe, expect, it } from "vitest";
 import { BillingWorkspace } from "../../../document-models/billing-workspace/index.js";
+import { Invoice } from "../../../document-models/invoice/index.js";
 import { BillingIndex } from "../../../processors/billing-index/index.js";
 import type { DB } from "../../../processors/billing-index/schema.js";
 import { signFor } from "../../../processors/billing-index/test-signers.js";
@@ -94,14 +95,34 @@ function adapter(
   db ??= createTestRelationalDb();
   const documents = options.documents ?? new Map<string, PHDocument>();
   const handle = (documentId: string) =>
-    Promise.resolve({ documentId, readable: Promise.resolve({}) });
+    Promise.resolve({
+      documentId,
+      readable: Promise.resolve({
+        job: {
+          result: {
+            actions: [
+              { kind: "applied" },
+              {
+                kind: "reducer-error",
+                message: "Invalid transition",
+                code: "X",
+              },
+            ],
+          },
+        },
+      }),
+    });
   const read = recorder<
     ReturnType<SwitchboardDocumentsDeps["clientsOf"]>["read"]
   >("read", calls, {
     newDocument: (type: string) =>
       Promise.resolve(
         stubDocument(
-          type === "powerhouse/document-drive" ? "ledger-new" : "ws-new",
+          type === "powerhouse/document-drive"
+            ? "ledger-new"
+            : type === "powerhouse/invoice"
+              ? "inv-new"
+              : "ws-new",
           type,
         ),
       ),
@@ -337,5 +358,58 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
       kind: "unavailable",
       reason: "INDEX_CATCHING_UP",
     });
+  });
+});
+
+describe("Switchboard adapter: invoice documents (07d)", () => {
+  it("protects the invoice before it exists, then adds it to the ledger; no owner, grant or edge", async () => {
+    const { port, calls } = adapter();
+    expect(await port.createInvoice("ledger-1", "Invoice INV-1", {})).toBe(
+      "inv-new",
+    );
+    expect(calls).toEqual([
+      "read.newDocument(powerhouse/invoice, …)",
+      "permissions.setDocumentProtection(inv-new, true)",
+      "drives.addFile(ledger-1, inv-new)",
+    ]);
+    expect(calls.join("\n")).not.toMatch(/Owner|grant|Relationship|UNEXPECTED/);
+  });
+
+  it("fails closed without a permission service, before creating an invoice", async () => {
+    const { port, calls } = adapter({ permissions: false });
+    await expect(port.createInvoice("ledger-1", "x", {})).rejects.toThrow(
+      "permissions",
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("dispatches invoice actions in one job and reports each outcome", async () => {
+    const { port, calls } = adapter();
+    const outcomes = await port.dispatchInvoice(
+      "inv-1",
+      [
+        Invoice.actions.accept({ payAfter: "2026-12-01T00:00:00.000Z" }),
+        Invoice.actions.reapprovePayment({}),
+      ],
+      {},
+    );
+    expect(calls).toEqual(["write.execute(inv-1, main, …)"]);
+    expect(outcomes).toEqual([
+      { kind: "applied" },
+      { kind: "reducer-error", message: "Invalid transition", code: "X" },
+    ]);
+  });
+
+  it("reads only invoice documents", async () => {
+    const invoice = Invoice.utils.createDocument();
+    const documents = new Map<string, PHDocument>([
+      ["inv-1", invoice],
+      ["ws-1", stubDocument("ws-1", "billing/workspace")],
+    ]);
+    const { port } = adapter({ documents });
+    expect((await port.readInvoice("inv-1", {})).status).toBe("DRAFT");
+    await expect(port.readInvoice("ws-1", {})).rejects.toThrow(
+      "not a powerhouse/invoice",
+    );
   });
 });
