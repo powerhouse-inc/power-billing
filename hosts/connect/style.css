@@ -1,3 +1,5 @@
+@import "@powerhousedao/invoice/style.css";
+
 /* This Connect's theme: token values and global rules. The page's Tailwind build
      adds it after style.css; ph build leaves it out of the package's stylesheet. */
 /* Colours: a semantic token (--primary, --background, ...) takes a light value

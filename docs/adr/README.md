@@ -11,3 +11,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0007. A returned invoice is corrected as a new published version](0007-second-review-of-returned-invoices.md)
 - [0008. Removed members keep a narrow view of their own invoices](0008-removed-members-invoices.md)
 - [0009. What the repository tracks](0009-what-the-repository-tracks.md)
+- [0010. One workspace document, separate production identities, visible directory history](0010-workspace-identities-and-history.md)

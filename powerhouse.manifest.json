@@ -6,7 +6,12 @@
     "name": "Powerhouse",
     "url": "https://www.powerhouse.io/"
   },
-  "documentModels": [],
+  "documentModels": [
+    {
+      "id": "billing/workspace",
+      "name": "Billing Workspace"
+    }
+  ],
   "apps": [
     {
       "id": "billing",

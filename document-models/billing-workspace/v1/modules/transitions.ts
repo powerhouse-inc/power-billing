@@ -1,0 +1,310 @@
+/**
+ * Transitions: the gate for every decision on a published invoice (D7). The
+ * API runs BEGIN_TRANSITION, then the invoice document's own action, then
+ * COMPLETE_TRANSITION with the outcome. BEGIN runs in the same queue as
+ * SAVE_DIRECTORY, so a member removed before it is refused, and `pending`
+ * plus `expectStatus` let only one of two racing decisions through.
+ */
+import type { SourceOf } from "document-model";
+import { ph } from "document-model";
+import {
+  billingWorkspaceModel,
+  type HistoryAction,
+  SubmissionStatus,
+  TransitionAction,
+  TransitionOutcome,
+} from "../definition.js";
+import { fail } from "../errors.js";
+import {
+  assertLive,
+  DETAIL_MAX,
+  errorsOf,
+  findRecord,
+  hasRole,
+  REASON_MAX,
+  sameAddress,
+  type Role,
+} from "./rules.js";
+
+type Action = SourceOf<typeof TransitionAction>;
+type Status = SourceOf<typeof SubmissionStatus>;
+
+type Rule = {
+  /** A role held by an actor who is not the owner, or "owner". */
+  by: Exclude<Role, "admin" | "contributor"> | "owner";
+  from: readonly Status[];
+  /** The invoice status the invoice model's action reaches. */
+  to: Status;
+  event: SourceOf<typeof HistoryAction>;
+};
+
+/** Who may take each decision from which status (invoice v2 permitted transitions). */
+export const TRANSITION_RULES: Readonly<Record<Action, Rule>> = {
+  ACCEPT: {
+    by: "reviewer",
+    from: ["ISSUED"],
+    to: "ACCEPTED",
+    event: "ACCEPTED",
+  },
+  REJECT: {
+    by: "reviewer",
+    from: ["ISSUED"],
+    to: "REJECTED",
+    event: "REJECTED",
+  },
+  SCHEDULE: {
+    by: "payments",
+    from: ["ACCEPTED"],
+    to: "PAYMENTSCHEDULED",
+    event: "PAYMENT_SCHEDULED",
+  },
+  RECORD: {
+    by: "payments",
+    from: ["PAYMENTSCHEDULED"],
+    to: "PAYMENTSENT",
+    event: "PAYMENT_RECORDED",
+  },
+  ISSUE: {
+    by: "payments",
+    from: ["PAYMENTSCHEDULED", "PAYMENTSENT"],
+    to: "PAYMENTISSUE",
+    event: "PAYMENT_ISSUE",
+  },
+  PAY_AGAIN: {
+    by: "payments",
+    from: ["PAYMENTISSUE", "PAYMENTCLOSED"],
+    to: "ACCEPTED",
+    event: "PAYMENT_REAPPROVED",
+  },
+  CLOSE: {
+    by: "payments",
+    from: ["ACCEPTED", "PAYMENTSCHEDULED", "PAYMENTISSUE"],
+    to: "PAYMENTCLOSED",
+    event: "PAYMENT_CLOSED",
+  },
+  CONFIRM: {
+    by: "owner",
+    from: ["PAYMENTSENT"],
+    to: "PAYMENTRECEIVED",
+    event: "RECEIPT_CONFIRMED",
+  },
+  REPORT_ISSUE: {
+    by: "owner",
+    from: ["PAYMENTSENT"],
+    to: "PAYMENTISSUE",
+    event: "PAYMENT_ISSUE",
+  },
+};
+
+export const BeginTransitionInput = ph.input({
+  fields: {
+    id: ph.OID({ required: true }),
+    /** Chosen by the API; COMPLETE_TRANSITION must name it. */
+    transitionId: ph.OID({ required: true }),
+    action: ph.ref(TransitionAction, { required: true }),
+    /** The status the actor saw; refused when it moved. */
+    expectStatus: ph.ref(SubmissionStatus, { required: true }),
+    actor: ph.EthereumAddress({ required: true }),
+    at: ph.DateTime({ required: true }),
+  },
+});
+
+export const CompleteTransitionInput = ph.input({
+  fields: {
+    id: ph.OID({ required: true }),
+    transitionId: ph.OID({ required: true }),
+    /** Whether the invoice document applied its action. */
+    outcome: ph.ref(TransitionOutcome, { required: true }),
+    /** Required for an APPLIED ACCEPT. */
+    payAfter: ph.DateTime(),
+    /** Required for an APPLIED REJECT. */
+    rejection: ph.ref(
+      ph.input("CompleteRejectionInput", {
+        fields: {
+          reason: ph.String({ required: true }),
+          final: ph.Boolean({ required: true }),
+        },
+      }),
+    ),
+    /** History detail: pay-after, reason, processor or tx ref, closure reason. */
+    detail: ph.String(),
+    actor: ph.EthereumAddress({ required: true }),
+    at: ph.DateTime({ required: true }),
+  },
+});
+
+export const billingWorkspaceTransitions = billingWorkspaceModel.module(
+  "transitions",
+  {
+    description: "Begin and complete decisions on published invoices.",
+    operations: ({ global }) => ({
+      beginTransition: global({
+        description:
+          "Check role, self-action, policy and status, and mark the decision pending.",
+        input: BeginTransitionInput,
+        errors: errorsOf(
+          "InvalidState",
+          "NotFound",
+          "Forbidden",
+          "SelfAction",
+          "PayAfterNotReached",
+        ),
+        reduce(state, input, { errors }) {
+          assertLive(state.organization, errors.InvalidState);
+          const found = findRecord(state.submissions, input.id);
+          if (!found) {
+            return fail(
+              errors.NotFound,
+              "No submission with this id is available to you.",
+            );
+          }
+          const rule = TRANSITION_RULES[input.action];
+          const actor = input.actor.toLowerCase();
+          const own = sameAddress(found.contributor, actor);
+          if (rule.by === "owner") {
+            // The owner keeps the owner's actions on their own invoice whatever their current roles or membership (ADR 0008); submitting needs the contributor role.
+            if (!own) {
+              fail(errors.Forbidden, "Your role does not allow this.");
+            }
+          } else {
+            if (!hasRole(state.members, actor, rule.by)) {
+              fail(errors.Forbidden, "Your role does not allow this.");
+            }
+            if (own) {
+              fail(
+                errors.SelfAction,
+                "Nobody can approve or pay their own invoice.",
+              );
+            }
+          }
+          if (
+            found.phase !== "PUBLISHED" ||
+            found.replacedBy !== null ||
+            found.pending !== null ||
+            found.status !== input.expectStatus ||
+            !rule.from.includes(found.status)
+          ) {
+            fail(
+              errors.InvalidState,
+              `This submission is ${found.status.toLowerCase()} and cannot change that way.`,
+            );
+          }
+          if (
+            rule.by === "payments" &&
+            state.policies.separateApproverAndPayer &&
+            found.events.some(
+              (event) =>
+                event.action === "ACCEPTED" && sameAddress(event.actor, actor),
+            )
+          ) {
+            fail(
+              errors.SelfAction,
+              "Payment must be made by someone other than the approver.",
+            );
+          }
+          if (
+            input.action === "SCHEDULE" &&
+            found.payAfter != null &&
+            Date.parse(input.at) < Date.parse(found.payAfter)
+          ) {
+            fail(
+              errors.PayAfterNotReached,
+              "This invoice cannot be paid before its pay-after date.",
+            );
+          }
+          found.pending = {
+            transitionId: input.transitionId,
+            action: input.action,
+            actor,
+            at: input.at,
+          };
+        },
+      }),
+
+      completeTransition: global({
+        description:
+          "Record the invoice action's outcome: APPLIED moves the mirror and adds an event; both clear the pending decision.",
+        input: CompleteTransitionInput,
+        errors: errorsOf("InvalidState", "NotFound", "InvalidInput"),
+        reduce(state, input, { errors }) {
+          assertLive(state.organization, errors.InvalidState);
+          const found = findRecord(state.submissions, input.id);
+          if (!found) {
+            return fail(errors.NotFound, "No submission with this id.");
+          }
+          const pending = found.pending;
+          if (pending?.transitionId !== input.transitionId) {
+            return fail(
+              errors.InvalidState,
+              "No decision with this transition id is in flight.",
+            );
+          }
+          if (input.detail != null && input.detail.length > DETAIL_MAX) {
+            fail(
+              errors.InvalidInput,
+              `Keep the detail to ${DETAIL_MAX} characters.`,
+              "detail",
+            );
+          }
+          if (input.outcome === "FAILED") {
+            found.pending = null;
+            return;
+          }
+          const rule = TRANSITION_RULES[pending.action];
+          if (pending.action === "ACCEPT") {
+            if (input.payAfter == null) {
+              fail(
+                errors.InvalidInput,
+                "An acceptance needs a pay-after date.",
+                "payAfter",
+              );
+            }
+            found.payAfter = input.payAfter;
+          }
+          if (pending.action === "REJECT") {
+            const rejection = input.rejection;
+            if (rejection == null) {
+              return fail(
+                errors.InvalidInput,
+                "A rejection needs a reason.",
+                "rejection",
+              );
+            }
+            const reason = rejection.reason.trim();
+            if (reason === "") {
+              fail(
+                errors.InvalidInput,
+                "A rejection needs a reason.",
+                "rejection.reason",
+              );
+            }
+            if (reason.length > REASON_MAX) {
+              fail(
+                errors.InvalidInput,
+                `Keep the rejection reason to ${REASON_MAX} characters.`,
+                "rejection.reason",
+              );
+            }
+            found.rejection = {
+              reason,
+              final: rejection.final,
+              by: pending.actor,
+              at: input.at,
+            };
+            found.finalRejected = rejection.final;
+          }
+          found.status = rule.to;
+          found.pending = null;
+          found.updatedAt = input.at;
+          found.events.push({
+            at: input.at,
+            actor: pending.actor,
+            action: rule.event,
+            detail: input.detail ?? null,
+            status: rule.to,
+          });
+        },
+      }),
+    }),
+  },
+);

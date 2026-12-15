@@ -10,13 +10,7 @@
   "reactor": {
     "port": 7292
   },
-  "packages": [
-    {
-      "packageName": "@powerhousedao/invoice",
-      "version": "2.0.1",
-      "provider": "local"
-    }
-  ],
+  "packages": [],
   "packageRegistryUrl": "https://registry.vetra.io",
   "connect": {
     "branding": {
