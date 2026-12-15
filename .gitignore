@@ -2,9 +2,13 @@
 dist
 coverage
 node_modules
-.env.local
+.env
+.env.*
+!.env.example
 *.tsbuildinfo
 
 .ph
 backup-documents
 projects-import.js
+
+/docs/

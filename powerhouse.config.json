@@ -10,12 +10,18 @@
   "reactor": {
     "port": 7292
   },
-  "packages": [],
+  "packages": [
+    {
+      "packageName": "@powerhousedao/invoice",
+      "version": "2.0.1",
+      "provider": "local"
+    }
+  ],
   "packageRegistryUrl": "https://registry.vetra.io",
   "connect": {
     "branding": {
-      "appName": "Powerhouse Connect",
-      "icon": null,
+      "appName": "Powerhouse Billing",
+      "icon": "hosts/connect/branding/billing-icon.png",
       "favicon": null,
       "loader": null
     },
@@ -26,7 +32,7 @@
       "assistantEnabled": false
     },
     "packages": {
-      "externalEnabled": true,
+      "externalEnabled": false,
       "liveReload": false
     },
     "drives": {
@@ -79,7 +85,10 @@
     }
   },
   "vetra": {
-    "connectPort": 2292
+    "connectPort": 2292,
+    "previewDrive": {
+      "app": "billing"
+    }
   },
   "assistant": {
     "port": 4910

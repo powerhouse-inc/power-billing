@@ -1,15 +1,26 @@
 {
   "name": "billing",
-  "description": "",
-  "category": "",
+  "description": "Contributor billing for Powerhouse: private invoice drafts, submission for payment, and finance review in one Connect Drive App.",
+  "category": "Finance",
   "publisher": {
-    "name": "",
-    "url": ""
+    "name": "Powerhouse",
+    "url": "https://www.powerhouse.io/"
   },
   "documentModels": [],
-  "apps": [],
+  "apps": [
+    {
+      "id": "billing",
+      "name": "Billing",
+      "documentTypes": ["powerhouse/document-drive"]
+    }
+  ],
   "editors": [],
   "processors": [],
-  "subgraphs": [],
+  "subgraphs": [
+    {
+      "id": "billing-api",
+      "name": "billing-api"
+    }
+  ],
   "config": []
 }

@@ -15,6 +15,10 @@ export default {
       "@powerhousedao/switchboard/plugins/mcp",
       "@powerhousedao/switchboard/plugins/attachments",
       "@powerhousedao/switchboard/plugins/workflows",
+      // Billing: never serve the stock invoice-addon subgraph of the imported
+      // @powerhousedao/invoice package (unguarded PDF upload, Request Finance
+      // and Safe payment mutations). Fails the start if it stays registered.
+      "./hosts/switchboard/plugins/deny-package-subgraphs.js",
     ],
   },
 
@@ -29,6 +33,8 @@ export default {
     // The drive this switchboard serves. The cli/desktop compounds read this
     // list and point Connect at it (as a remote client / remote drive), so
     // the drive is OWNED in exactly one place.
-    drives: [{ slug: "powerhouse", name: "billing" }],
+    drives: [
+      { slug: "powerhouse", name: "billing", preferredEditor: "billing" },
+    ],
   },
 };
