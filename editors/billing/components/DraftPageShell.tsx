@@ -1,0 +1,186 @@
+import { useCallback, useRef, useState } from "react";
+import { ArrowLeft, ChevronRight, LockKeyhole, Send } from "lucide-react";
+import type {
+  InvoiceDocument,
+  InvoiceState,
+} from "@powerhousedao/invoice/document-models/invoice";
+import type {
+  Evidence,
+  InvoiceSnapshot,
+  SubmissionSummary,
+} from "../../../billing/protocol.js";
+import { DraftEditor } from "../private/index.js";
+import type { DraftSubmissionLink } from "../types.js";
+import { formatDisplayDate, formatMoney } from "../vocabulary.js";
+import { Button, Status } from "./Primitives.js";
+import { SubmitConfirmationDialog } from "./SubmitConfirmationDialog.js";
+
+export function DraftPageShell({
+  draftId,
+  draftDoc,
+  sourceLabel,
+  organizationName,
+  canSubmitToOrg,
+  linkedSubmission,
+  rejectedSubmissions,
+  initialReplacesId,
+  onBack,
+  onOpenSubmission,
+  onSubmitDraft,
+}: {
+  draftId: string;
+  draftDoc: InvoiceDocument | undefined;
+  sourceLabel: string;
+  organizationName: string;
+  canSubmitToOrg: boolean;
+  linkedSubmission: DraftSubmissionLink | null;
+  rejectedSubmissions: readonly SubmissionSummary[];
+  initialReplacesId?: string | null;
+  onBack: () => void;
+  onOpenSubmission: (submissionId: string) => void;
+  onSubmitDraft: (payload: {
+    draftId: string;
+    invoice: InvoiceSnapshot;
+    evidence: Evidence[];
+    replaces: string | null;
+  }) => Promise<void>;
+}) {
+  const [pendingState, setPendingState] = useState<InvoiceState | null>(null);
+  const submitResolverRef = useRef<(() => void) | null>(null);
+
+  const openConfirmForState = useCallback((state: InvoiceState) => {
+    return new Promise<void>((resolve) => {
+      submitResolverRef.current = resolve;
+      setPendingState(state);
+    });
+  }, []);
+
+  const closeConfirm = useCallback(() => {
+    setPendingState(null);
+    const resolve = submitResolverRef.current;
+    submitResolverRef.current = null;
+    resolve?.();
+  }, []);
+
+  const handleConfirmSubmit = useCallback(
+    async (payload: {
+      draftId: string;
+      invoice: InvoiceSnapshot;
+      evidence: Evidence[];
+      replaces: string | null;
+    }) => {
+      await onSubmitDraft(payload);
+      setPendingState(null);
+      const resolve = submitResolverRef.current;
+      submitResolverRef.current = null;
+      resolve?.();
+    },
+    [onSubmitDraft],
+  );
+
+  const currentGlobal = draftDoc?.state.global;
+  const displayNo = currentGlobal?.invoiceNo.trim() || "Untitled draft";
+  const displayAmount = currentGlobal
+    ? formatMoney(
+        Number.isFinite(currentGlobal.totalPriceTaxIncl)
+          ? currentGlobal.totalPriceTaxIncl
+          : 0,
+        currentGlobal.currency || "USD",
+      )
+    : null;
+
+  return (
+    <div className="bl-doc-shell">
+      <div className="bl-doc-header">
+        <div className="bl-row">
+          <Button kind="quiet" onClick={onBack}>
+            <ArrowLeft aria-hidden="true" />
+            Back
+          </Button>
+          <div>
+            <div className="bl-row">
+              <h1 tabIndex={-1}>{displayNo}</h1>
+              <Status value="DRAFT" />
+              <span className="bl-badge" data-tone="slate">
+                <LockKeyhole aria-hidden="true" />
+                {sourceLabel}
+              </span>
+            </div>
+            <p className="bl-note">
+              Private draft · Stays on {sourceLabel} until you submit a copy.
+            </p>
+          </div>
+        </div>
+        <div className="bl-row">
+          {displayAmount ? (
+            <span
+              className="bl-money"
+              style={{ fontSize: "var(--bl-title)", marginRight: "8px" }}
+            >
+              {displayAmount}
+            </span>
+          ) : null}
+          {canSubmitToOrg && currentGlobal ? (
+            <Button
+              kind="primary"
+              onClick={() => void openConfirmForState(currentGlobal)}
+            >
+              <Send aria-hidden="true" />
+              Review submission
+              <ChevronRight aria-hidden="true" />
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      {linkedSubmission ? (
+        <div className="bl-callout" data-tone="blue">
+          <Send aria-hidden="true" />
+          <div className="bl-between" style={{ flex: 1 }}>
+            <span>
+              A copy of this draft was submitted on{" "}
+              {formatDisplayDate(linkedSubmission.submittedAt)}. Further private
+              edits do not change the published submission.
+            </span>
+            <Button
+              kind="quiet"
+              onClick={() => onOpenSubmission(linkedSubmission.submissionId)}
+            >
+              View published copy
+              <ChevronRight aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {!canSubmitToOrg ? (
+        <div className="bl-callout" data-tone="slate">
+          <LockKeyhole aria-hidden="true" />
+          Private drafting is available now. Submission to {organizationName}{" "}
+          requires an active Contributor role in this organization.
+        </div>
+      ) : null}
+
+      <div className="bl-invoice-embed">
+        <DraftEditor
+          id={draftId}
+          onBack={onBack}
+          onSubmit={openConfirmForState}
+        />
+      </div>
+
+      {pendingState ? (
+        <SubmitConfirmationDialog
+          draftId={draftId}
+          state={pendingState}
+          organizationName={organizationName}
+          sourceLabel={sourceLabel}
+          rejectedSubmissions={rejectedSubmissions}
+          initialReplacesId={initialReplacesId}
+          onConfirm={handleConfirmSubmit}
+          onClose={closeConfirm}
+        />
+      ) : null}
+    </div>
+  );
+}

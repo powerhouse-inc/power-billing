@@ -1,0 +1,779 @@
+/**
+ * Billing Connect Drive App root.
+ * Keeps `function Editor` declaration so Powerhouse codegen preserves this file.
+ */
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  AlertCircle,
+  Loader2,
+  LockKeyhole,
+  RefreshCw,
+  ShieldAlert,
+} from "lucide-react";
+import {
+  useRenownAuthAsync,
+  useSetPHAppConfig,
+  useTheme,
+} from "@powerhousedao/reactor-browser";
+import type { EditorProps } from "document-model";
+import type {
+  Command,
+  Directory,
+  Evidence,
+  InvoiceSnapshot,
+  SubmissionDetail,
+} from "../../billing/protocol.js";
+import { AccessView, BootstrapView } from "./components/AccessView.js";
+import { BillingIcon } from "./components/BillingIcon.js";
+import { BillingShell } from "./components/BillingShell.js";
+import { DraftPageShell } from "./components/DraftPageShell.js";
+import { InvoiceRegister } from "./components/InvoiceRegister.js";
+import { Button } from "./components/Primitives.js";
+import { SettingsView } from "./components/SettingsView.js";
+import { SubmissionDetailView } from "./components/SubmissionDetailView.js";
+import { editorConfig } from "./config.js";
+import { useBillingWorkspace } from "./hooks/useBillingWorkspace.js";
+import {
+  computeSubmissionKey,
+  loadDraftLinks,
+  saveDraftLink,
+} from "./lib/draftLinks.js";
+import {
+  buildWorkspaceCollections,
+  deriveRoleViewModel,
+  getEntriesForPage,
+} from "./lib/roleViewModel.js";
+import { usePrivateWorkspace } from "./private/index.js";
+import { BILLING_CSS } from "./styles/billingCss.js";
+import type { BillingEntry, BillingPage, DraftSubmissionLink } from "./types.js";
+import { shortAddress } from "./vocabulary.js";
+
+type OpenItem =
+  | { kind: "draft"; draftId: string; replacesSubmissionId?: string | null }
+  | { kind: "submission"; submissionId: string };
+
+function AuthenticatedBillingApp({
+  driveId,
+  address,
+  displayName,
+  onSignInAgain,
+}: {
+  driveId: string;
+  address: string;
+  displayName: string;
+  onSignInAgain: () => void;
+}) {
+  const privateWs = usePrivateWorkspace({ address, driveId });
+  const billingWs = useBillingWorkspace({ driveId, address });
+
+  const [selectedPage, setSelectedPage] = useState<BillingPage | null>(null);
+  const [openItem, setOpenItem] = useState<OpenItem | null>(null);
+  const [detailState, setDetailState] = useState<{
+    submissionId: string | null;
+    detail: SubmissionDetail | null;
+    loading: boolean;
+    error: string | null;
+  }>({
+    submissionId: null,
+    detail: null,
+    loading: false,
+    error: null,
+  });
+  const [notice, setNotice] = useState("");
+  const [creatingDraft, setCreatingDraft] = useState(false);
+  const [draftActionError, setDraftActionError] = useState<string | null>(null);
+  const [draftLinks, setDraftLinks] = useState<Map<string, DraftSubmissionLink>>(
+    () => loadDraftLinks(driveId, address),
+  );
+
+  const viewModel = useMemo(
+    () =>
+      billingWs.workspace ? deriveRoleViewModel(billingWs.workspace) : null,
+    [billingWs.workspace],
+  );
+
+  const defaultPage: BillingPage = viewModel?.defaultPage ?? "Drafts";
+  const allowedPages: readonly BillingPage[] = viewModel?.allowedPages ?? [
+    "Drafts",
+    "Settings",
+  ];
+  const currentPage: BillingPage =
+    selectedPage && allowedPages.includes(selectedPage)
+      ? selectedPage
+      : defaultPage;
+
+  const collections = useMemo(
+    () =>
+      buildWorkspaceCollections({
+        workspace: billingWs.workspace,
+        viewModel,
+        drafts: privateWs.drafts,
+        draftLinks,
+        address,
+        displayName,
+        sourceLabel: privateWs.sourceLabel,
+      }),
+    [
+      billingWs.workspace,
+      viewModel,
+      privateWs.drafts,
+      draftLinks,
+      address,
+      displayName,
+      privateWs.sourceLabel,
+    ],
+  );
+
+  // Fetch full SubmissionDetail whenever a submission is opened
+  const openSubmissionId =
+    openItem?.kind === "submission" ? openItem.submissionId : null;
+  const runCommand = billingWs.runCommand;
+
+  useEffect(() => {
+    if (!openSubmissionId) return;
+
+    let cancelled = false;
+    void runCommand({
+      type: "getSubmission",
+      submissionId: openSubmissionId,
+    }).then((result) => {
+      if (cancelled) return;
+      if (result.ok && result.data.submission) {
+        setDetailState({
+          submissionId: openSubmissionId,
+          detail: result.data.submission,
+          loading: false,
+          error: null,
+        });
+      } else if (!result.ok) {
+        setDetailState({
+          submissionId: openSubmissionId,
+          detail: null,
+          loading: false,
+          error: result.error.message,
+        });
+      } else {
+        setDetailState({
+          submissionId: openSubmissionId,
+          detail: null,
+          loading: false,
+          error: "Submission details were not returned by the server.",
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [openSubmissionId, runCommand]);
+
+  const activeDetail =
+    openSubmissionId && detailState.submissionId === openSubmissionId
+      ? detailState.detail
+      : null;
+  const detailLoading =
+    Boolean(openSubmissionId) &&
+    (detailState.submissionId !== openSubmissionId || detailState.loading);
+  const detailError =
+    openSubmissionId && detailState.submissionId === openSubmissionId
+      ? detailState.error
+      : null;
+
+  const handleNavigate = useCallback((dest: BillingPage) => {
+    setSelectedPage(dest);
+    setOpenItem(null);
+    setNotice("");
+    setDraftActionError(null);
+  }, []);
+
+  const handleOpenEntry = useCallback((entry: BillingEntry) => {
+    setNotice("");
+    setDraftActionError(null);
+    if (entry.kind === "draft") {
+      setOpenItem({ kind: "draft", draftId: entry.id });
+    } else {
+      setOpenItem({ kind: "submission", submissionId: entry.id });
+    }
+  }, []);
+
+  const handleCreateDraft = useCallback(
+    async (replacesSubmissionId?: string | null) => {
+      if (creatingDraft) return;
+      setCreatingDraft(true);
+      setDraftActionError(null);
+      try {
+        const newDraftId = await privateWs.create();
+        setOpenItem({
+          kind: "draft",
+          draftId: newDraftId,
+          replacesSubmissionId: replacesSubmissionId ?? null,
+        });
+      } catch (err) {
+        setDraftActionError(
+          err instanceof Error
+            ? err.message
+            : "Could not create a private draft invoice.",
+        );
+      } finally {
+        setCreatingDraft(false);
+      }
+    },
+    [creatingDraft, privateWs],
+  );
+
+  const handleBootstrap = useCallback(
+    async (input: {
+      name: string;
+      admin: { name: string; address: string };
+    }) => {
+      const result = await billingWs.runCommand({
+        type: "bootstrap",
+        name: input.name,
+        admin: input.admin,
+      });
+      if (!result.ok) {
+        const msg = result.error.field
+          ? `${result.error.message} (${result.error.field})`
+          : result.error.message;
+        throw new Error(msg);
+      }
+      setNotice(
+        `Administrator assigned for ${input.name}. Continue setup in People and access.`,
+      );
+    },
+    [billingWs],
+  );
+
+  const handleCommitDirectory = useCallback(
+    async (next: Directory) => {
+      const result = await billingWs.runCommand({
+        type: "saveDirectory",
+        directory: next,
+      });
+      if (!result.ok) {
+        const msg = result.error.field
+          ? `${result.error.message} (${result.error.field})`
+          : result.error.message;
+        throw new Error(msg);
+      }
+    },
+    [billingWs],
+  );
+
+  const handleSubmitDraft = useCallback(
+    async (payload: {
+      draftId: string;
+      invoice: InvoiceSnapshot;
+      evidence: Evidence[];
+      replaces: string | null;
+    }) => {
+      const submissionKey = computeSubmissionKey({
+        draftId: payload.draftId,
+        invoice: payload.invoice,
+        evidence: payload.evidence,
+        replaces: payload.replaces,
+      });
+
+      const result = await billingWs.runCommand({
+        type: "submit",
+        submissionKey,
+        invoice: payload.invoice,
+        evidence: payload.evidence,
+        replaces: payload.replaces,
+      });
+
+      if (!result.ok) {
+        const msg = result.error.field
+          ? `${result.error.message} (${result.error.field})`
+          : result.error.message;
+        throw new Error(msg);
+      }
+
+      const submission = result.data.submission;
+      if (submission) {
+        const updatedLinks = saveDraftLink(driveId, address, {
+          draftId: payload.draftId,
+          submissionId: submission.id,
+          submissionKey,
+          submittedAt: submission.submittedAt,
+          revision: 1,
+        });
+        setDraftLinks(updatedLinks);
+        setDetailState({
+          submissionId: submission.id,
+          detail: submission,
+          loading: false,
+          error: null,
+        });
+        setOpenItem({ kind: "submission", submissionId: submission.id });
+        setNotice(
+          result.data.duplicate
+            ? `${submission.invoiceNo} was already submitted; showing the published copy.`
+            : `${submission.invoiceNo} submitted to ${billingWs.workspace?.organization?.name || "the organization"} for review.`,
+        );
+      } else {
+        setOpenItem(null);
+        setNotice("Invoice submitted for review.");
+      }
+    },
+    [address, billingWs, driveId],
+  );
+
+  const handleRunSubmissionCommand = useCallback(
+    async (command: Command, successMessage: string) => {
+      const result = await billingWs.runCommand(command);
+      if (!result.ok) {
+        const msg = result.error.field
+          ? `${result.error.message} (${result.error.field})`
+          : result.error.message;
+        throw new Error(msg);
+      }
+      if (result.data.submission) {
+        setDetailState({
+          submissionId: result.data.submission.id,
+          detail: result.data.submission,
+          loading: false,
+          error: null,
+        });
+      }
+      setNotice(successMessage);
+    },
+    [billingWs],
+  );
+
+  const orgName = billingWs.workspace?.organization?.name || "Organization";
+  const meName = billingWs.workspace?.me.name || displayName;
+  const scopeLabel = billingWs.workspace
+    ? viewModel?.hasFinanceAccess && !viewModel.isContributor
+      ? `${orgName} · Finance`
+      : viewModel?.hasFinanceAccess && viewModel.isContributor
+        ? `${meName} · Personal & ${orgName} Finance`
+        : `${meName} · Personal workspace`
+    : `${displayName} · Private workspace`;
+
+  const navSections = viewModel?.navSections ?? [
+    { title: "Private workspace", items: ["Drafts"] },
+  ];
+
+  const isFinancePage = currentPage === "Review" || currentPage === "Payments";
+  const pageEntries = getEntriesForPage(currentPage, collections);
+  const summaryEntries = isFinancePage
+    ? [...collections.reviewEntries, ...collections.paymentEntries]
+    : collections.contributorEntries;
+
+  const rejectedResubmittable = useMemo(
+    () =>
+      (billingWs.workspace?.mine ?? []).filter(
+        (s) =>
+          s.status === "REJECTED" &&
+          s.rejection !== null &&
+          !s.rejection.final &&
+          !s.replacedBy,
+      ),
+    [billingWs.workspace],
+  );
+
+  // Determine top-bar breadcrumb title when viewing an individual document
+  const openDraftDoc =
+    openItem?.kind === "draft"
+      ? privateWs.drafts.find((d) => d.header.id === openItem.draftId)
+      : undefined;
+
+  const crumbTitle =
+    openItem?.kind === "draft"
+      ? openDraftDoc?.state.global.invoiceNo.trim() || "Draft invoice"
+      : openItem?.kind === "submission"
+        ? activeDetail?.invoiceNo || "Submission"
+        : viewModel?.mode === "bootstrap"
+          ? "Set up Billing"
+          : viewModel?.mode === "setup"
+            ? "Set up your team"
+            : currentPage;
+
+  function renderMainContent() {
+    // 1. Initial loading state before first workspace response
+    if (billingWs.loading && !billingWs.workspace && !billingWs.error) {
+      return (
+        <div className="bl-empty">
+          <span className="bl-spin" aria-hidden="true">
+            <Loader2 aria-hidden="true" />
+          </span>
+          <h3>Loading Billing workspace…</h3>
+          <p className="bl-note">
+            Verifying your Renown session and organization permissions.
+          </p>
+        </div>
+      );
+    }
+
+    // 2. Open draft editor wrapped in Billing page shell
+    if (openItem?.kind === "draft") {
+      return (
+        <DraftPageShell
+          draftId={openItem.draftId}
+          draftDoc={openDraftDoc}
+          sourceLabel={privateWs.sourceLabel}
+          organizationName={orgName}
+          canSubmitToOrg={viewModel?.canSubmitToOrg ?? false}
+          linkedSubmission={draftLinks.get(openItem.draftId) ?? null}
+          rejectedSubmissions={rejectedResubmittable}
+          initialReplacesId={openItem.replacesSubmissionId}
+          onBack={() => setOpenItem(null)}
+          onOpenSubmission={(subId) =>
+            setOpenItem({ kind: "submission", submissionId: subId })
+          }
+          onSubmitDraft={handleSubmitDraft}
+        />
+      );
+    }
+
+    // 3. Open published submission detail wrapped in Billing page shell
+    if (openItem?.kind === "submission") {
+      if (detailLoading && !activeDetail) {
+        return (
+          <div className="bl-empty">
+            <span className="bl-spin" aria-hidden="true">
+              <Loader2 aria-hidden="true" />
+            </span>
+            <h3>Loading submission…</h3>
+          </div>
+        );
+      }
+      if (detailError || !activeDetail) {
+        return (
+          <div className="bl-stack bl-settings-narrow">
+            <div className="bl-callout" role="alert" data-tone="red">
+              <AlertCircle aria-hidden="true" />
+              {detailError || "This submission could not be loaded."}
+            </div>
+            <div>
+              <Button onClick={() => setOpenItem(null)}>Back to list</Button>
+            </div>
+          </div>
+        );
+      }
+      return (
+        <SubmissionDetailView
+          detail={activeDetail}
+          organizationName={orgName}
+          meAddress={billingWs.workspace?.me.address ?? address}
+          meRoles={billingWs.workspace?.me.roles ?? []}
+          loading={detailLoading}
+          onBack={() => setOpenItem(null)}
+          onRunCommand={handleRunSubmissionCommand}
+          onStartCorrectionDraft={
+            viewModel?.canCreateDraft
+              ? (replacesId) => void handleCreateDraft(replacesId)
+              : undefined
+          }
+        />
+      );
+    }
+
+    // 4. Settings page (always reachable, includes Private workspace + Admin Access + Org info)
+    if (currentPage === "Settings") {
+      return (
+        <SettingsView
+          workspace={billingWs.workspace}
+          address={address}
+          displayName={displayName}
+          endpointUrl={billingWs.endpointUrl}
+          privateSettings={privateWs.settings}
+          onCommitDirectory={handleCommitDirectory}
+        />
+      );
+    }
+
+    // 5. Bootstrap step 1 (unconfigured + host operator)
+    if (viewModel?.mode === "bootstrap") {
+      return (
+        <BootstrapView
+          me={billingWs.workspace?.me.address ?? address}
+          defaultAdminName={displayName}
+          onBootstrap={handleBootstrap}
+        />
+      );
+    }
+
+    // 6. Setup steps 2 & 3 (setup phase + administrator)
+    if (viewModel?.mode === "setup" && billingWs.workspace?.directory) {
+      return (
+        <AccessView
+          directory={billingWs.workspace.directory}
+          me={billingWs.workspace.me.address}
+          onCommit={handleCommitDirectory}
+        />
+      );
+    }
+
+    // 7. Unconfigured (non-operator)
+    if (viewModel?.mode === "unconfigured") {
+      return (
+        <div className="bl-stack bl-settings-narrow">
+          <h1 tabIndex={-1}>Billing setup required</h1>
+          <div className="bl-panel bl-stack">
+            <p>
+              This organization drive has not been configured for Billing yet.
+              Ask a listed Switchboard operator to assign an administrator.
+            </p>
+            <p className="bl-note">
+              You can still configure your private workspace under Settings.
+            </p>
+            <div>
+              <Button onClick={() => handleNavigate("Settings")}>
+                Open Settings
+              </Button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // 8. Admin-only in active mode (sees NO invoices; redirect cleanly to Settings)
+    if (viewModel?.mode === "active" && !viewModel.canViewInvoices) {
+      return (
+        <SettingsView
+          workspace={billingWs.workspace}
+          address={address}
+          displayName={displayName}
+          endpointUrl={billingWs.endpointUrl}
+          privateSettings={privateWs.settings}
+          onCommitDirectory={handleCommitDirectory}
+        />
+      );
+    }
+
+    // 9. Invoice register (active contributor/finance OR private drafts fallback on no-access/pending-setup/error)
+    return (
+      <>
+        {billingWs.error ? (
+          <div
+            className="bl-callout"
+            role="alert"
+            data-tone={
+              billingWs.error.code === "UNAUTHENTICATED" ? "amber" : "red"
+            }
+            style={{ marginBottom: "16px" }}
+          >
+            <ShieldAlert aria-hidden="true" />
+            <div className="bl-between" style={{ flex: 1 }}>
+              <span>
+                {billingWs.error.message}
+                {billingWs.error.code === "UNAVAILABLE" && billingWs.workspace
+                  ? ` Showing cached data from ${new Date(billingWs.workspace.serverTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
+                  : ""}
+              </span>
+              <div className="bl-row">
+                {billingWs.error.code === "UNAUTHENTICATED" ? (
+                  <Button kind="primary" onClick={onSignInAgain}>
+                    Sign in with Renown
+                  </Button>
+                ) : (
+                  <Button onClick={() => void billingWs.refresh()}>
+                    <RefreshCw aria-hidden="true" />
+                    Retry
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {viewModel?.mode === "no-access" ? (
+          <div
+            className="bl-callout"
+            data-tone="amber"
+            style={{ marginBottom: "16px" }}
+          >
+            <LockKeyhole aria-hidden="true" />
+            Your Renown account ({shortAddress(address)}) does not have active
+            organization access in {orgName}. Your private drafts remain under
+            your control.
+          </div>
+        ) : null}
+
+        {viewModel?.mode === "pending-setup" ? (
+          <div
+            className="bl-callout"
+            data-tone="blue"
+            style={{ marginBottom: "16px" }}
+          >
+            <LockKeyhole aria-hidden="true" />
+            {orgName} is finishing Billing setup. You can prepare private drafts
+            now and submit once an administrator activates the workspace.
+          </div>
+        ) : null}
+
+        {privateWs.error ? (
+          <div
+            className="bl-callout"
+            role="alert"
+            data-tone="red"
+            style={{ marginBottom: "16px" }}
+          >
+            <AlertCircle aria-hidden="true" />
+            Private workspace: {privateWs.error}
+          </div>
+        ) : null}
+
+        {draftActionError ? (
+          <div
+            className="bl-callout"
+            role="alert"
+            data-tone="red"
+            style={{ marginBottom: "16px" }}
+          >
+            <AlertCircle aria-hidden="true" />
+            {draftActionError}
+          </div>
+        ) : null}
+
+        <InvoiceRegister
+          page={currentPage}
+          headerNote={
+            isFinancePage
+              ? orgName
+              : `${meName} · ${privateWs.sourceLabel}`
+          }
+          summaryEntries={summaryEntries}
+          pageEntries={pageEntries}
+          isFinancePage={isFinancePage}
+          showSummary={currentPage === "My invoices" || isFinancePage}
+          notice={notice}
+          canCreateDraft={viewModel?.canCreateDraft ?? true}
+          loading={billingWs.loading || privateWs.loading}
+          onOpen={handleOpenEntry}
+          onCreateDraft={() => void handleCreateDraft()}
+        />
+      </>
+    );
+  }
+
+  return (
+    <BillingShell
+      navSections={navSections}
+      entries={collections.allVisibleEntries}
+      counts={collections.counts}
+      page={currentPage}
+      crumbTitle={crumbTitle}
+      sourceLabel={privateWs.sourceLabel}
+      scopeLabel={scopeLabel}
+      hasContributorAccess={viewModel?.isContributor ?? false}
+      hasFinanceAccess={viewModel?.hasFinanceAccess ?? false}
+      canCreateDraft={viewModel?.canCreateDraft ?? false}
+      creatingDraft={creatingDraft}
+      refreshing={billingWs.refreshing}
+      onNavigate={handleNavigate}
+      onOpenEntry={handleOpenEntry}
+      onCreateDraft={() => void handleCreateDraft()}
+      onRefresh={() => void billingWs.refresh()}
+    >
+      <section className="bl-content">{renderMainContent()}</section>
+    </BillingShell>
+  );
+}
+
+/** Editor component for the Billing Drive App */
+export default function Editor(props: EditorProps) {
+  useSetPHAppConfig(editorConfig);
+  const { theme } = useTheme();
+  const auth = useRenownAuthAsync();
+  const driveId = props.document?.header.id ?? "";
+
+  const rootClass = theme === "dark" ? "billing dark" : "billing";
+
+  if (!driveId) {
+    return (
+      <div className={rootClass}>
+        <style>{BILLING_CSS}</style>
+        <div className="bl-gate">
+          <div
+            className="bl-gate-card bl-stack"
+            style={{ textAlign: "center", alignItems: "center" }}
+          >
+            <BillingIcon size={44} />
+            <span className="bl-spin" aria-hidden="true">
+              <Loader2 aria-hidden="true" />
+            </span>
+            <h2>Loading Billing drive…</h2>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (auth.state === "resolving") {
+    return (
+      <div className={rootClass}>
+        <style>{BILLING_CSS}</style>
+        <div className="bl-gate">
+          <div className="bl-gate-card bl-stack" style={{ textAlign: "center", alignItems: "center" }}>
+            <BillingIcon size={44} />
+            <span className="bl-spin" aria-hidden="true">
+              <Loader2 aria-hidden="true" />
+            </span>
+            <h2>Checking Renown sign-in…</h2>
+            <p className="bl-note">
+              Billing requires an authenticated Renown identity before loading
+              private drafts or organization invoices.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (auth.state !== "authenticated" || !auth.address) {
+    return (
+      <div className={rootClass}>
+        <style>{BILLING_CSS}</style>
+        <div className="bl-gate">
+          <div className="bl-gate-card bl-stack">
+            <div className="bl-row">
+              <BillingIcon size={40} />
+              <div>
+                <h2>Sign in to Billing</h2>
+                <p className="bl-note">Renown identity required</p>
+              </div>
+            </div>
+            <p>
+              Sign in with your Renown wallet to view your private drafts and
+              organization invoices. Private storage and organization roles are
+              scoped to your signed-in account.
+            </p>
+            {auth.error ? (
+              <div className="bl-callout" role="alert" data-tone="red">
+                <AlertCircle aria-hidden="true" />
+                {auth.error.message}
+              </div>
+            ) : null}
+            <Button
+              kind="primary"
+              disabled={auth.pending}
+              onClick={() => auth.login()}
+            >
+              {auth.pending ? "Signing in…" : "Sign in with Renown"}
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const normalizedAddress = auth.address.toLowerCase();
+  const displayName =
+    auth.displayName || auth.ensName || shortAddress(normalizedAddress);
+
+  return (
+    <div className={rootClass}>
+      <style>{BILLING_CSS}</style>
+      <AuthenticatedBillingApp
+        key={`${driveId}:${normalizedAddress}`}
+        driveId={driveId}
+        address={normalizedAddress}
+        displayName={displayName}
+        onSignInAgain={() => auth.login()}
+      />
+    </div>
+  );
+}

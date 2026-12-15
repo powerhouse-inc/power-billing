@@ -1,0 +1,128 @@
+import { useState } from "react";
+import type { ReactNode } from "react";
+import { Building2, LockKeyhole, ShieldCheck } from "lucide-react";
+import type { Directory, Workspace } from "../../../billing/protocol.js";
+import { shortAddress } from "../vocabulary.js";
+import { AccessView } from "./AccessView.js";
+import { Segment } from "./Primitives.js";
+
+type SettingsTab = "Private workspace" | "People and access" | "Organization";
+
+export function SettingsView({
+  workspace,
+  address,
+  displayName,
+  endpointUrl,
+  privateSettings,
+  onCommitDirectory,
+}: {
+  workspace: Workspace | null;
+  address: string;
+  displayName: string;
+  endpointUrl: string | null;
+  privateSettings: ReactNode;
+  onCommitDirectory: (next: Directory) => Promise<void>;
+}) {
+  const hasDirectory = Boolean(workspace?.directory);
+  const tabs: SettingsTab[] = hasDirectory
+    ? ["People and access", "Private workspace", "Organization"]
+    : ["Private workspace", "Organization"];
+
+  const [tab, setTab] = useState<SettingsTab>(
+    hasDirectory ? "People and access" : "Private workspace",
+  );
+  const effectiveTab = tabs.includes(tab) ? tab : tabs[0];
+
+  return (
+    <div className="bl-stack bl-settings">
+      <div className="bl-between">
+        <h1 tabIndex={-1}>Settings</h1>
+        <Segment
+          label="Settings sections"
+          items={tabs}
+          value={effectiveTab}
+          change={setTab}
+        />
+      </div>
+
+      {effectiveTab === "People and access" && workspace?.directory ? (
+        <AccessView
+          directory={workspace.directory}
+          me={workspace.me.address}
+          onCommit={onCommitDirectory}
+        />
+      ) : null}
+
+      {effectiveTab === "Private workspace" ? (
+        <div className="bl-stack bl-settings-narrow">
+          <section className="bl-panel bl-stack" aria-label="Private workspace">
+            <h2>Private workspace</h2>
+            <p className="bl-note">
+              Choose where your new drafts are stored. Existing drafts stay in
+              their original location until you move or copy them.
+            </p>
+            <div>{privateSettings}</div>
+            <div className="bl-callout" data-tone="blue">
+              <LockKeyhole aria-hidden="true" />
+              Only submission copies you explicitly approve go to finance. Your
+              personal drive stays separate from the organization Switchboard.
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {effectiveTab === "Organization" ? (
+        <div className="bl-stack bl-settings-narrow">
+          <section
+            className="bl-panel bl-stack"
+            aria-label="Organization workspace"
+          >
+            <div className="bl-row">
+              <Building2 aria-hidden="true" />
+              <h2>{workspace?.organization?.name || "Organization"}</h2>
+            </div>
+            <dl className="bl-properties">
+              <div>
+                <dt>Status</dt>
+                <dd>
+                  {workspace
+                    ? workspace.phase === "active"
+                      ? "Active"
+                      : workspace.phase === "setup"
+                        ? "Setup in progress"
+                        : "Not configured"
+                    : "Unavailable"}
+                </dd>
+              </div>
+              <div>
+                <dt>Signed-in Renown account</dt>
+                <dd>
+                  {workspace?.me.name || displayName} ({shortAddress(address)})
+                </dd>
+              </div>
+              <div>
+                <dt>Assigned roles</dt>
+                <dd>
+                  {workspace && workspace.me.roles.length > 0
+                    ? workspace.me.roles.join(", ")
+                    : "None"}
+                </dd>
+              </div>
+              <div>
+                <dt>Organization Billing API</dt>
+                <dd className="bl-mono">
+                  {endpointUrl || "No Switchboard connected"}
+                </dd>
+              </div>
+            </dl>
+            <div className="bl-callout" data-tone="slate">
+              <ShieldCheck aria-hidden="true" />
+              Credentials are sent only to the Switchboard serving this opened
+              drive. Roles are enforced on the server for every request.
+            </div>
+          </section>
+        </div>
+      ) : null}
+    </div>
+  );
+}
