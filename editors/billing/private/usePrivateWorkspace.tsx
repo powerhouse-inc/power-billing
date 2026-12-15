@@ -1,7 +1,6 @@
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import {
   ambientRenownTokenProvider,
-  getFullReactorClient,
   useReactorClient,
   useUser,
   waitForDocumentReady,
@@ -19,10 +18,12 @@ import {
 import {
   createConnectStoragePort,
   INVOICE_DOCUMENT_TYPE,
+  localReactor,
 } from "./connect-port.js";
 import { publishDraftIndex } from "./draft-index.js";
 import {
   discoverPersonalDrive,
+  organizationOriginsOf,
   type ParsedDriveUrl,
 } from "./personal-endpoint.js";
 import {
@@ -140,9 +141,9 @@ export function usePrivateWorkspace({
   // Refresh when any invoice changes in the local reactor (edits, sync arrivals).
   useEffect(() => {
     if (!reactorReady) return;
-    const client = getFullReactorClient();
-    if (!client) return;
-    return client.read.subscribe({ type: INVOICE_DOCUMENT_TYPE }, () =>
+    const local = localReactor();
+    if (local.kind === "unavailable") return;
+    return local.client.read.subscribe({ type: INVOICE_DOCUMENT_TYPE }, () =>
       refresh(),
     );
   }, [reactorReady]);
@@ -241,11 +242,24 @@ function useSettingsModel({
         const { account: key, registry: reg } = assertCurrent({
           needsOpen: true,
         });
+        // Hosts that serve the organisation drive are never a private
+        // destination. Without the sync list we cannot tell, so stop here
+        // rather than send a token anywhere.
+        const remotes = port.listRemotes();
+        if (remotes === null) {
+          throw new Error(
+            "This device cannot list its sync channels, so a personal drive cannot be checked safely.",
+          );
+        }
         const verified = await discoverPersonalDrive({
           drive,
           trustedOrigin,
           expectedDriveId: expectedDriveId || undefined,
           organizationDriveId,
+          organizationOrigins: organizationOriginsOf({
+            remotes,
+            organizationDriveId,
+          }),
           fetchFn: window.fetch.bind(window),
           tokenProvider: ambientRenownTokenProvider,
         });
@@ -260,12 +274,16 @@ function useSettingsModel({
           now: new Date(),
         });
         refresh();
-        const client = getFullReactorClient();
-        if (client) {
+        const local = localReactor();
+        if (local.kind === "local") {
           try {
-            await waitForDocumentReady(client.read, verified.value.driveId, {
-              timeoutMs: INITIAL_SYNC_TIMEOUT_MS,
-            });
+            await waitForDocumentReady(
+              local.client.read,
+              verified.value.driveId,
+              {
+                timeoutMs: INITIAL_SYNC_TIMEOUT_MS,
+              },
+            );
           } catch {
             refresh();
             return { kind: "pending" as const };

@@ -69,6 +69,8 @@ export interface DiscoverPersonalDriveInput {
   trustedOrigin: string | null;
   /** The organization drive the app is open on: never a private destination. */
   organizationDriveId: string;
+  /** Hosts serving the organization drive: their operators could read any drive there. */
+  organizationOrigins: readonly string[];
   /** A drive id the contributor expects, e.g. from a QR code. */
   expectedDriveId?: string;
   fetchFn: typeof fetch;
@@ -91,6 +93,11 @@ export async function discoverPersonalDrive(
   if (trustedOrigin !== drive.origin) {
     return fail(
       `Confirm that you trust ${drive.origin} before Billing contacts it.`,
+    );
+  }
+  if (input.organizationOrigins.includes(drive.origin)) {
+    return fail(
+      `${drive.origin} serves your organization's billing drive. Its operators can read every drive on it, so private drafts need a host you control.`,
     );
   }
   const token = await input.tokenProvider();
@@ -224,4 +231,27 @@ export function compareRemoteRegistration({
   const other = forDrive.find((remote) => remote.url !== graphqlEndpoint);
   if (other) return { kind: "mismatch", registeredUrl: other.url };
   return { kind: "match" };
+}
+
+/**
+ * The origins of the organization drive's own sync channels: the hosts a
+ * personal drive must not live on.
+ */
+export function organizationOriginsOf({
+  remotes,
+  organizationDriveId,
+}: {
+  remotes: readonly RemoteRegistration[];
+  organizationDriveId: string;
+}): string[] {
+  const origins = new Set<string>();
+  for (const remote of remotes) {
+    if (remote.driveId !== organizationDriveId || !remote.url) continue;
+    try {
+      origins.add(new URL(remote.url).origin);
+    } catch {
+      // A channel without a parsable URL names no host.
+    }
+  }
+  return [...origins];
 }

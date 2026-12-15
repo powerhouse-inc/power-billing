@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  organizationOriginsOf,
   compareRemoteRegistration,
   discoverPersonalDrive,
   parsePersonalDriveUrl,
@@ -83,6 +84,7 @@ describe("discoverPersonalDrive", () => {
       drive,
       trustedOrigin: null,
       organizationDriveId: "org-drive",
+      organizationOrigins: [],
       fetchFn: net.fetchFn,
       tokenProvider: net.tokenProvider,
     });
@@ -105,6 +107,7 @@ describe("discoverPersonalDrive", () => {
       drive,
       trustedOrigin: "https://alice.example",
       organizationDriveId: "org-drive",
+      organizationOrigins: [],
       fetchFn: net.fetchFn,
       tokenProvider: net.tokenProvider,
     });
@@ -187,6 +190,7 @@ describe("discoverPersonalDrive", () => {
           : "org-drive",
       expectedDriveId:
         "expectedDriveId" in options ? options.expectedDriveId : undefined,
+      organizationOrigins: [],
       fetchFn: net.fetchFn,
       tokenProvider: net.tokenProvider,
     });
@@ -231,5 +235,41 @@ describe("compareRemoteRegistration", () => {
       kind: "mismatch",
       registeredUrl: "https://alice.example/graphql",
     });
+  });
+});
+
+describe("personal drive on the organization's host", () => {
+  it("knows the organization's host from the organization drive's own sync channel", () => {
+    expect(
+      organizationOriginsOf({
+        remotes: [
+          { driveId: "org-drive", url: "https://org.example/graphql/r" },
+          { driveId: "personal", url: "https://alice.example/graphql" },
+          { driveId: "org-drive", url: null },
+        ],
+        organizationDriveId: "org-drive",
+      }),
+    ).toEqual(["https://org.example"]);
+  });
+
+  it("refuses a drive on the organization's Switchboard before contacting it", async () => {
+    let contacted = false;
+    const result = await discoverPersonalDrive({
+      drive: {
+        url: "https://org.example/d/my-drafts",
+        origin: "https://org.example",
+        driveRef: "my-drafts",
+      },
+      trustedOrigin: "https://org.example",
+      organizationDriveId: "org-drive",
+      organizationOrigins: ["https://org.example"],
+      fetchFn: () => {
+        contacted = true;
+        return Promise.resolve(Response.json({}));
+      },
+      tokenProvider: () => Promise.resolve("bearer"),
+    });
+    expect(result.ok).toBe(false);
+    expect(contacted).toBe(false);
   });
 });

@@ -12,32 +12,29 @@ import {
 } from "@powerhousedao/invoice/document-models/invoice";
 import {
   addDocument,
-  addDrive,
   DriveCollectionId,
   getFullReactorClient,
   getPHStore,
 } from "@powerhousedao/reactor-browser";
+import { setDriveName } from "@powerhousedao/shared/document-drive";
+import { localReactorOf, NO_LOCAL_REACTOR_REASON } from "./local-reactor.js";
 import type { RemoteRegistration } from "./personal-endpoint.js";
 import type { PrivateStoragePort } from "./workspace.js";
 
 export const INVOICE_DOCUMENT_TYPE = "powerhouse/invoice";
+const DRIVE_DOCUMENT_TYPE = "powerhouse/document-drive";
 /** The drive app private drives open in, so Connect never shows them in an unguarded editor. */
 const BILLING_APP_ID = "billing";
 
-function syncManager() {
-  return getPHStore()?.reactorClientModule?.reactorModule?.syncModule
-    ?.syncManager;
+/** Connect's on-device reactor, or why there is none Billing may use. */
+export function localReactor() {
+  return localReactorOf(getPHStore());
 }
 
 function requireLocalReactor() {
-  const client = getFullReactorClient();
-  const sync = syncManager();
-  if (!client || !sync) {
-    throw new Error(
-      "This Connect has no local reactor. Private drafts need Connect's local storage.",
-    );
-  }
-  return { client, sync };
+  const local = localReactor();
+  if (local.kind === "unavailable") throw new Error(local.reason);
+  return local;
 }
 
 function channelUrl(parameters: Record<string, unknown>): string | null {
@@ -47,32 +44,40 @@ function channelUrl(parameters: Record<string, unknown>): string | null {
 export function createConnectStoragePort(): PrivateStoragePort {
   return {
     listRemotes(): RemoteRegistration[] | null {
-      if (!getFullReactorClient()) return null;
-      const sync = syncManager();
-      if (!sync) return null;
-      return sync.list().map((remote) => ({
+      const local = localReactor();
+      if (local.kind === "unavailable") return null;
+      return local.sync.list().map((remote) => ({
         driveId: remote.meta.collectionId.driveId,
         url: channelUrl(remote.meta.channelConfig.parameters),
       }));
     },
 
     async driveExists(driveId) {
-      const client = getFullReactorClient();
-      if (!client) return false;
+      const local = localReactor();
+      if (local.kind === "unavailable") return false;
       try {
-        return await client.read.isServed(driveId);
+        return await local.client.read.isServed(driveId);
       } catch {
         return false;
       }
     },
 
     async createLocalDrive(name) {
-      requireLocalReactor();
-      const drive = await addDrive(
-        { global: { name }, preferredEditor: BILLING_APP_ID },
-        BILLING_APP_ID,
-      );
-      return drive.header.id;
+      // Written through the verified on-device client, not the app's global
+      // client, so the drive cannot be routed to a server.
+      const { client } = requireLocalReactor();
+      const drive = await client.read.newDocument(DRIVE_DOCUMENT_TYPE);
+      drive.header.name = name;
+      drive.header.meta = {
+        ...drive.header.meta,
+        preferredEditor: BILLING_APP_ID,
+      };
+      const created = await (await client.write.create(drive)).document();
+      const driveId = created.header.id;
+      await (
+        await client.write.execute(driveId, "main", [setDriveName({ name })])
+      ).readable;
+      return driveId;
     },
 
     async addRemote({ driveId, graphqlEndpoint }) {
@@ -110,7 +115,11 @@ export function createConnectStoragePort(): PrivateStoragePort {
     },
 
     async createInvoice({ driveId, name }) {
-      requireLocalReactor();
+      const { client } = requireLocalReactor();
+      // addDocument writes through getFullReactorClient(); only proceed when
+      // that is the verified on-device client.
+      if (getFullReactorClient() !== client)
+        throw new Error(NO_LOCAL_REACTOR_REASON);
       const created = await addDocument(driveId, name, INVOICE_DOCUMENT_TYPE);
       return created.id;
     },

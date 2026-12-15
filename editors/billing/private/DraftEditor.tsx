@@ -47,10 +47,7 @@ export function DraftEditor({ id, onBack, onSubmit }: DraftEditorProps) {
   const location = useDraftLocation(id);
   useEditorGuards();
   return (
-    <section
-      className="bp-draft"
-      aria-label="Private invoice draft"
-    >
+    <section className="bp-draft" aria-label="Private invoice draft">
       <style href="billing-private-workspace" precedence="default">
         {PRIVATE_CSS}
       </style>

@@ -536,10 +536,13 @@ function ConnectForm({ model }: { model: SettingsModel }) {
           </li>
           <li>
             Your private drafts and their full history are stored on {host}.
+            Anyone who can read that drive can read them, so use a drive no one
+            else is a member of.
           </li>
           <li>
-            Billing checks that the drive and its sync address are on {host} and
-            refuses redirects.
+            Billing checks that the drive and its sync address are on {host},
+            refuses redirects, and refuses your organization&rsquo;s
+            Switchboard.
           </li>
         </ul>
         <label className="bp-check">

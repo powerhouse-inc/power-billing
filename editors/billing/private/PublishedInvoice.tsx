@@ -14,6 +14,7 @@ import { Invoice } from "@powerhousedao/invoice/editors";
 import { EditorDocumentProvider } from "@powerhousedao/reactor-browser";
 import { LoaderCircle } from "lucide-react";
 import { Suspense, useMemo } from "react";
+import { formatMoney } from "../vocabulary.js";
 import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
 import { readOnlyDispatch } from "./guards.js";
 import { PRIVATE_CSS } from "./styles.js";
@@ -31,10 +32,7 @@ export function PublishedInvoice({ state }: PublishedInvoiceProps) {
     [state],
   );
   return (
-    <section
-      className="bp-snapshot"
-      aria-label="Submitted invoice, read-only"
-    >
+    <section className="bp-snapshot" aria-label="Submitted invoice, read-only">
       <style href="billing-private-workspace" precedence="default">
         {PRIVATE_CSS}
       </style>
@@ -63,17 +61,6 @@ function Loading() {
   );
 }
 
-function money(amount: number, currency: string): string {
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency,
-    }).format(amount);
-  } catch {
-    return `${amount.toFixed(2)} ${currency}`;
-  }
-}
-
 /** A plain read-only rendering for when the editor cannot show the snapshot. */
 function SnapshotSummary({ state }: { state: InvoiceState }) {
   return (
@@ -88,7 +75,7 @@ function SnapshotSummary({ state }: { state: InvoiceState }) {
         <dt>To</dt>
         <dd>{state.payer.name || "—"}</dd>
         <dt>Total</dt>
-        <dd>{money(state.totalPriceTaxIncl, state.currency)}</dd>
+        <dd>{formatMoney(state.totalPriceTaxIncl, state.currency)}</dd>
       </dl>
       <table className="bp-lines">
         <caption className="bp-muted">Line items</caption>
@@ -105,7 +92,10 @@ function SnapshotSummary({ state }: { state: InvoiceState }) {
               <td>{item.description}</td>
               <td>{item.quantity}</td>
               <td>
-                {money(item.totalPriceTaxIncl, item.currency || state.currency)}
+                {formatMoney(
+                  item.totalPriceTaxIncl,
+                  item.currency || state.currency,
+                )}
               </td>
             </tr>
           ))}
