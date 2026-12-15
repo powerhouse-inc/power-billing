@@ -14,7 +14,10 @@ import type { SanitizedInvoice } from "./validation.js";
 type InvoiceDocument = ReturnType<typeof Invoice.utils.createDocument>;
 type InvoiceAction = Parameters<typeof Invoice.reducer>[1];
 
-function apply(document: InvoiceDocument, action: InvoiceAction): InvoiceDocument {
+function apply(
+  document: InvoiceDocument,
+  action: InvoiceAction,
+): InvoiceDocument {
   let next: InvoiceDocument;
   try {
     next = Invoice.reducer(document, action);
@@ -28,7 +31,11 @@ function apply(document: InvoiceDocument, action: InvoiceAction): InvoiceDocumen
 
 function reason(error: unknown): string {
   const message =
-    typeof error === "string" ? error : error instanceof Error ? error.message : "";
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : "";
   // Model messages are short and generic ("Invalid transition from X to Y").
   return message && message.length <= 200
     ? `The invoice model refused the change: ${message}`
@@ -101,7 +108,10 @@ export function buildIssuedInvoice(
   for (const item of evidence) {
     const ref = item.ref as `attachment://v${number}:${string}`;
     if (item.kind === "baseInvoice") {
-      document = apply(document, Invoice.actions.setBaseInvoice({ baseInvoice: ref }));
+      document = apply(
+        document,
+        Invoice.actions.setBaseInvoice({ baseInvoice: ref }),
+      );
     } else if (item.kind === "timeTrackingReport") {
       document = apply(
         document,
@@ -110,7 +120,10 @@ export function buildIssuedInvoice(
     } else {
       document = apply(
         document,
-        Invoice.actions.addLineItemReceipt({ lineItemId: item.lineItemId!, receipt: ref }),
+        Invoice.actions.addLineItemReceipt({
+          lineItemId: item.lineItemId!,
+          receipt: ref,
+        }),
       );
     }
   }
@@ -122,20 +135,29 @@ export function buildIssuedInvoice(
     }),
   );
   const state = document.state.global;
-  if (state.status !== "ISSUED") fail("INVALID_STATE", "The invoice could not be issued.");
+  if (state.status !== "ISSUED")
+    fail("INVALID_STATE", "The invoice could not be issued.");
   return structuredClone(state);
 }
 
 export type Transition =
   | { type: "accept"; payAfter: string }
   | { type: "reject"; id: string; reason: string; final: boolean }
-  | { type: "schedulePayment"; id: string; processorRef: string; paymentDate: string | null }
+  | {
+      type: "schedulePayment";
+      id: string;
+      processorRef: string;
+      paymentDate: string | null;
+    }
   | { type: "registerPaymentTx"; id: string; txRef: string; timestamp: string }
   | { type: "reportPaymentIssue"; id: string; issue: string }
   | { type: "confirmPayment"; id: string; amount: number };
 
 /** Applies one workflow transition with the model's reducer. */
-export function transition(state: InvoiceState, change: Transition): InvoiceState {
+export function transition(
+  state: InvoiceState,
+  change: Transition,
+): InvoiceState {
   const document = fromState(state);
   let action: InvoiceAction;
   switch (change.type) {
@@ -143,7 +165,11 @@ export function transition(state: InvoiceState, change: Transition): InvoiceStat
       action = Invoice.actions.accept({ payAfter: change.payAfter });
       break;
     case "reject":
-      action = Invoice.actions.reject({ id: change.id, reason: change.reason, final: change.final });
+      action = Invoice.actions.reject({
+        id: change.id,
+        reason: change.reason,
+        final: change.final,
+      });
       break;
     case "schedulePayment":
       action = Invoice.actions.schedulePayment({
@@ -160,10 +186,16 @@ export function transition(state: InvoiceState, change: Transition): InvoiceStat
       });
       break;
     case "reportPaymentIssue":
-      action = Invoice.actions.reportPaymentIssue({ id: change.id, issue: change.issue });
+      action = Invoice.actions.reportPaymentIssue({
+        id: change.id,
+        issue: change.issue,
+      });
       break;
     case "confirmPayment":
-      action = Invoice.actions.confirmPayment({ id: change.id, amount: change.amount });
+      action = Invoice.actions.confirmPayment({
+        id: change.id,
+        amount: change.amount,
+      });
       break;
   }
   return structuredClone(apply(document, action).state.global);

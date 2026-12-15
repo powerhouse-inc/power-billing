@@ -1,13 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { ADMIN, ALICE, DRIVE, DRIVE_SLUG, OPERATOR, OTHER_DRIVE, STRANGER, code, ok, setup } from "./harness.js";
+import {
+  ADMIN,
+  ALICE,
+  DRIVE,
+  DRIVE_SLUG,
+  OPERATOR,
+  OTHER_DRIVE,
+  STRANGER,
+  code,
+  ok,
+  setup,
+} from "./harness.js";
 
 describe("billing API: caller", () => {
   it("refuses an unauthenticated caller", async () => {
     const t = setup();
     expect(code(await t.workspace(undefined))).toBe("UNAUTHENTICATED");
-    expect(code(await t.command(undefined, { type: "getSubmission", submissionId: "x" }))).toBe(
-      "UNAUTHENTICATED",
-    );
+    expect(
+      code(
+        await t.command(undefined, {
+          type: "getSubmission",
+          submissionId: "x",
+        }),
+      ),
+    ).toBe("UNAUTHENTICATED");
   });
 });
 
@@ -48,7 +64,11 @@ describe("billing API: host access", () => {
 });
 
 describe("billing API: bootstrap", () => {
-  const bootstrap = { type: "bootstrap", name: "Acme", admin: { name: "Ada Admin", address: ADMIN } } as const;
+  const bootstrap = {
+    type: "bootstrap",
+    name: "Acme",
+    admin: { name: "Ada Admin", address: ADMIN },
+  } as const;
 
   it("lets only a listed host operator choose the first administrator", async () => {
     const t = setup();
@@ -74,21 +94,38 @@ describe("billing API: bootstrap", () => {
   it("saves the first administrator once", async () => {
     const t = setup();
     ok(await t.command(OPERATOR, bootstrap));
-    const again = await t.command(OPERATOR, { ...bootstrap, admin: { name: "Mallory", address: STRANGER } });
+    const again = await t.command(OPERATOR, {
+      ...bootstrap,
+      admin: { name: "Mallory", address: STRANGER },
+    });
     expect(code(again)).toBe("ALREADY_CONFIGURED");
-    expect(ok(await t.workspace(ADMIN)).directory?.members.map((m) => m.address)).toEqual([ADMIN]);
+    expect(
+      ok(await t.workspace(ADMIN)).directory?.members.map((m) => m.address),
+    ).toEqual([ADMIN]);
   });
 
   it("scopes the organization to one canonical drive", async () => {
     const t = setup();
     ok(await t.command(OPERATOR, bootstrap, DRIVE_SLUG));
     expect(ok(await t.workspace(ADMIN, DRIVE)).phase).toBe("setup");
-    expect(ok(await t.workspace(ADMIN, OTHER_DRIVE))).toMatchObject({ phase: "unconfigured", directory: null });
+    expect(ok(await t.workspace(ADMIN, OTHER_DRIVE))).toMatchObject({
+      phase: "unconfigured",
+      directory: null,
+    });
   });
 
   it("validates the administrator wallet", async () => {
     const t = setup();
-    const bad = await t.command(OPERATOR, { ...bootstrap, admin: { name: "A", address: "0x0000000000000000000000000000000000000000" } });
-    expect(bad).toMatchObject({ ok: false, error: { code: "INVALID_INPUT", field: "admin.address" } });
+    const bad = await t.command(OPERATOR, {
+      ...bootstrap,
+      admin: {
+        name: "A",
+        address: "0x0000000000000000000000000000000000000000",
+      },
+    });
+    expect(bad).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "admin.address" },
+    });
   });
 });

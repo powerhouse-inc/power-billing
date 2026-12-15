@@ -6,7 +6,13 @@
  * canonical drive id.
  */
 import type { IRelationalDb } from "@powerhousedao/shared/processors";
-import type { Directory, Evidence, HistoryAction, Member, SubmissionStatus } from "../../billing/protocol.js";
+import type {
+  Directory,
+  Evidence,
+  HistoryAction,
+  Member,
+  SubmissionStatus,
+} from "../../billing/protocol.js";
 import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
 
 export const NAMESPACE = "billing_api_v1";
@@ -103,7 +109,9 @@ export type StoredEvent = {
 };
 
 const isUniqueViolation = (error: unknown) =>
-  typeof error === "object" && error !== null && (error as { code?: unknown }).code === "23505";
+  typeof error === "object" &&
+  error !== null &&
+  (error as { code?: unknown }).code === "23505";
 
 export async function migrate(db: Db): Promise<void> {
   await db.schema
@@ -147,7 +155,11 @@ export async function migrate(db: Db): Promise<void> {
     .addColumn("submitted_at", "text", (c) => c.notNull())
     .addColumn("updated_at", "text", (c) => c.notNull())
     .addColumn("version", "integer", (c) => c.notNull())
-    .addUniqueConstraint("submissions_key_uq", ["drive_id", "contributor", "submission_key"])
+    .addUniqueConstraint("submissions_key_uq", [
+      "drive_id",
+      "contributor",
+      "submission_key",
+    ])
     .execute();
   // One live (not rejected) submission per contributor and invoice number.
   await db.schema
@@ -217,11 +229,18 @@ function toSubmission(row: SubmissionTable): StoredSubmission {
   };
 }
 
-export type NewSubmission = Omit<StoredSubmission, "replacedBy" | "finalRejected" | "version"> & {
+export type NewSubmission = Omit<
+  StoredSubmission,
+  "replacedBy" | "finalRejected" | "version"
+> & {
   invoiceNoKey: string;
 };
 
-export type InsertResult = "inserted" | "duplicate-key" | "duplicate-invoice" | "replace-conflict";
+export type InsertResult =
+  | "inserted"
+  | "duplicate-key"
+  | "duplicate-invoice"
+  | "replace-conflict";
 
 export class BillingStore {
   constructor(private readonly db: Db) {}
@@ -242,7 +261,12 @@ export class BillingStore {
   }
 
   /** Creates the workspace; false when one already exists. */
-  async createWorkspace(driveId: string, directory: Directory, actor: string, at: string): Promise<boolean> {
+  async createWorkspace(
+    driveId: string,
+    directory: Directory,
+    actor: string,
+    at: string,
+  ): Promise<boolean> {
     return this.db.transaction().execute(async (trx) => {
       const inserted = await trx
         .insertInto("workspaces")
@@ -262,7 +286,13 @@ export class BillingStore {
       if (Number(inserted.numInsertedOrUpdatedRows ?? 0n) !== 1) return false;
       await trx
         .insertInto("directory_changes")
-        .values({ drive_id: driveId, revision: directory.revision, actor, at, directory_json: JSON.stringify(directory) })
+        .values({
+          drive_id: driveId,
+          revision: directory.revision,
+          actor,
+          at,
+          directory_json: JSON.stringify(directory),
+        })
         .execute();
       return true;
     });
@@ -293,13 +323,22 @@ export class BillingStore {
       if (Number(updated.numUpdatedRows) !== 1) return false;
       await trx
         .insertInto("directory_changes")
-        .values({ drive_id: driveId, revision: next.revision, actor, at, directory_json: JSON.stringify(next) })
+        .values({
+          drive_id: driveId,
+          revision: next.revision,
+          actor,
+          at,
+          directory_json: JSON.stringify(next),
+        })
         .execute();
       return true;
     });
   }
 
-  async getSubmission(driveId: string, id: string): Promise<StoredSubmission | null> {
+  async getSubmission(
+    driveId: string,
+    id: string,
+  ): Promise<StoredSubmission | null> {
     const row = await this.db
       .selectFrom("submissions")
       .selectAll()
@@ -309,7 +348,11 @@ export class BillingStore {
     return row ? toSubmission(row) : null;
   }
 
-  async findByKey(driveId: string, contributor: string, key: string): Promise<StoredSubmission | null> {
+  async findByKey(
+    driveId: string,
+    contributor: string,
+    key: string,
+  ): Promise<StoredSubmission | null> {
     const row = await this.db
       .selectFrom("submissions")
       .selectAll()
@@ -322,9 +365,14 @@ export class BillingStore {
 
   async list(
     driveId: string,
-    filter: { contributor: string } | { statuses: readonly string[]; excludeContributor: string },
+    filter:
+      | { contributor: string }
+      | { statuses: readonly string[]; excludeContributor: string },
   ): Promise<StoredSubmission[]> {
-    let query = this.db.selectFrom("submissions").selectAll().where("drive_id", "=", driveId);
+    let query = this.db
+      .selectFrom("submissions")
+      .selectAll()
+      .where("drive_id", "=", driveId);
     if ("contributor" in filter) {
       query = query.where("contributor", "=", filter.contributor);
     } else {
@@ -333,21 +381,50 @@ export class BillingStore {
         .where("status", "in", [...filter.statuses])
         .where("contributor", "<>", filter.excludeContributor);
     }
-    const rows = await query.orderBy("submitted_at", "desc").orderBy("id").limit(1000).execute();
+    // Own submissions newest first; work queues oldest first, so a burst of new
+    // submissions can never push waiting work out of the list.
+    const order = "contributor" in filter ? "desc" : "asc";
+    const rows = await query
+      .orderBy("submitted_at", order)
+      .orderBy("id")
+      .limit(1000)
+      .execute();
     return rows.map(toSubmission);
   }
 
-  /** Whether the contributor has a finally rejected submission with this invoice number. */
-  async hasFinalRejection(driveId: string, contributor: string, invoiceNoKey: string): Promise<boolean> {
-    const row = await this.db
+  /** The contributor's rejected submissions with this invoice number. */
+  async rejectedWithNumber(
+    driveId: string,
+    contributor: string,
+    invoiceNoKey: string,
+  ): Promise<
+    { id: string; finalRejected: boolean; replacedBy: string | null }[]
+  > {
+    const rows = await this.db
       .selectFrom("submissions")
-      .select("id")
+      .select(["id", "final_rejected", "replaced_by"])
       .where("drive_id", "=", driveId)
       .where("contributor", "=", contributor)
       .where("invoice_no_key", "=", invoiceNoKey)
-      .where("final_rejected", "=", true)
-      .executeTakeFirst();
-    return row !== undefined;
+      .where("status", "=", "REJECTED")
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      finalRejected: r.final_rejected,
+      replacedBy: r.replaced_by,
+    }));
+  }
+
+  /** How many of the contributor's submissions wait for review. */
+  async countIssued(driveId: string, contributor: string): Promise<number> {
+    const row = await this.db
+      .selectFrom("submissions")
+      .select((eb) => eb.fn.countAll<string | number>().as("n"))
+      .where("drive_id", "=", driveId)
+      .where("contributor", "=", contributor)
+      .where("status", "=", "ISSUED")
+      .executeTakeFirstOrThrow();
+    return Number(row.n);
   }
 
   async events(submissionId: string): Promise<StoredEvent[]> {
@@ -372,7 +449,10 @@ export class BillingStore {
    * the replaced submission must still be the caller's, rejected, not final
    * and not yet replaced.
    */
-  async insertSubmission(row: NewSubmission, event: Omit<StoredEvent, "seq">): Promise<InsertResult> {
+  async insertSubmission(
+    row: NewSubmission,
+    event: Omit<StoredEvent, "seq">,
+  ): Promise<InsertResult> {
     try {
       return await this.db.transaction().execute(async (trx) => {
         if (row.replaces) {
@@ -417,15 +497,28 @@ export class BillingStore {
     } catch (error) {
       if (error instanceof ReplaceConflict) return "replace-conflict";
       if (!isUniqueViolation(error)) throw error;
-      const sameKey = await this.findByKey(row.driveId, row.contributor, row.submissionKey);
-      return sameKey ? "duplicate-key" : row.replaces ? "replace-conflict" : "duplicate-invoice";
+      const sameKey = await this.findByKey(
+        row.driveId,
+        row.contributor,
+        row.submissionKey,
+      );
+      return sameKey
+        ? "duplicate-key"
+        : row.replaces
+          ? "replace-conflict"
+          : "duplicate-invoice";
     }
   }
 
   /** Compare-and-set on the version; false when another change won. */
   async updateSubmission(
     current: StoredSubmission,
-    next: { status: SubmissionStatus; state: InvoiceState; finalRejected: boolean; updatedAt: string },
+    next: {
+      status: SubmissionStatus;
+      state: InvoiceState;
+      finalRejected: boolean;
+      updatedAt: string;
+    },
     event: Omit<StoredEvent, "seq">,
   ): Promise<boolean> {
     try {
@@ -446,7 +539,11 @@ export class BillingStore {
         if (Number(updated.numUpdatedRows) !== 1) return false;
         await trx
           .insertInto("submission_events")
-          .values({ submission_id: current.id, seq: current.version + 1, ...event })
+          .values({
+            submission_id: current.id,
+            seq: current.version + 1,
+            ...event,
+          })
           .execute();
         return true;
       });

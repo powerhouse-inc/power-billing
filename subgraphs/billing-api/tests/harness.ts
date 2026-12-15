@@ -12,7 +12,12 @@ import {
   type CommandOutput,
   type Workspace,
 } from "../../../billing/protocol.js";
-import { createBillingApi, type BillingHost, type BillingRequest } from "../api.js";
+import {
+  createBillingApi,
+  type BillingApiOptions,
+  type BillingHost,
+  type BillingRequest,
+} from "../api.js";
 
 export const DRIVE = "drive-1";
 export const DRIVE_SLUG = "acme-billing";
@@ -58,11 +63,15 @@ export function fakeHost(): FakeHost {
     },
     resolveCanonicalDocumentId(id) {
       const doc = canonical(id);
-      return doc ? Promise.resolve(doc) : Promise.reject(new Error("Forbidden"));
+      return doc
+        ? Promise.resolve(doc)
+        : Promise.reject(new Error("Forbidden"));
     },
     isListedAdmin: (request) => admins.has(caller(request) ?? ""),
     documentType: (id) =>
-      Promise.resolve(id === "note-1" ? "bai/knowledge-note" : "powerhouse/document-drive"),
+      Promise.resolve(
+        id === "note-1" ? "bai/knowledge-note" : "powerhouse/document-drive",
+      ),
   };
   return host;
 }
@@ -71,25 +80,45 @@ export const as = (address?: string): BillingRequest =>
   address ? { user: { address } } : {};
 
 let clock = Date.parse("2026-12-01T10:00:00.000Z");
+export const nowIso = () => new Date(clock).toISOString();
 export const advance = (ms: number) => {
   clock += ms;
 };
 
-export function setup(db?: IRelationalDb) {
+export function setup(
+  db?: IRelationalDb,
+  options: Omit<BillingApiOptions, "now"> = {},
+) {
   const database = db ?? createTestRelationalDb();
   const host = fakeHost();
-  const api = createBillingApi(database, { now: () => new Date(clock) });
+  const api = createBillingApi(database, {
+    ...options,
+    now: () => new Date(clock),
+  });
   const workspace = async (who: string | undefined, driveId = DRIVE) =>
-    decodeBillingResult<Workspace>(await api.workspace({ driveId }, as(who), host));
-  const command = async (who: string | undefined, cmd: Command | Record<string, unknown>, driveId = DRIVE) =>
+    decodeBillingResult<Workspace>(
+      await api.workspace({ driveId }, as(who), host),
+    );
+  const command = async (
+    who: string | undefined,
+    cmd: Command | Record<string, unknown>,
+    driveId = DRIVE,
+  ) =>
     decodeBillingResult<CommandOutput>(
-      await api.command({ driveId, command: JSON.stringify(cmd) }, as(who), host),
+      await api.command(
+        { driveId, command: JSON.stringify(cmd) },
+        as(who),
+        host,
+      ),
     );
   return { db: database, host, api, workspace, command };
 }
 
 export function ok<T>(result: BillingResult<T>): T {
-  if (!result.ok) throw new Error(`expected ok, got ${result.error.code}: ${result.error.message}`);
+  if (!result.ok)
+    throw new Error(
+      `expected ok, got ${result.error.code}: ${result.error.message}`,
+    );
   return result.data;
 }
 
@@ -101,25 +130,47 @@ export const TEAM = [
   { address: ADMIN, name: "Ada Admin", roles: ["admin"] },
   { address: ALICE, name: "Alice", roles: ["contributor"] },
   { address: BOB, name: "Bob", roles: ["contributor"] },
-  { address: REVIEWER, name: "Rita Reviewer", roles: ["reviewer", "contributor"] },
+  {
+    address: REVIEWER,
+    name: "Rita Reviewer",
+    roles: ["reviewer", "contributor"],
+  },
   { address: PAYER, name: "Paul Payer", roles: ["payments", "reviewer"] },
 ] as const;
 
 /** Bootstrapped and activated drive with TEAM. */
-export async function activeTeam(db?: IRelationalDb, driveId = DRIVE) {
-  const t = setup(db);
-  ok(await t.command(OPERATOR, { type: "bootstrap", name: "Acme", admin: { name: "Ada Admin", address: ADMIN } }, driveId));
+export async function activeTeam(
+  db?: IRelationalDb,
+  driveId = DRIVE,
+  options: Omit<BillingApiOptions, "now"> = {},
+) {
+  const t = setup(db, options);
+  ok(
+    await t.command(
+      OPERATOR,
+      {
+        type: "bootstrap",
+        name: "Acme",
+        admin: { name: "Ada Admin", address: ADMIN },
+      },
+      driveId,
+    ),
+  );
   ok(
     await t.command(
       ADMIN,
-      { type: "saveDirectory", directory: { name: "Acme", members: TEAM, active: true, revision: 1 } },
+      {
+        type: "saveDirectory",
+        directory: { name: "Acme", members: TEAM, active: true, revision: 1 },
+      },
       driveId,
     ),
   );
   return t;
 }
 
-export const REF = (n: number) => `attachment://v1:${n.toString(16).padStart(64, "0")}`;
+export const REF = (n: number) =>
+  `attachment://v1:${n.toString(16).padStart(64, "0")}`;
 
 /** A private invoice as the client holds it, including fields that must not be published. */
 export function privateInvoice(overrides: Record<string, unknown> = {}) {
@@ -133,11 +184,21 @@ export function privateInvoice(overrides: Record<string, unknown> = {}) {
     issuer: {
       name: "Alice Consulting",
       id: { taxId: "T-1", corpRegId: null },
-      address: { streetAddress: "1 Main", city: "Lisbon", country: "PT", secret: "x" },
+      address: {
+        streetAddress: "1 Main",
+        city: "Lisbon",
+        country: "PT",
+        secret: "x",
+      },
       contactInfo: { email: "alice@example.com", tel: null },
       country: "PT",
       paymentRouting: {
-        bank: { name: "Bank", accountNum: "PT50 0000", address: { city: "Lisbon" }, accountType: "CHECKING" },
+        bank: {
+          name: "Bank",
+          accountNum: "PT50 0000",
+          address: { city: "Lisbon" },
+          accountType: "CHECKING",
+        },
         wallet: null,
       },
       privateUrl: "https://alice.example/d/private-billing",
@@ -165,7 +226,11 @@ export function privateInvoice(overrides: Record<string, unknown> = {}) {
   };
 }
 
-export const submitCommand = (key = "draft-a:1", overrides: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
+export const submitCommand = (
+  key = "draft-a:1",
+  overrides: Record<string, unknown> = {},
+  extra: Record<string, unknown> = {},
+) => ({
   type: "submit",
   submissionKey: key,
   invoice: privateInvoice(overrides),

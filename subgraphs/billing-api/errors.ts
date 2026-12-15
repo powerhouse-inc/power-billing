@@ -27,20 +27,27 @@ export class BillingFailure extends Error {
   }
 }
 
-export const fail = (
+// Function declarations, not arrows: TypeScript narrows after a call only
+// when a `never`-returning function is declared this way.
+export function fail(
   code: BillingErrorCode,
   message: string,
   field?: string,
-): never => {
+): never {
   throw new BillingFailure(code, message, field);
-};
+}
 
-export const invalid = (field: string, message: string): never =>
-  fail("INVALID_INPUT", message, field);
+export function invalid(field: string, message: string): never {
+  throw new BillingFailure("INVALID_INPUT", message, field);
+}
 
 /** The same answer for "does not exist" and "not yours to see". */
-export const notFound = (): never =>
-  fail("NOT_FOUND", "No submission with this id is available to you.");
+export function notFound(): never {
+  throw new BillingFailure(
+    "NOT_FOUND",
+    "No submission with this id is available to you.",
+  );
+}
 
 export function toResult<T>(
   run: () => Promise<T>,

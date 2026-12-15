@@ -45,7 +45,9 @@ The shell for anything shared, even on a LAN.
 
 1. `cp .env.example .env` and set `ADMINS` to **your own** lowercase wallet address (comma-separate several). Keep
    the other values. They select `DOCUMENT_PERMISSIONS` with `DEFAULT_PROTECTION`, refuse anonymous callers with 401,
-   and turn off MCP and the workflow runtime, which Billing does not use.
+   and turn off MCP, the workflow runtime, the per-model subgraphs (`/graphql/invoice`, `/graphql/document-drive`, …)
+   and the inspection subgraph, none of which Billing uses. Connect sync does not need the per-model subgraphs:
+   `GET /d/<drive>` and the reactor subgraph `/graphql/r` (which carries the sync channel) always stay.
 2. Build, because production mode loads this package from `dist/`:
 
    ```sh
@@ -58,15 +60,17 @@ loaded`, and Billing reports the API as unavailable.
 
 3. Check it before you share the URL:
 
-   | Check                                                                                      | Expected                   |
-   | ------------------------------------------------------------------------------------------ | -------------------------- |
-   | Log line `composition: … billing-deny-package-subgraphs`                                   | the guard plugin is active |
-   | Log line `Billing: not serving subgraphs of @powerhousedao/invoice or named invoice-addon` | stock add-on removed       |
-   | `curl -s localhost:7292/ready`                                                             | `OK`                       |
-   | Anonymous `POST /graphql`                                                                  | HTTP `401`                 |
-   | `POST /graphql/invoice-addon`                                                              | HTTP `404`                 |
-   | `mutation { Invoice_processGnosisPayment }` on `/graphql` with a valid bearer              | `Cannot query field`       |
-   | Log has no `Workflow runtime started`                                                      | workflows off              |
+   | Check                                                                                      | Expected                     |
+   | ------------------------------------------------------------------------------------------ | ---------------------------- |
+   | Log line `composition: … billing-deny-package-subgraphs`                                   | the guard plugin is active   |
+   | Log line `Billing: not serving subgraphs of @powerhousedao/invoice or named invoice-addon` | stock add-on removed         |
+   | `curl -s localhost:7292/ready`                                                             | `OK`                         |
+   | Anonymous `POST /graphql`                                                                  | HTTP `401`                   |
+   | `POST /graphql/invoice-addon`                                                              | HTTP `404`                   |
+   | `POST /graphql/invoice` (per-model subgraph)                                               | HTTP `404`                   |
+   | Anonymous `GET /d/<drive-id>`                                                              | HTTP `404` `Drive not found` |
+   | `mutation { Invoice_processGnosisPayment }` on `/graphql` with a valid bearer              | `Cannot query field`         |
+   | Log has no `Workflow runtime started`                                                      | workflows off                |
 
 4. Put TLS in front (`config.switchboard.server.https` in the host file, or a reverse proxy). Connect sends a Renown
    bearer token to this origin.
@@ -112,8 +116,8 @@ Two layers. Keep them apart.
 
   Give members `READ` on the organization drive and nothing more. A drive grant covers every document in the drive,
   so nothing private or per-contributor is stored there (submissions and the directory are not documents). Do not
-  give `WRITE` to members: the reactor's generic write paths (`/graphql/r` `execute`, the generated `/graphql/invoice`
-  subgraph) follow host grants, not Billing roles. Inspect and revoke with `documentAccess`,
+  give `WRITE` to members: the reactor's generic write path (`/graphql/r` `execute`, and the generated `/graphql/invoice`
+  subgraph if `DOCUMENT_MODEL_SUBGRAPHS_ENABLED` is not `false`) follows host grants, not Billing roles. Inspect and revoke with `documentAccess`,
   `revokeDocumentPermission` and `canExecuteOperation` on the same subgraph.
 
 - Removing a member from Billing stops their organization requests. Also revoke their drive grant. A personal
@@ -203,6 +207,10 @@ personal host gives nothing in the organization, and the reverse holds too.
   drives need `SET_PREFERRED_EDITOR`.
 - Checked without a real Renown sign-in: anonymous 401 and the add-on's 404 are verified. Authenticated grants,
   bootstrap and role behaviour are the `billing-api` tests' job and need a manual pass with real wallets.
+  With `DOCUMENT_MODEL_SUBGRAPHS_ENABLED=false` and `INSPECTION_ENABLED=false` (boot on a temp data dir,
+  2026-12-15): `/d/<drive>` answered with `graphqlEndpoint` `…/graphql/r`, `/graphql/r` served reads and its sync fields
+  (`touchChannel`, `pollSyncEnvelopes`, `pushSyncEnvelopes`), `/graphql/billing-api` answered, and `/graphql/invoice`
+  and `/graphql/document-drive` returned 404. A live Connect sync against such a host is not yet checked.
 - Under `OPEN` (no `.env`) everything is allowed. Never share such a host.
 - The stock invoice editor installs its own attachment service when Connect has none. In development that service
   targets `http://localhost:4001`, which is not this project's port (`7292`). Watch uploads from private drafts until

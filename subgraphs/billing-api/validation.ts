@@ -31,15 +31,25 @@ export const LIMITS = {
 
 type Json = Record<string, unknown>;
 
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+/**
+ * Control characters (C0 and C1, keeping tab, line feed and carriage return)
+ * and format characters: zero-width spaces and joiners, bidi overrides and
+ * isolates, the BOM. They can hide differences in an invoice number or flip
+ * how a description or amount reads on the reviewer's screen.
+ */
+const INVISIBLE = /(?![\t\n\r])[\p{Cc}\p{Cf}]/gu;
+
+/** NFKC-normalized, invisible characters removed, trimmed. */
+export function normalizeText(value: string): string {
+  return value.normalize("NFKC").replace(INVISIBLE, "").trim();
+}
 
 export const isRecord = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 export function record(value: unknown, field: string): Json {
   if (!isRecord(value)) invalid(field, `${field} must be an object.`);
-  return value as Json;
+  return value;
 }
 
 export function text(
@@ -48,7 +58,7 @@ export function text(
   { max = LIMITS.text, min = 1 }: { max?: number; min?: number } = {},
 ): string {
   if (typeof value !== "string") invalid(field, `${field} must be text.`);
-  const clean = (value as string).replace(CONTROL, "").trim();
+  const clean = normalizeText(value);
   if (clean.length < min || clean.length > max) {
     invalid(field, `${field} must be ${min}–${max} characters.`);
   }
@@ -62,7 +72,7 @@ export function optionalText(
   max: number = LIMITS.text,
 ): string | null {
   if (value === undefined || value === null) return null;
-  if (typeof value === "string" && value.trim() === "") return null;
+  if (typeof value === "string" && normalizeText(value) === "") return null;
   return text(value, field, { max });
 }
 
@@ -70,7 +80,7 @@ export function address(value: unknown, field: string): string {
   if (typeof value !== "string" || !isValidAddress(value.trim())) {
     invalid(field, `${field} must be a 0x wallet address.`);
   }
-  return (value as string).trim().toLowerCase();
+  return value.trim().toLowerCase();
 }
 
 export function finite(
@@ -81,7 +91,7 @@ export function finite(
   if (typeof value !== "number" || !Number.isFinite(value)) {
     invalid(field, `${field} must be a number.`);
   }
-  const n = value as number;
+  const n = value;
   if ((min !== undefined && n < min) || (max !== undefined && n > max)) {
     invalid(field, `${field} is out of range.`);
   }
@@ -89,7 +99,8 @@ export function finite(
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
+const DATETIME =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
 
 /** A YYYY-MM-DD date, or an ISO datetime; returned unchanged when valid. */
 export function optionalDate(value: unknown, field: string): string | null {
@@ -101,7 +112,7 @@ export function optionalDate(value: unknown, field: string): string | null {
   ) {
     invalid(field, `${field} must be a date (YYYY-MM-DD) or ISO datetime.`);
   }
-  return value as string;
+  return value;
 }
 
 /** An ISO datetime, normalized to `toISOString()`. */
@@ -111,10 +122,14 @@ export function optionalDateTime(value: unknown, field: string): string | null {
 }
 
 export function id(value: unknown, field: string, max = 128): string {
-  if (typeof value !== "string" || !/^[A-Za-z0-9._:-]+$/.test(value) || value.length > max) {
+  if (
+    typeof value !== "string" ||
+    !/^[A-Za-z0-9._:-]+$/.test(value) ||
+    value.length > max
+  ) {
     invalid(field, `${field} must be an identifier.`);
   }
-  return value as string;
+  return value;
 }
 
 // ---------------------------------------------------------------------------
@@ -154,7 +169,10 @@ export function directory(value: unknown, field = "directory"): Directory {
   for (const [index, entry] of (input.members as unknown[]).entries()) {
     const next = member(entry, `${field}.members.${index}`);
     if (members.some((m) => m.address === next.address)) {
-      invalid(`${field}.members.${index}.address`, "This wallet is listed twice.");
+      invalid(
+        `${field}.members.${index}.address`,
+        "This wallet is listed twice.",
+      );
     }
     members.push(next);
   }
@@ -167,7 +185,7 @@ export function directory(value: unknown, field = "directory"): Directory {
   return {
     name: text(input.name, `${field}.name`, { max: LIMITS.name }),
     members,
-    active: input.active as boolean,
+    active: input.active,
     revision: input.revision as number,
   };
 }
@@ -190,7 +208,10 @@ function optionalObject<T>(
 function addressFields(input: Json, field: string) {
   return {
     streetAddress: optionalText(input.streetAddress, `${field}.streetAddress`),
-    extendedAddress: optionalText(input.extendedAddress, `${field}.extendedAddress`),
+    extendedAddress: optionalText(
+      input.extendedAddress,
+      `${field}.extendedAddress`,
+    ),
     city: optionalText(input.city, `${field}.city`),
     postalCode: optionalText(input.postalCode, `${field}.postalCode`, 40),
     country: optionalText(input.country, `${field}.country`, 80),
@@ -223,24 +244,52 @@ function bankFields(input: Json, field: string) {
   };
 }
 
-export function legalEntity(value: unknown, field: string): InvoiceSnapshot["issuer"] {
+export function legalEntity(
+  value: unknown,
+  field: string,
+): InvoiceSnapshot["issuer"] {
   const input = record(value, field);
-  const routing = optionalObject(input.paymentRouting, `${field}.paymentRouting`, (r) => ({
-    bank: optionalObject(r.bank, `${field}.paymentRouting.bank`, (b) => ({
-      ...bankFields(b, `${field}.paymentRouting.bank`),
-      intermediaryBank: optionalObject(
-        b.intermediaryBank,
-        `${field}.paymentRouting.bank.intermediaryBank`,
-        (i) => bankFields(i, `${field}.paymentRouting.bank.intermediaryBank`),
+  const routing = optionalObject(
+    input.paymentRouting,
+    `${field}.paymentRouting`,
+    (r) => ({
+      bank: optionalObject(r.bank, `${field}.paymentRouting.bank`, (b) => ({
+        ...bankFields(b, `${field}.paymentRouting.bank`),
+        intermediaryBank: optionalObject(
+          b.intermediaryBank,
+          `${field}.paymentRouting.bank.intermediaryBank`,
+          (i) => bankFields(i, `${field}.paymentRouting.bank.intermediaryBank`),
+        ),
+      })),
+      wallet: optionalObject(
+        r.wallet,
+        `${field}.paymentRouting.wallet`,
+        (w) => ({
+          // Never published: an RPC URL often carries the contributor's API key,
+          // and finance needs only the chain and the address.
+          rpc: null,
+          chainName: optionalText(
+            w.chainName,
+            `${field}.paymentRouting.wallet.chainName`,
+            80,
+          ),
+          chainId: optionalText(
+            w.chainId,
+            `${field}.paymentRouting.wallet.chainId`,
+            40,
+          ),
+          address:
+            optionalText(
+              w.address,
+              `${field}.paymentRouting.wallet.address`,
+              128,
+            ) === null
+              ? null
+              : address(w.address, `${field}.paymentRouting.wallet.address`),
+        }),
       ),
-    })),
-    wallet: optionalObject(r.wallet, `${field}.paymentRouting.wallet`, (w) => ({
-      rpc: optionalText(w.rpc, `${field}.paymentRouting.wallet.rpc`),
-      chainName: optionalText(w.chainName, `${field}.paymentRouting.wallet.chainName`, 80),
-      chainId: optionalText(w.chainId, `${field}.paymentRouting.wallet.chainId`, 40),
-      address: optionalText(w.address, `${field}.paymentRouting.wallet.address`, 128),
-    })),
-  }));
+    }),
+  );
   return {
     id: optionalObject(input.id, `${field}.id`, (i) => ({
       taxId: optionalText(i.taxId, `${field}.id.taxId`, 80),
@@ -250,10 +299,14 @@ export function legalEntity(value: unknown, field: string): InvoiceSnapshot["iss
     address: optionalObject(input.address, `${field}.address`, (a) =>
       addressFields(a, `${field}.address`),
     ),
-    contactInfo: optionalObject(input.contactInfo, `${field}.contactInfo`, (c) => ({
-      tel: optionalText(c.tel, `${field}.contactInfo.tel`, 40),
-      email: optionalText(c.email, `${field}.contactInfo.email`, 254),
-    })),
+    contactInfo: optionalObject(
+      input.contactInfo,
+      `${field}.contactInfo`,
+      (c) => ({
+        tel: optionalText(c.tel, `${field}.contactInfo.tel`, 40),
+        email: optionalText(c.email, `${field}.contactInfo.email`, 254),
+      }),
+    ),
     country: optionalText(input.country, `${field}.country`, 80),
     paymentRouting: routing,
   };
@@ -269,7 +322,9 @@ export function tags(value: unknown, field: string): Tag[] {
   return (value as unknown[]).map((entry, index) => {
     const tag = record(entry, `${field}.${index}`);
     return {
-      dimension: text(tag.dimension, `${field}.${index}.dimension`, { max: 100 }),
+      dimension: text(tag.dimension, `${field}.${index}.dimension`, {
+        max: 100,
+      }),
       value: text(tag.value, `${field}.${index}.value`, { max: 100 }),
       label: optionalText(tag.label, `${field}.${index}.label`, 100),
     };
@@ -299,11 +354,19 @@ export type SanitizedInvoice = {
   invoiceTags: Tag[];
 };
 
-export function invoiceSnapshot(value: unknown, field = "invoice"): SanitizedInvoice {
+export function invoiceSnapshot(
+  value: unknown,
+  field = "invoice",
+): SanitizedInvoice {
   const input = record(value, field);
-  const currency = text(input.currency, `${field}.currency`, { max: 10 }).toUpperCase();
+  const currency = text(input.currency, `${field}.currency`, {
+    max: 10,
+  }).toUpperCase();
   if (!/^[A-Z0-9]{2,10}$/.test(currency)) {
-    invalid(`${field}.currency`, "Currency must be a code such as USD or USDC.");
+    invalid(
+      `${field}.currency`,
+      "Currency must be a code such as USD or USDC.",
+    );
   }
   if (
     !Array.isArray(input.lineItems) ||
@@ -317,18 +380,29 @@ export function invoiceSnapshot(value: unknown, field = "invoice"): SanitizedInv
     const path = `${field}.lineItems.${index}`;
     const item = record(entry, path);
     const itemId = id(item.id, `${path}.id`, 64);
-    if (lineItems.some((l) => l.id === itemId)) invalid(`${path}.id`, "Duplicate line item id.");
-    const itemCurrency = text(item.currency ?? currency, `${path}.currency`, { max: 10 }).toUpperCase();
+    if (lineItems.some((l) => l.id === itemId))
+      invalid(`${path}.id`, "Duplicate line item id.");
+    const itemCurrency = text(item.currency ?? currency, `${path}.currency`, {
+      max: 10,
+    }).toUpperCase();
     if (itemCurrency !== currency) {
-      invalid(`${path}.currency`, "Every line item must use the invoice currency.");
+      invalid(
+        `${path}.currency`,
+        "Every line item must use the invoice currency.",
+      );
     }
     const excl = item.unitPriceTaxExcl;
     const incl = item.unitPriceTaxIncl;
     const hasExcl = typeof excl === "number";
     lineItems.push({
       id: itemId,
-      description: text(item.description, `${path}.description`, { max: LIMITS.description }),
-      quantity: finite(item.quantity, `${path}.quantity`, { min: Number.MIN_VALUE, max: 1e9 }),
+      description: text(item.description, `${path}.description`, {
+        max: LIMITS.description,
+      }),
+      quantity: finite(item.quantity, `${path}.quantity`, {
+        min: Number.MIN_VALUE,
+        max: 1e9,
+      }),
       taxPercent:
         item.taxPercent === undefined || item.taxPercent === null
           ? 0
@@ -356,7 +430,11 @@ export function invoiceSnapshot(value: unknown, field = "invoice"): SanitizedInv
 }
 
 const ATTACHMENT = /^attachment:\/\/v[0-9]+:[0-9a-f]{64}$/;
-const EVIDENCE_KINDS: readonly EvidenceKind[] = ["baseInvoice", "timeTrackingReport", "receipt"];
+const EVIDENCE_KINDS: readonly EvidenceKind[] = [
+  "baseInvoice",
+  "timeTrackingReport",
+  "receipt",
+];
 
 export function evidence(
   value: unknown,
@@ -379,7 +457,7 @@ export function evidence(
     }
     const kind = item.kind as EvidenceKind;
     const next: Evidence = {
-      ref: item.ref as string,
+      ref: item.ref,
       kind,
       label: text(item.label, `${path}.label`, { max: 120 }),
     };
@@ -392,7 +470,14 @@ export function evidence(
     } else if (out.some((e) => e.kind === kind)) {
       invalid(`${path}.kind`, `Only one ${kind} attachment.`);
     }
-    if (out.some((e) => e.ref === next.ref && e.kind === next.kind && e.lineItemId === next.lineItemId)) {
+    if (
+      out.some(
+        (e) =>
+          e.ref === next.ref &&
+          e.kind === next.kind &&
+          e.lineItemId === next.lineItemId,
+      )
+    ) {
       invalid(`${path}.ref`, "Duplicate attachment.");
     }
     out.push(next);
@@ -468,12 +553,13 @@ export function parseCommand(json: string): Command {
         payAfter: optionalDateTime(input.payAfter, "payAfter"),
       };
     case "reject":
-      if (typeof input.final !== "boolean") invalid("final", "final must be true or false.");
+      if (typeof input.final !== "boolean")
+        invalid("final", "final must be true or false.");
       return {
         type,
         submissionId: submissionId(),
         reason: text(input.reason, "reason", { max: LIMITS.longText }),
-        final: input.final as boolean,
+        final: input.final,
       };
     case "schedulePayment":
       return {
@@ -502,7 +588,10 @@ export function parseCommand(json: string): Command {
         type,
         submissionId: submissionId(),
         paymentId: id(input.paymentId, "paymentId"),
-        amount: finite(input.amount, "amount", { min: Number.MIN_VALUE, max: 1e12 }),
+        amount: finite(input.amount, "amount", {
+          min: Number.MIN_VALUE,
+          max: 1e12,
+        }),
       };
   }
 }

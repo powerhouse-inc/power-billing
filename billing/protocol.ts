@@ -124,7 +124,9 @@ export type SubmissionStatus = InvoiceStatus;
 /**
  * Allow-listed invoice fields a contributor publishes. Anything else on the
  * private invoice (notes, exported data, private tags, payments, rejections,
- * status, unselected attachments) is dropped. Attachment refs inside
+ * status, unselected attachments, the wallet `rpc` URL) is dropped. Text is
+ * NFKC-normalized with zero-width, bidi and control characters removed; a
+ * wallet `address`, when given, must be a 0x wallet. Attachment refs inside
  * `lineItems[].receipts`, `baseInvoice` and `timeTrackingReport` are kept
  * only when listed in `evidence`.
  */
@@ -237,7 +239,11 @@ export type SubmissionAction =
 
 export type Command =
   /** Listed host operator only, phase `unconfigured`. Saves the first administrator atomically. */
-  | { type: "bootstrap"; name: string; admin: { name: string; address: Address } }
+  | {
+      type: "bootstrap";
+      name: string;
+      admin: { name: string; address: Address };
+    }
   /**
    * Administrator only. Replaces the directory (add, remove, multi-role
    * assignment, rename, activation). `directory.revision` must equal the
@@ -254,6 +260,10 @@ export type Command =
    * Use one stable key per private draft revision (e.g. a hash of draft id
    * and revision; do not send private URLs). `replaces` must name the
    * caller's own non-final `REJECTED` submission that has not been replaced.
+   * An invoice number that was returned comes back only as that replacement;
+   * one that was finally rejected never comes back (`DUPLICATE_INVOICE`).
+   * At most 50 of a contributor's submissions may wait in review
+   * (`LIMIT_REACHED`).
    */
   | {
       type: "submit";
@@ -278,7 +288,11 @@ export type Command =
       processorRef: string;
       paymentDate?: string | null;
     }
-  /** Payment operator, not the owner, status PAYMENTSCHEDULED. External transfer reference. */
+  /**
+   * Payment operator, not the owner, status PAYMENTSCHEDULED. External transfer
+   * reference. The stored payment date is the server's time; `timestamp` is
+   * kept in the history as the payer's claimed transfer time.
+   */
   | {
       type: "recordPayment";
       submissionId: string;
@@ -287,9 +301,23 @@ export type Command =
       timestamp?: string | null;
     }
   /** Payment operator, not the owner, status PAYMENTSCHEDULED or PAYMENTSENT. */
-  | { type: "reportPaymentIssue"; submissionId: string; paymentId: string; issue: string }
-  /** Owner only (contributor role), status PAYMENTSENT. `amount` > 0 as received. */
-  | { type: "confirmReceipt"; submissionId: string; paymentId: string; amount: number };
+  | {
+      type: "reportPaymentIssue";
+      submissionId: string;
+      paymentId: string;
+      issue: string;
+    }
+  /**
+   * Owner only (contributor role), status PAYMENTSENT. `amount` must equal the
+   * invoice total (`INVALID_INPUT` on `amount` otherwise); a different amount
+   * received is a payment issue to raise with finance.
+   */
+  | {
+      type: "confirmReceipt";
+      submissionId: string;
+      paymentId: string;
+      amount: number;
+    };
 
 export type CommandType = Command["type"];
 
@@ -321,7 +349,9 @@ export type BillingErrorCode =
   | "IDEMPOTENCY_CONFLICT"
   | "DUPLICATE_INVOICE"
   | "PAY_AFTER_NOT_REACHED"
-  | "UNAVAILABLE";
+  | "UNAVAILABLE"
+  /** Added 2026-12-15: too many submissions of yours are waiting for review. */
+  | "LIMIT_REACHED";
 
 export type BillingError = {
   code: BillingErrorCode;
@@ -350,7 +380,10 @@ export function decodeBillingResult<T>(json: string): BillingResult<T> {
   }
   return {
     ok: false,
-    error: { code: "UNAVAILABLE", message: "Unreadable response from the billing API." },
+    error: {
+      code: "UNAVAILABLE",
+      message: "Unreadable response from the billing API.",
+    },
   };
 }
 

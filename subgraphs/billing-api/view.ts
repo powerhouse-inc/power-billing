@@ -13,7 +13,12 @@ import {
   type SubmissionSummary,
   type Workspace,
 } from "../../billing/protocol.js";
-import type { BillingStore, StoredEvent, StoredSubmission, StoredWorkspace } from "./store.js";
+import type {
+  BillingStore,
+  StoredEvent,
+  StoredSubmission,
+  StoredWorkspace,
+} from "./store.js";
 
 export const PAYMENT_QUEUE: readonly SubmissionStatus[] = [
   "ACCEPTED",
@@ -24,7 +29,8 @@ export const PAYMENT_QUEUE: readonly SubmissionStatus[] = [
 
 export type Viewer = { address: string; member: Member | null; now: Date };
 
-export const has = (viewer: Viewer, role: Role) => viewer.member?.roles.includes(role) ?? false;
+export const has = (viewer: Viewer, role: Role) =>
+  viewer.member?.roles.includes(role) ?? false;
 
 /** Read rule: own (contributor), review queue (reviewer), payment queue (payments). */
 export function canRead(viewer: Viewer, s: StoredSubmission): boolean {
@@ -34,28 +40,42 @@ export function canRead(viewer: Viewer, s: StoredSubmission): boolean {
   return has(viewer, "payments") && PAYMENT_QUEUE.includes(s.status);
 }
 
-export function actions(viewer: Viewer, s: StoredSubmission): SubmissionAction[] {
+export function actions(
+  viewer: Viewer,
+  s: StoredSubmission,
+): SubmissionAction[] {
   const own = s.contributor === viewer.address;
   const out: SubmissionAction[] = [];
-  if (!own && has(viewer, "reviewer") && s.status === "ISSUED") out.push("accept", "reject");
+  if (!own && has(viewer, "reviewer") && s.status === "ISSUED")
+    out.push("accept", "reject");
   if (!own && has(viewer, "payments")) {
     const payAfter = s.state.payAfter ? Date.parse(s.state.payAfter) : 0;
-    if (s.status === "ACCEPTED" && payAfter <= viewer.now.getTime()) out.push("schedulePayment");
+    if (s.status === "ACCEPTED" && payAfter <= viewer.now.getTime())
+      out.push("schedulePayment");
     if (s.status === "PAYMENTSCHEDULED") out.push("recordPayment");
-    if (s.status === "PAYMENTSCHEDULED" || s.status === "PAYMENTSENT") out.push("reportPaymentIssue");
+    if (s.status === "PAYMENTSCHEDULED" || s.status === "PAYMENTSENT")
+      out.push("reportPaymentIssue");
   }
-  if (own && has(viewer, "contributor") && s.status === "PAYMENTSENT") out.push("confirmReceipt");
+  if (own && has(viewer, "contributor") && s.status === "PAYMENTSENT")
+    out.push("confirmReceipt");
   return out;
 }
 
 const nameOf = (members: readonly Member[], address: string) =>
   members.find((m) => m.address === address)?.name ?? null;
 
-export function summary(viewer: Viewer, members: readonly Member[], s: StoredSubmission): SubmissionSummary {
+export function summary(
+  viewer: Viewer,
+  members: readonly Member[],
+  s: StoredSubmission,
+): SubmissionSummary {
   const last = s.state.rejections.at(-1);
   return {
     id: s.id,
-    contributor: { address: s.contributor, name: nameOf(members, s.contributor) ?? "Former member" },
+    contributor: {
+      address: s.contributor,
+      name: nameOf(members, s.contributor) ?? "Former member",
+    },
     invoiceNo: s.state.invoiceNo,
     issuerName: s.state.issuer.name ?? null,
     currency: s.state.currency,
@@ -127,8 +147,10 @@ export async function workspaceView(
   const member = viewer.member;
   const members = ws?.members ?? [];
   const list = async (rows: Promise<StoredSubmission[]>) =>
-    (await rows).filter((s) => canRead(viewer, s)).map((s) => summary(viewer, members, s));
-  const active = ws !== null && member !== null;
+    (await rows)
+      .filter((s) => canRead(viewer, s))
+      .map((s) => summary(viewer, members, s));
+  const isMember = ws !== null && member !== null;
   return {
     protocol: BILLING_PROTOCOL_VERSION,
     driveId,
@@ -142,19 +164,34 @@ export async function workspaceView(
     organization: ws && member ? { name: ws.name, active: ws.active } : null,
     directory:
       ws && has(viewer, "admin")
-        ? { name: ws.name, members: ws.members, active: ws.active, revision: ws.revision }
+        ? {
+            name: ws.name,
+            members: ws.members,
+            active: ws.active,
+            revision: ws.revision,
+          }
         : null,
     mine:
-      active && has(viewer, "contributor")
+      isMember && has(viewer, "contributor")
         ? await list(store.list(driveId, { contributor: viewer.address }))
         : [],
     review:
-      active && has(viewer, "reviewer")
-        ? await list(store.list(driveId, { statuses: ["ISSUED"], excludeContributor: viewer.address }))
+      isMember && has(viewer, "reviewer")
+        ? await list(
+            store.list(driveId, {
+              statuses: ["ISSUED"],
+              excludeContributor: viewer.address,
+            }),
+          )
         : [],
     payments:
-      active && has(viewer, "payments")
-        ? await list(store.list(driveId, { statuses: PAYMENT_QUEUE, excludeContributor: viewer.address }))
+      isMember && has(viewer, "payments")
+        ? await list(
+            store.list(driveId, {
+              statuses: PAYMENT_QUEUE,
+              excludeContributor: viewer.address,
+            }),
+          )
         : [],
     serverTime: viewer.now.toISOString(),
   };
