@@ -17,3 +17,6 @@ projects-import.js
 
 # Real-identity e2e tests: generated wallets, client keys, bearer tokens (ticket 08)
 .e2e/
+
+# Billing signing key file, when BILLING_SIGNER_PRIVATE_KEY is not used (design 07 A12)
+.billing/

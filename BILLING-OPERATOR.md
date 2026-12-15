@@ -79,6 +79,76 @@ loaded`, and Billing reports the API as unavailable.
 `ADMINS` lists **host operators**: they bypass every document check on this host. It is not a Billing role. Keep it to
 the people who run the server.
 
+## The billing signing key (K)
+
+billing-api signs each organization's `BOOTSTRAP` and `RETIRE_WORKSPACE` with its own key, K (ADR 0011). The
+BillingIndex processor counts only operations signed by K (or a did you list after a rotation), and billing-api still
+checks the document before it trusts one. Without K, Billing answers UNAVAILABLE and nobody can bootstrap.
+
+**Generate.** Locally, `node scripts/billing-signer-key.mjs` writes `BILLING_SIGNER_PRIVATE_KEY` to `.env` (a new
+mode-600 file renamed over the old one) and prints only the did. For production, run it on a trusted machine and move
+the value into your secret store. Never reuse the Switchboard key (`PH_RENOWN_PRIVATE_KEY`, `.ph/.keypair.json`).
+
+**Store.** Give the Switchboard process the key one of two ways:
+
+| Variable                       | Meaning                                                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `BILLING_SIGNER_PRIVATE_KEY`   | The JSON key pair, from your secret store. Wins over the file.                                                           |
+| `BILLING_SIGNER_KEYPAIR`       | A key file path (default `.billing/signer-keypair.json`). It must be mode 600 and outside `.ph/`, or the key is refused. |
+| `BILLING_SIGNER_PREVIOUS_DIDS` | Comma-separated dids of earlier keys whose workspaces still count. Empty unless you rotated.                             |
+
+At load, the key must sign and verify a probe action, and must differ from the host key: the processor records the
+host key's did, and billing-api refuses a K equal to it (or any K before the processor has run). Errors name a code
+(`SIGNER_MISSING`, `SIGNER_INVALID`, `SIGNER_IS_HOST_KEY`, `SIGNER_PATH_UNSAFE`, `SIGNER_FILE_MODE`) and never the key.
+
+**Back up.** Keep a copy of the key pair in your secret store's backup. Losing K blocks new bootstraps until you set a
+new one; existing organizations keep working if you list the lost key's did in `BILLING_SIGNER_PREVIOUS_DIDS`.
+
+**Check.** After a restart, `[billing-index] SIGNER_MISSING` in the log means the processor found no usable K.
+`billingWorkspace` then answers UNAVAILABLE. Fix the variable and restart: the processor records every validly
+signed `BOOTSTRAP` and `RETIRE_WORKSPACE` whatever its signer, and decides trust when billing-api asks, so
+operations it saw while K was missing count as soon as K is back, with no replay.
+
+**Rotate (routine).**
+
+1. Generate a new key and note the old key's did (the script prints it for a `.env` that already has a key).
+2. Set the new key, and add the old did to `BILLING_SIGNER_PREVIOUS_DIDS`.
+3. Restart. New organizations are bootstrapped with the new key; existing ones still count through the old did.
+
+Keep the old did listed for as long as any organization bootstrapped with it is in use: dropping it hides those
+organizations (Billing answers `unconfigured` for them). Billing cannot yet re-anchor an existing organization on the
+new key.
+
+**After a leak.** Rotate as above at once, and destroy every copy of the old key. What someone holding the old key can
+and cannot do while its did is still listed:
+
+- They **cannot** take over an organization that already has a workspace. The earliest workspace wins by the ordinal
+  the reactor gave its `BOOTSTRAP` when it stored it, not by any date in the signed input, so a forgery is always
+  later than the real workspace. They also cannot retire, edit or read the real workspace: that needs a write on a
+  protected, ownerless document that no member holds, and a K signature names its document.
+- They **can** sign a `BOOTSTRAP` for an app drive that has no workspace yet. billing-api still refuses it unless its
+  document is a protected, ownerless `billing/workspace` whose only parent is a protected, ownerless ledger with no
+  parent and no grants. Treat any such candidate as hostile.
+
+To look for one, list the rows signed by the leaked did that were stored after the leak (Postgres read store or the
+PGlite one, schema `BillingIndex`):
+
+```sql
+select workspace_document_id, app_drive_id, ordinal
+from "BillingIndex".billing_candidates
+where signer_did = '<leaked did>'
+order by ordinal;
+```
+
+Compare them with the organizations you set up. Delete a hostile workspace document as an operator: its rows leave the
+index with it. Once no organization you run depends on the old did, remove it from `BILLING_SIGNER_PREVIOUS_DIDS`.
+
+**Rebuild the index.** The index can be rebuilt from the documents: enable the inspection subgraph for a moment
+(`INSPECTION_ENABLED=true`), call `inspectionRerunProcessor(<BillingIndex processor id>, true)` as an operator, then
+retry the other BillingIndex processors (`inspectionRetryProcessor`): they share one namespace. Turn inspection off
+again. Upgrading from a build before this one drops the old `billing_workspace_candidates` table, so rebuild once
+after that upgrade.
+
 ## First administrator (bootstrap)
 
 1. The operator signs in to Connect with Renown using the wallet listed in `ADMINS`, adds the organization drive from

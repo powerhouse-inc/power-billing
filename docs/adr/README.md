@@ -12,3 +12,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0008. Removed members keep a narrow view of their own invoices](0008-removed-members-invoices.md)
 - [0009. What the repository tracks](0009-what-the-repository-tracks.md)
 - [0010. One workspace document, separate production identities, visible directory history](0010-workspace-identities-and-history.md)
+- [0011. A dedicated billing key anchors each organization's workspace](0011-workspace-trust-anchor.md)

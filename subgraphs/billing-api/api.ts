@@ -16,12 +16,24 @@ import {
   type SubmissionStatus,
   type Workspace,
 } from "../../billing/protocol.js";
+import { BillingWorkspace } from "../../document-models/billing-workspace/index.js";
+import type { BillingSigner } from "../../processors/billing-index/signer.js";
+import { actionSignerIdentity, actionSigningTarget } from "document-model";
 import { createHash, randomUUID } from "node:crypto";
-import { fail, notFound, toResult } from "./errors.js";
+import type {
+  BillingDocuments,
+  BillingRequest,
+  WorkspaceAction,
+  WorkspaceRef,
+  WorkspaceState,
+} from "./documents.js";
+import { assertActionsApplied, fail, notFound, toResult } from "./errors.js";
 import { buildIssuedInvoice, transition, type Transition } from "./invoice.js";
 import { BillingStore, type StoredSubmission } from "./store.js";
 import { evidence, invoiceSnapshot, parseCommand } from "./validation.js";
 import { canRead, detail, has, workspaceView, type Viewer } from "./view.js";
+
+export type { BillingRequest } from "./documents.js";
 
 /** JSON with sorted keys, so equal content hashes equally. */
 export function stableJson(value: unknown): string {
@@ -60,12 +72,52 @@ export function activationGap(members: readonly Member[]): string | null {
   return null;
 }
 
-export type BillingRequest = { user?: { address?: string | null } | null };
+/**
+ * Runs BOOTSTRAP through the reducer on an empty document and fails with the
+ * reducer's error, so bad input never leaves an orphan ledger behind.
+ */
+function dryRunBootstrap(
+  input: Parameters<typeof BillingWorkspace.actions.bootstrap>[0],
+): void {
+  let action;
+  try {
+    action = BillingWorkspace.actions.bootstrap(input);
+  } catch {
+    return fail(
+      "INVALID_INPUT",
+      "Check the organization and administrator details.",
+    );
+  }
+  const result = BillingWorkspace.reducer(
+    BillingWorkspace.utils.createDocument(),
+    action,
+  );
+  const operation = result.operations.global.at(-1);
+  if (operation?.error !== undefined) {
+    assertActionsApplied(
+      [
+        {
+          kind: "reducer-error",
+          message: operation.error,
+          ...(operation.errorCode !== undefined
+            ? { code: operation.errorCode }
+            : {}),
+        },
+      ],
+      1,
+    );
+  }
+}
+
+const sameRoles = (a: readonly Role[], b: readonly Role[]) =>
+  a.length === b.length && a.every((role) => b.includes(role));
 
 /** The host permission service the resolvers rely on (the subgraph in production). */
 export type BillingHost = {
   /** Switchboard authorization policy, e.g. "OPEN", "ADMIN_ONLY", "DOCUMENT_PERMISSIONS". */
   policy: string;
+  /** True when the host provides a live DocumentPermissionService. */
+  hasPermissionService: boolean;
   assertCanRead(identifier: string, request: BillingRequest): Promise<unknown>;
   resolveCanonicalDocumentId(
     identifier: string,
@@ -85,16 +137,57 @@ export type BillingApiOptions = {
   allowOpenPolicy?: boolean;
   /** Submissions one contributor may have waiting for review (default 50). */
   maxIssuedPerContributor?: number;
+  /**
+   * The billing signing key K (design 07 A12). Without it, or when it fails,
+   * bootstrap answers UNAVAILABLE.
+   */
+  loadSigner?: () => Promise<BillingSigner>;
+  /**
+   * The Switchboard host key's did, as BillingIndex recorded it. When given,
+   * K is used only if this answers a did and K differs from it (07c SL2).
+   */
+  hostKeyDid?: () => Promise<string | null>;
+  /**
+   * How long a workspace this process just bootstrapped is served from its
+   * write-through entry while the index has not listed it (default 2 min).
+   * After that the index decides (07c SL6).
+   */
+  indexLagWindowMs?: number;
+  /** How long a bootstrap waits for another one on the same drive (default 30 s). */
+  bootstrapLockTimeoutMs?: number;
   onUnexpected?: (error: unknown) => void;
 };
 
-type Caller = { address: string; driveId: string; hostAdmin: boolean };
+const SIGNER_UNAVAILABLE =
+  "Billing needs its signing key on this Switchboard. Ask the operator.";
+
+/**
+ * `canWrite`: the request is a mutation. Query-bound host clients refuse
+ * writes, so a query never writes (07c SM2).
+ */
+type Caller = {
+  address: string;
+  driveId: string;
+  hostAdmin: boolean;
+  canWrite: boolean;
+};
+
+/** A write-through entry; `graceUntil` is 0 once the index has listed it. */
+type KnownWorkspace = { ref: WorkspaceRef; graceUntil: number };
 
 export function createBillingApi(
+  documents: BillingDocuments,
   relationalDb: IRelationalDb,
   options: BillingApiOptions = {},
 ) {
   const now = options.now ?? (() => new Date());
+  // Write-through entries that cover processor lag (design D5), by app drive.
+  const knownWorkspaces = new Map<string, KnownWorkspace>();
+  const lagWindowMs = options.indexLagWindowMs ?? 120_000;
+  // Workspaces this process created: the only ones it may retire with K.
+  const createdHere = new Set<string>();
+  const lockTimeoutMs = options.bootstrapLockTimeoutMs ?? 30_000;
+  const bootstrapLocks = new Map<string, Promise<void>>();
   let opening: Promise<BillingStore> | undefined;
   const store = () => {
     opening ??= BillingStore.open(relationalDb).catch((error: unknown) => {
@@ -104,19 +197,58 @@ export function createBillingApi(
     return opening;
   };
 
+  async function withBootstrapLock<T>(
+    appDriveId: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    const previous = bootstrapLocks.get(appDriveId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    bootstrapLocks.set(appDriveId, tail);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timedOut = await Promise.race([
+        previous.then(() => false),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(true), lockTimeoutMs);
+        }),
+      ]);
+      if (timedOut) {
+        fail(
+          "UNAVAILABLE",
+          "Another setup for this drive is still running. Try again shortly.",
+        );
+      }
+      return await run();
+    } finally {
+      clearTimeout(timer);
+      release();
+      if (bootstrapLocks.get(appDriveId) === tail) {
+        bootstrapLocks.delete(appDriveId);
+      }
+    }
+  }
+
   async function authorize(
     driveId: unknown,
     request: BillingRequest,
     host: BillingHost,
+    canWrite: boolean,
   ): Promise<Caller> {
     const address = request.user?.address;
     if (typeof address !== "string" || address === "") {
       fail("UNAUTHENTICATED", "Sign in with Renown to use Billing.");
     }
-    if (host.policy === "OPEN" && !options.allowOpenPolicy) {
+    const policyAllowed =
+      (host.policy === "DOCUMENT_PERMISSIONS" && host.hasPermissionService) ||
+      (host.policy === "OPEN" && options.allowOpenPolicy === true);
+    if (!policyAllowed) {
       fail(
         "UNAVAILABLE",
-        "Billing needs a Switchboard with authentication enabled.",
+        "Billing needs a Switchboard with document permissions enabled.",
       );
     }
     if (
@@ -143,39 +275,220 @@ export function createBillingApi(
       address: address.toLowerCase(),
       driveId: canonical,
       hostAdmin: host.isListedAdmin(request),
+      canWrite,
     };
   }
 
-  async function context(caller: Caller) {
-    const db = await store();
-    const ws = await db.getWorkspace(caller.driveId);
-    const viewer: Viewer = {
+  async function billingSigner(): Promise<BillingSigner> {
+    if (!options.loadSigner) return fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
+    let signer: BillingSigner;
+    try {
+      signer = await options.loadSigner();
+      if (options.hostKeyDid) {
+        // K must differ from the host key, which signs every generic write.
+        const hostDid = await options.hostKeyDid();
+        if (!hostDid || hostDid === signer.did) throw new Error("host key");
+      }
+    } catch {
+      // Never pass the loader's error on: it may describe the key.
+      return fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
+    }
+    return signer;
+  }
+
+  /**
+   * `action` signed with K for `documentId` (design 07 A12). Only BOOTSTRAP
+   * and RETIRE_WORKSPACE, and only for a workspace this process created or
+   * the lookup accepted; never for an id taken from input.
+   */
+  async function signWithK<A extends WorkspaceAction>(
+    action: A,
+    documentId: string,
+  ): Promise<A> {
+    const { signer } = await billingSigner();
+    const signature = await signer.signAction(
+      action,
+      actionSigningTarget(action, documentId, "main"),
+    );
+    return {
+      ...action,
+      context: {
+        ...action.context,
+        signer: { ...actionSignerIdentity(signer), signatures: [signature] },
+      },
+    };
+  }
+
+  /**
+   * K-signs RETIRE_WORKSPACE on a duplicate this process created. Mutations
+   * only (07c SM2). True once it is retired; never throws.
+   */
+  async function retireDuplicate(
+    duplicate: WorkspaceRef,
+    winner: WorkspaceRef,
+    actor: string,
+    request: BillingRequest,
+  ): Promise<boolean> {
+    try {
+      const action = await signWithK(
+        BillingWorkspace.actions.retireWorkspace({
+          reason: `Duplicate bootstrap; superseded by ${winner.workspaceId}.`,
+          actor,
+          at: now().toISOString(),
+        }),
+        duplicate.workspaceId,
+      );
+      const outcomes = await documents.dispatchWorkspace(
+        duplicate.workspaceId,
+        [action],
+        request,
+      );
+      assertActionsApplied(outcomes, 1);
+      createdHere.delete(duplicate.workspaceId);
+      return true;
+    } catch (error) {
+      options.onUnexpected?.(error);
+      return false;
+    }
+  }
+
+  async function lookupWorkspaceRef(
+    caller: Caller,
+    request: BillingRequest,
+  ): Promise<WorkspaceRef | null> {
+    const appDriveId = caller.driveId;
+    const lookup = await documents.findWorkspace(appDriveId);
+    const cached = knownWorkspaces.get(appDriveId);
+    // The entry covers processor lag only for a while after bootstrap (SL6).
+    const lagging = !!cached && now().getTime() < cached.graceUntil;
+    switch (lookup.kind) {
+      case "found": {
+        const winner = lookup.workspace;
+        // Another replica's earlier workspace won over ours (07c review M3).
+        // The duplicate is ignored here; only a mutation retires it, and the
+        // entry moves to the winner once it has (07c SM2).
+        if (
+          cached &&
+          cached.ref.workspaceId !== winner.workspaceId &&
+          createdHere.has(cached.ref.workspaceId) &&
+          !(
+            caller.canWrite &&
+            (await retireDuplicate(cached.ref, winner, caller.address, request))
+          )
+        ) {
+          return winner;
+        }
+        knownWorkspaces.set(appDriveId, { ref: winner, graceUntil: 0 });
+        return winner;
+      }
+      case "none":
+        // Once the index has refused the entry, or the lag window is over
+        // and the index still doesn't list it, drop it.
+        if (
+          cached &&
+          lagging &&
+          !lookup.rejected.includes(cached.ref.workspaceId)
+        ) {
+          return cached.ref;
+        }
+        knownWorkspaces.delete(appDriveId);
+        return null;
+      case "unavailable": {
+        if (lookup.reason === "SIGNER_MISSING") {
+          fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
+        }
+        if (lookup.reason === "INDEX_CATCHING_UP") {
+          fail(
+            "UNAVAILABLE",
+            "The billing workspace index is catching up. Try again shortly.",
+          );
+        }
+        if (cached && lagging) return cached.ref;
+        fail("UNAVAILABLE", "The billing workspace index is not ready yet.");
+      }
+    }
+  }
+
+  async function loadWorkspace(
+    caller: Caller,
+    request: BillingRequest,
+  ): Promise<{ ref: WorkspaceRef; state: WorkspaceState } | null> {
+    const appDriveId = caller.driveId;
+    const ref = await lookupWorkspaceRef(caller, request);
+    if (!ref) return null;
+    const state = await documents.readWorkspace(ref.workspaceId, request);
+    const organization = state.organization;
+    // The document must belong to this drive and ledger (07c review M4).
+    const belongs =
+      !!organization &&
+      organization.appDriveId === appDriveId &&
+      organization.ledgerDriveId === ref.ledgerDriveId;
+    if (!organization || !belongs || organization.retired) {
+      if (organization && !belongs) {
+        options.onUnexpected?.(
+          new Error(
+            `Workspace ${ref.workspaceId} does not belong to drive ${appDriveId}.`,
+          ),
+        );
+      }
+      if (
+        knownWorkspaces.get(appDriveId)?.ref.workspaceId === ref.workspaceId
+      ) {
+        knownWorkspaces.delete(appDriveId);
+      }
+      return null;
+    }
+    return { ref, state };
+  }
+
+  function viewerOf(caller: Caller, ws: WorkspaceState | null): Viewer {
+    const members =
+      ws?.organization && !ws.organization.retired ? ws.members : [];
+    return {
       address: caller.address,
-      member: ws?.members.find((m) => m.address === caller.address) ?? null,
+      member: members.find((m) => m.address === caller.address) ?? null,
       now: now(),
     };
-    return { db, ws, viewer };
   }
 
-  async function workspaceFor(caller: Caller): Promise<Workspace> {
-    const { db, ws, viewer } = await context(caller);
-    return workspaceView(db, caller.driveId, ws, viewer, caller.hostAdmin);
+  async function context(caller: Caller, request: BillingRequest) {
+    const [db, loaded] = await Promise.all([
+      store(),
+      loadWorkspace(caller, request),
+    ]);
+    const ws = loaded?.state ?? null;
+    const viewer = viewerOf(caller, ws);
+    return { db, ref: loaded?.ref ?? null, ws, viewer };
   }
 
-  async function run(caller: Caller, command: Command): Promise<CommandOutput> {
+  async function workspaceFor(
+    caller: Caller,
+    request: BillingRequest,
+  ): Promise<Workspace> {
+    const loaded = await loadWorkspace(caller, request);
+    const ws = loaded?.state ?? null;
+    const viewer = viewerOf(caller, ws);
+    return workspaceView(store, caller.driveId, ws, viewer, caller.hostAdmin);
+  }
+
+  async function run(
+    caller: Caller,
+    command: Command,
+    request: BillingRequest,
+  ): Promise<CommandOutput> {
     switch (command.type) {
       case "bootstrap":
-        return bootstrap(caller, command);
+        return bootstrap(caller, command, request);
       case "saveDirectory":
-        return saveDirectory(caller, command.directory);
+        return saveDirectory(caller, command.directory, request);
       case "submit":
-        return submit(caller, command);
+        return submit(caller, command, request);
       case "getSubmission": {
-        const { db, ws, viewer } = await context(caller);
+        const { db, ws, viewer } = await context(caller, request);
         const found = await readable(db, caller, viewer, command.submissionId);
         return {
           workspace: await workspaceView(
-            db,
+            () => Promise.resolve(db),
             caller.driveId,
             ws,
             viewer,
@@ -190,7 +503,7 @@ export function createBillingApi(
         };
       }
       case "accept":
-        return act(caller, command.submissionId, {
+        return act(caller, request, command.submissionId, {
           role: "reviewer",
           from: ["ISSUED"],
           build: () => {
@@ -203,7 +516,7 @@ export function createBillingApi(
           },
         });
       case "reject":
-        return act(caller, command.submissionId, {
+        return act(caller, request, command.submissionId, {
           role: "reviewer",
           from: ["ISSUED"],
           build: () => ({
@@ -218,7 +531,7 @@ export function createBillingApi(
           }),
         });
       case "schedulePayment":
-        return act(caller, command.submissionId, {
+        return act(caller, request, command.submissionId, {
           role: "payments",
           from: ["ACCEPTED"],
           build: (current) => {
@@ -244,7 +557,7 @@ export function createBillingApi(
           },
         });
       case "recordPayment":
-        return act(caller, command.submissionId, {
+        return act(caller, request, command.submissionId, {
           role: "payments",
           from: ["PAYMENTSCHEDULED"],
           build: () => ({
@@ -262,7 +575,7 @@ export function createBillingApi(
           }),
         });
       case "reportPaymentIssue":
-        return act(caller, command.submissionId, {
+        return act(caller, request, command.submissionId, {
           role: "payments",
           from: ["PAYMENTSCHEDULED", "PAYMENTSENT"],
           build: () => ({
@@ -276,7 +589,7 @@ export function createBillingApi(
           }),
         });
       case "confirmReceipt":
-        return act(caller, command.submissionId, {
+        return act(caller, request, command.submissionId, {
           role: "contributor",
           owner: true,
           from: ["PAYMENTSENT"],
@@ -311,43 +624,104 @@ export function createBillingApi(
   async function bootstrap(
     caller: Caller,
     command: Extract<Command, { type: "bootstrap" }>,
+    request: BillingRequest,
   ): Promise<CommandOutput> {
     if (!caller.hostAdmin) {
       fail("FORBIDDEN", "Only a listed Switchboard operator can start setup.");
     }
-    const db = await store();
-    const created = await db.createWorkspace(
-      caller.driveId,
-      {
+    await withBootstrapLock(caller.driveId, async () => {
+      const at = now().toISOString();
+      const bootstrapInput = (ledgerDriveId: string) => ({
+        appDriveId: caller.driveId,
+        ledgerDriveId,
         name: command.name,
-        members: [
-          {
-            name: command.admin.name,
-            address: command.admin.address,
-            roles: ["admin"],
-          },
+        admin: { address: command.admin.address, name: command.admin.name },
+        actor: caller.address,
+        at,
+      });
+      // Refuse bad input before anything exists (07c review L2).
+      dryRunBootstrap(bootstrapInput(caller.driveId));
+      await billingSigner();
+
+      const existing = await loadWorkspace(caller, request);
+      if (existing) {
+        fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
+      }
+      const created = await documents.createLedger(
+        caller.driveId,
+        command.name,
+        request,
+      );
+      const outcomes = await documents.dispatchWorkspace(
+        created.workspaceId,
+        [
+          await signWithK(
+            BillingWorkspace.actions.bootstrap(
+              bootstrapInput(created.ledgerDriveId),
+            ),
+            created.workspaceId,
+          ),
         ],
-        active: false,
-        revision: 1,
-      },
-      caller.address,
-      now().toISOString(),
-    );
-    if (!created)
-      fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
-    return { workspace: await workspaceFor(caller) };
+        request,
+      );
+      assertActionsApplied(outcomes, 1);
+      // Cached before the post-check, so a failure there can't lead a retry
+      // into a second workspace during processor lag (07c review M2).
+      knownWorkspaces.set(caller.driveId, {
+        ref: created,
+        graceUntil: now().getTime() + lagWindowMs,
+      });
+      createdHere.add(created.workspaceId);
+
+      // A concurrent bootstrap on another replica: the earliest workspace
+      // wins and ours retires (design D2).
+      let indexed;
+      try {
+        indexed = await documents.findWorkspace(caller.driveId);
+      } catch (error) {
+        options.onUnexpected?.(error);
+        return;
+      }
+      if (
+        indexed.kind === "found" &&
+        indexed.workspace.workspaceId !== created.workspaceId
+      ) {
+        // On failure the entry stays, so the next mutation retries (SM2).
+        if (
+          await retireDuplicate(
+            created,
+            indexed.workspace,
+            caller.address,
+            request,
+          )
+        ) {
+          knownWorkspaces.set(caller.driveId, {
+            ref: indexed.workspace,
+            graceUntil: 0,
+          });
+        }
+        fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
+      }
+    });
+    return { workspace: await workspaceFor(caller, request) };
   }
 
   async function saveDirectory(
     caller: Caller,
     next: Directory,
+    request: BillingRequest,
   ): Promise<CommandOutput> {
-    const { db, ws, viewer } = await context(caller);
-    if (!ws)
+    const loaded = await loadWorkspace(caller, request);
+    if (!loaded) {
       return fail("INVALID_STATE", "Billing is not set up for this drive yet.");
-    if (!has(viewer, "admin"))
+    }
+    const { ref, state } = loaded;
+    const organization = state.organization!;
+    const viewer = viewerOf(caller, state);
+    if (!has(viewer, "admin")) {
       fail("FORBIDDEN", "Only an administrator can change access.");
-    if (next.revision !== ws.revision) {
+    }
+    if (next.revision !== state.revision) {
       fail(
         "STALE_REVISION",
         "Access changed since you loaded it. Reload and try again.",
@@ -356,40 +730,54 @@ export function createBillingApi(
     if (!next.members.some((m) => m.roles.includes("admin"))) {
       fail("LAST_ADMIN", "Keep at least one administrator.");
     }
-    if (
-      !next.members.some(
-        (m) => m.address === caller.address && m.roles.includes("admin"),
-      )
-    ) {
+    const after = next.members.find((m) => m.address === caller.address);
+    if (!after?.roles.includes("admin")) {
       fail(
         "SELF_ADMIN_CHANGE",
         "Another administrator must change your administrator access.",
       );
     }
-    if (ws.active && !next.active) {
+    if (
+      state.policies.adminRoleChangesNeedAnotherAdmin &&
+      viewer.member &&
+      !sameRoles(viewer.member.roles, after.roles)
+    ) {
+      fail(
+        "SELF_ADMIN_CHANGE",
+        "Only another administrator can change your roles.",
+      );
+    }
+    if (organization.active && !next.active) {
       fail(
         "INVALID_INPUT",
         "An active workspace cannot be deactivated.",
         "directory.active",
       );
     }
-    if (!ws.active && next.active) {
+    if (!organization.active && next.active) {
       const gap = activationGap(next.members);
       if (gap) fail("SETUP_INCOMPLETE", gap);
     }
-    const saved = await db.saveDirectory(
-      caller.driveId,
-      ws.revision,
-      { ...next, revision: ws.revision + 1 },
-      caller.address,
-      now().toISOString(),
+    const outcomes = await documents.dispatchWorkspace(
+      ref.workspaceId,
+      [
+        BillingWorkspace.actions.saveDirectory({
+          expectedRevision: next.revision,
+          name: next.name,
+          members: next.members.map((m) => ({
+            address: m.address,
+            name: m.name,
+            roles: [...m.roles],
+          })),
+          active: next.active,
+          actor: caller.address,
+          at: now().toISOString(),
+        }),
+      ],
+      request,
     );
-    if (!saved)
-      fail(
-        "STALE_REVISION",
-        "Access changed since you loaded it. Reload and try again.",
-      );
-    return { workspace: await workspaceFor(caller) };
+    assertActionsApplied(outcomes, 1);
+    return { workspace: await workspaceFor(caller, request) };
   }
 
   type Step = {
@@ -406,10 +794,11 @@ export function createBillingApi(
 
   async function act(
     caller: Caller,
+    request: BillingRequest,
     id: string,
     step: Step,
   ): Promise<CommandOutput> {
-    const { db, viewer } = await context(caller);
+    const { db, viewer } = await context(caller, request);
     const current = await readable(db, caller, viewer, id);
     const own = current.contributor === caller.address;
     if (
@@ -444,7 +833,7 @@ export function createBillingApi(
         "INVALID_STATE",
         "This submission changed meanwhile. Reload and try again.",
       );
-    return output(caller, id, {}, true);
+    return output(caller, request, id, {}, true);
   }
 
   async function readable(
@@ -464,14 +853,15 @@ export function createBillingApi(
    */
   async function output(
     caller: Caller,
+    request: BillingRequest,
     id: string,
     extra: Partial<CommandOutput> = {},
     actedOn = false,
   ): Promise<CommandOutput> {
-    const { db, ws, viewer } = await context(caller);
+    const { db, ws, viewer } = await context(caller, request);
     const found = await db.getSubmission(caller.driveId, id);
     const workspace = await workspaceView(
-      db,
+      () => Promise.resolve(db),
       caller.driveId,
       ws,
       viewer,
@@ -494,13 +884,15 @@ export function createBillingApi(
   async function submit(
     caller: Caller,
     command: Extract<Command, { type: "submit" }>,
+    request: BillingRequest,
   ): Promise<CommandOutput> {
-    const { db, ws, viewer } = await context(caller);
-    if (!ws || !viewer.member)
+    const { db, ws, viewer } = await context(caller, request);
+    const organization = ws?.organization;
+    if (!organization || organization.retired || !viewer.member)
       fail("FORBIDDEN", "You are not a member of this organization.");
     if (!has(viewer, "contributor"))
       fail("FORBIDDEN", "Only contributors can submit invoices.");
-    if (!ws.active) fail("NOT_ACTIVE", "Billing is not active yet.");
+    if (!organization.active) fail("NOT_ACTIVE", "Billing is not active yet.");
 
     const invoice = invoiceSnapshot(command.invoice);
     const chosen = evidence(
@@ -517,7 +909,7 @@ export function createBillingApi(
       caller.address,
       command.submissionKey,
     );
-    if (previous) return sameKey(caller, previous, contentHash);
+    if (previous) return sameKey(caller, request, previous, contentHash);
 
     if (replaces) {
       const old = await db.getSubmission(caller.driveId, replaces);
@@ -589,14 +981,14 @@ export function createBillingApi(
     );
     switch (result) {
       case "inserted":
-        return output(caller, id, { duplicate: false });
+        return output(caller, request, id, { duplicate: false });
       case "duplicate-key": {
         const winner = await db.findByKey(
           caller.driveId,
           caller.address,
           command.submissionKey,
         );
-        return sameKey(caller, winner!, contentHash);
+        return sameKey(caller, request, winner!, contentHash);
       }
       case "duplicate-invoice":
         return fail(
@@ -610,6 +1002,7 @@ export function createBillingApi(
 
   function sameKey(
     caller: Caller,
+    request: BillingRequest,
     previous: StoredSubmission,
     contentHash: string,
   ) {
@@ -619,7 +1012,7 @@ export function createBillingApi(
         "This draft revision was already submitted with different content.",
       );
     }
-    return output(caller, previous.id, { duplicate: true });
+    return output(caller, request, previous.id, { duplicate: true });
   }
 
   return {
@@ -629,7 +1022,11 @@ export function createBillingApi(
       host: BillingHost,
     ) =>
       toResult(
-        async () => workspaceFor(await authorize(args.driveId, request, host)),
+        async () =>
+          workspaceFor(
+            await authorize(args.driveId, request, host, false),
+            request,
+          ),
         options.onUnexpected,
       ).then((result) => JSON.stringify(result)),
     command: (
@@ -638,8 +1035,8 @@ export function createBillingApi(
       host: BillingHost,
     ) =>
       toResult(async () => {
-        const caller = await authorize(args.driveId, request, host);
-        return run(caller, parseCommand(args.command));
+        const caller = await authorize(args.driveId, request, host, true);
+        return run(caller, parseCommand(args.command), request);
       }, options.onUnexpected).then((result) => JSON.stringify(result)),
     now,
   };

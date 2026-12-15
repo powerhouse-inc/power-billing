@@ -20,7 +20,12 @@
     }
   ],
   "editors": [],
-  "processors": [],
+  "processors": [
+    {
+      "id": "billing-index",
+      "name": "Billing Index"
+    }
+  ],
   "subgraphs": [
     {
       "id": "billing-api",

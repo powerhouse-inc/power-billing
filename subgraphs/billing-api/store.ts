@@ -7,35 +7,13 @@
  */
 import type { IRelationalDb } from "@powerhousedao/shared/processors";
 import type {
-  Directory,
   Evidence,
   HistoryAction,
-  Member,
   SubmissionStatus,
 } from "../../billing/protocol.js";
 import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
 
 export const NAMESPACE = "billing_api_v1";
-
-type WorkspaceTable = {
-  drive_id: string;
-  name: string;
-  active: boolean;
-  revision: number;
-  members_json: string;
-  created_at: string;
-  created_by: string;
-  updated_at: string;
-  updated_by: string;
-};
-
-type DirectoryChangeTable = {
-  drive_id: string;
-  revision: number;
-  actor: string;
-  at: string;
-  directory_json: string;
-};
 
 type SubmissionTable = {
   id: string;
@@ -66,21 +44,11 @@ type EventTable = {
 };
 
 export type BillingDb = {
-  workspaces: WorkspaceTable;
-  directory_changes: DirectoryChangeTable;
   submissions: SubmissionTable;
   submission_events: EventTable;
 };
 
 type Db = IRelationalDb<BillingDb>;
-
-export type StoredWorkspace = {
-  driveId: string;
-  name: string;
-  active: boolean;
-  revision: number;
-  members: Member[];
-};
 
 export type StoredSubmission = {
   id: string;
@@ -114,29 +82,6 @@ const isUniqueViolation = (error: unknown) =>
   (error as { code?: unknown }).code === "23505";
 
 export async function migrate(db: Db): Promise<void> {
-  await db.schema
-    .createTable("workspaces")
-    .ifNotExists()
-    .addColumn("drive_id", "text", (c) => c.primaryKey())
-    .addColumn("name", "text", (c) => c.notNull())
-    .addColumn("active", "boolean", (c) => c.notNull())
-    .addColumn("revision", "integer", (c) => c.notNull())
-    .addColumn("members_json", "text", (c) => c.notNull())
-    .addColumn("created_at", "text", (c) => c.notNull())
-    .addColumn("created_by", "text", (c) => c.notNull())
-    .addColumn("updated_at", "text", (c) => c.notNull())
-    .addColumn("updated_by", "text", (c) => c.notNull())
-    .execute();
-  await db.schema
-    .createTable("directory_changes")
-    .ifNotExists()
-    .addColumn("drive_id", "text", (c) => c.notNull())
-    .addColumn("revision", "integer", (c) => c.notNull())
-    .addColumn("actor", "text", (c) => c.notNull())
-    .addColumn("at", "text", (c) => c.notNull())
-    .addColumn("directory_json", "text", (c) => c.notNull())
-    .addPrimaryKeyConstraint("directory_changes_pk", ["drive_id", "revision"])
-    .execute();
   await db.schema
     .createTable("submissions")
     .ifNotExists()
@@ -200,16 +145,6 @@ export async function migrate(db: Db): Promise<void> {
     .execute();
 }
 
-function toWorkspace(row: WorkspaceTable): StoredWorkspace {
-  return {
-    driveId: row.drive_id,
-    name: row.name,
-    active: row.active,
-    revision: row.revision,
-    members: JSON.parse(row.members_json) as Member[],
-  };
-}
-
 function toSubmission(row: SubmissionTable): StoredSubmission {
   return {
     id: row.id,
@@ -249,90 +184,6 @@ export class BillingStore {
     const db = await relationalDb.createNamespace<BillingDb>(NAMESPACE);
     await migrate(db);
     return new BillingStore(db);
-  }
-
-  async getWorkspace(driveId: string): Promise<StoredWorkspace | null> {
-    const row = await this.db
-      .selectFrom("workspaces")
-      .selectAll()
-      .where("drive_id", "=", driveId)
-      .executeTakeFirst();
-    return row ? toWorkspace(row) : null;
-  }
-
-  /** Creates the workspace; false when one already exists. */
-  async createWorkspace(
-    driveId: string,
-    directory: Directory,
-    actor: string,
-    at: string,
-  ): Promise<boolean> {
-    return this.db.transaction().execute(async (trx) => {
-      const inserted = await trx
-        .insertInto("workspaces")
-        .values({
-          drive_id: driveId,
-          name: directory.name,
-          active: directory.active,
-          revision: directory.revision,
-          members_json: JSON.stringify(directory.members),
-          created_at: at,
-          created_by: actor,
-          updated_at: at,
-          updated_by: actor,
-        })
-        .onConflict((oc) => oc.column("drive_id").doNothing())
-        .executeTakeFirst();
-      if (Number(inserted.numInsertedOrUpdatedRows ?? 0n) !== 1) return false;
-      await trx
-        .insertInto("directory_changes")
-        .values({
-          drive_id: driveId,
-          revision: directory.revision,
-          actor,
-          at,
-          directory_json: JSON.stringify(directory),
-        })
-        .execute();
-      return true;
-    });
-  }
-
-  /** Compare-and-set on the revision; false when it is stale. */
-  async saveDirectory(
-    driveId: string,
-    expectedRevision: number,
-    next: Directory,
-    actor: string,
-    at: string,
-  ): Promise<boolean> {
-    return this.db.transaction().execute(async (trx) => {
-      const updated = await trx
-        .updateTable("workspaces")
-        .set({
-          name: next.name,
-          active: next.active,
-          revision: next.revision,
-          members_json: JSON.stringify(next.members),
-          updated_at: at,
-          updated_by: actor,
-        })
-        .where("drive_id", "=", driveId)
-        .where("revision", "=", expectedRevision)
-        .executeTakeFirst();
-      if (Number(updated.numUpdatedRows) !== 1) return false;
-      await trx
-        .insertInto("directory_changes")
-        .values({
-          drive_id: driveId,
-          revision: next.revision,
-          actor,
-          at,
-          directory_json: JSON.stringify(next),
-        })
-        .execute();
-      return true;
-    });
   }
 
   async getSubmission(

@@ -9,6 +9,8 @@ import type {
   InvoiceSnapshot,
   SubmissionSummary,
 } from "../../../billing/protocol.js";
+import { lockedSubmissionId } from "../lib/evidence.js";
+import type { LockedSubmission } from "../lib/evidence.js";
 import { DraftEditor } from "../private/index.js";
 import type { DraftSubmissionLink } from "../types.js";
 import { formatDisplayDate, formatMoney } from "../vocabulary.js";
@@ -20,6 +22,7 @@ export function DraftPageShell({
   draftDoc,
   draftLocationLabel,
   organizationName,
+  endpointUrl,
   canSubmitToOrg,
   linkedSubmission,
   rejectedSubmissions,
@@ -32,6 +35,7 @@ export function DraftPageShell({
   draftDoc: InvoiceDocument | undefined;
   draftLocationLabel: string;
   organizationName: string;
+  endpointUrl: string | null;
   canSubmitToOrg: boolean;
   linkedSubmission: DraftSubmissionLink | null;
   rejectedSubmissions: readonly SubmissionSummary[];
@@ -41,6 +45,7 @@ export function DraftPageShell({
   onSubmitDraft: (payload: {
     draftId: string;
     revision: number;
+    submissionKey?: string;
     invoice: InvoiceSnapshot;
     evidence: Evidence[];
     replaces: string | null;
@@ -48,6 +53,11 @@ export function DraftPageShell({
 }) {
   const [pendingState, setPendingState] = useState<InvoiceState | null>(null);
   const submitResolverRef = useRef<(() => void) | null>(null);
+  // What each draft revision's first submit sent. Closing and reopening the
+  // dialog must not unlock the evidence once the server holds a claim for it.
+  const [lockedSubmissions, setLockedSubmissions] = useState<
+    Readonly<Record<string, LockedSubmission>>
+  >({});
 
   const openConfirmForState = useCallback(
     (state: InvoiceState) => {
@@ -78,20 +88,19 @@ export function DraftPageShell({
   const handleConfirmSubmit = useCallback(
     async (payload: {
       draftId: string;
+      revision: number;
+      submissionKey: string;
       invoice: InvoiceSnapshot;
       evidence: Evidence[];
       replaces: string | null;
     }) => {
-      await onSubmitDraft({
-        ...payload,
-        revision: draftRevision,
-      });
+      await onSubmitDraft(payload);
       setPendingState(null);
       const resolve = submitResolverRef.current;
       submitResolverRef.current = null;
       resolve?.();
     },
-    [draftRevision, onSubmitDraft],
+    [onSubmitDraft],
   );
 
   const currentGlobal = draftDoc?.state.global;
@@ -191,11 +200,23 @@ export function DraftPageShell({
       {pendingState ? (
         <SubmitConfirmationDialog
           draftId={draftId}
+          draftRevision={draftRevision}
           state={pendingState}
           organizationName={organizationName}
           sourceLabel={draftLocationLabel}
+          endpointUrl={endpointUrl}
           rejectedSubmissions={rejectedSubmissions}
           initialReplacesId={initialReplacesId}
+          lockedSubmission={
+            lockedSubmissions[lockedSubmissionId(draftId, draftRevision)] ??
+            null
+          }
+          onSubmissionLocked={(locked) =>
+            setLockedSubmissions((prev) => ({
+              ...prev,
+              [lockedSubmissionId(draftId, locked.revision)]: locked,
+            }))
+          }
           onConfirm={handleConfirmSubmit}
           onClose={closeConfirm}
         />

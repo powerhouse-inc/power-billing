@@ -18,6 +18,11 @@ import {
   type BillingHost,
   type BillingRequest,
 } from "../api.js";
+import { testBillingSigner } from "./billing-signer.js";
+import {
+  createFakeBillingDocuments,
+  type FakeBillingDocuments,
+} from "./fake-documents.js";
 
 export const DRIVE = "drive-1";
 export const DRIVE_SLUG = "acme-billing";
@@ -36,6 +41,7 @@ export type FakeHost = BillingHost & {
   readers: Map<string, Set<string>>;
   admins: Set<string>;
   policy: string;
+  hasPermissionService: boolean;
 };
 
 /** Drives by canonical id; a slug resolves to drive-1. Readers per drive. */
@@ -52,6 +58,7 @@ export function fakeHost(): FakeHost {
     readers,
     admins,
     policy: "DOCUMENT_PERMISSIONS",
+    hasPermissionService: true,
     assertCanRead(id, request) {
       const doc = canonical(id);
       const who = caller(request);
@@ -85,20 +92,35 @@ export const advance = (ms: number) => {
   clock += ms;
 };
 
+/** Pairs each test DB with its fake document store so `setup(t.db)` simulates a restart. */
+const documentsByDb = new WeakMap<IRelationalDb, FakeBillingDocuments>();
+
 export function setup(
   db?: IRelationalDb,
   options: Omit<BillingApiOptions, "now"> = {},
+  documents?: FakeBillingDocuments,
 ) {
   const database = db ?? createTestRelationalDb();
+  let docs = documents ?? documentsByDb.get(database);
+  if (!docs) {
+    docs = createFakeBillingDocuments(database);
+    documentsByDb.set(database, docs);
+  }
   const host = fakeHost();
-  const api = createBillingApi(database, {
+  const api = createBillingApi(docs, database, {
+    // The billing signing key K (design 07 A12); a test may pass undefined.
+    loadSigner: testBillingSigner,
     ...options,
     now: () => new Date(clock),
   });
-  const workspace = async (who: string | undefined, driveId = DRIVE) =>
-    decodeBillingResult<Workspace>(
-      await api.workspace({ driveId }, as(who), host),
+  // A query: the fake refuses its writes, as Switchboard does (07c SM2).
+  const workspace = async (who: string | undefined, driveId = DRIVE) => {
+    const request = as(who);
+    docs.markQuery(request);
+    return decodeBillingResult<Workspace>(
+      await api.workspace({ driveId }, request, host),
     );
+  };
   const command = async (
     who: string | undefined,
     cmd: Command | Record<string, unknown>,
@@ -111,7 +133,7 @@ export function setup(
         host,
       ),
     );
-  return { db: database, host, api, workspace, command };
+  return { db: database, documents: docs, host, api, workspace, command };
 }
 
 export function ok<T>(result: BillingResult<T>): T {

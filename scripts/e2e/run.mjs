@@ -13,6 +13,7 @@
 //      credentials the host keeps into a fresh data dir under .e2e/runs/.
 //   3. Starts the project's Switchboard host with the protected `.env` on a free
 //      port (scripts/e2e/switchboard.mjs). No renown.id, no SKIP_CREDENTIAL_VERIFICATION.
+//      That script provides the billing signing key K from `.e2e/` (never printed).
 //   4. As the administrator (your `ph access-token` identity): creates the
 //      organization drive, opens it in Billing, and grants READ on it to the
 //      members (BILLING-OPERATOR.md "Host permissions"). Nina gets no grant.

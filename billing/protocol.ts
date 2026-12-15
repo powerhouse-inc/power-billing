@@ -216,6 +216,12 @@ export type HistoryAction =
   | "RECEIPT_CONFIRMED";
 
 export type SubmissionDetail = SubmissionSummary & {
+  /**
+   * Added 2026-12-15: published `powerhouse/invoice` document id in the
+   * organization's ledger drive, used to download attached evidence; null
+   * until submissions are stored on invoice documents.
+   */
+  documentId: string | null;
   invoice: InvoiceSnapshot & {
     totalPriceTaxExcl: number;
     totalPriceTaxIncl: number;
@@ -351,7 +357,9 @@ export type BillingErrorCode =
   | "PAY_AFTER_NOT_REACHED"
   | "UNAVAILABLE"
   /** Added 2026-12-15: too many submissions of yours are waiting for review. */
-  | "LIMIT_REACHED";
+  | "LIMIT_REACHED"
+  /** Added 2026-12-15: an attached evidence file is not available yet; retry the same command. */
+  | "EVIDENCE_PENDING";
 
 export type BillingError = {
   code: BillingErrorCode;

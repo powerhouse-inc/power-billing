@@ -13,12 +13,8 @@ import {
   type SubmissionSummary,
   type Workspace,
 } from "../../billing/protocol.js";
-import type {
-  BillingStore,
-  StoredEvent,
-  StoredSubmission,
-  StoredWorkspace,
-} from "./store.js";
+import type { WorkspaceState } from "./documents.js";
+import type { BillingStore, StoredEvent, StoredSubmission } from "./store.js";
 
 export const PAYMENT_QUEUE: readonly SubmissionStatus[] = [
   "ACCEPTED",
@@ -108,6 +104,7 @@ export function detail(
   }));
   return {
     ...summary(viewer, members, s),
+    documentId: null,
     invoice: {
       invoiceNo: state.invoiceNo,
       dateIssued: state.dateIssued ?? null,
@@ -138,45 +135,61 @@ export function detail(
 }
 
 export async function workspaceView(
-  store: BillingStore,
+  getStore: () => Promise<BillingStore>,
   driveId: string,
-  ws: StoredWorkspace | null,
+  ws: WorkspaceState | null,
   viewer: Viewer,
   hostAdmin: boolean,
 ): Promise<Workspace> {
+  const organization =
+    ws?.organization && !ws.organization.retired ? ws.organization : null;
   const member = viewer.member;
-  const members = ws?.members ?? [];
+  const members = organization ? (ws?.members ?? []) : [];
+  const isMember = organization !== null && member !== null;
+  const needsSubmissions =
+    isMember &&
+    (has(viewer, "contributor") ||
+      has(viewer, "reviewer") ||
+      has(viewer, "payments"));
+  const store = needsSubmissions ? await getStore() : null;
   const list = async (rows: Promise<StoredSubmission[]>) =>
     (await rows)
       .filter((s) => canRead(viewer, s))
       .map((s) => summary(viewer, members, s));
-  const isMember = ws !== null && member !== null;
   return {
     protocol: BILLING_PROTOCOL_VERSION,
     driveId,
-    phase: ws === null ? "unconfigured" : ws.active ? "active" : "setup",
+    phase:
+      organization === null
+        ? "unconfigured"
+        : organization.active
+          ? "active"
+          : "setup",
     me: {
       address: viewer.address,
       name: member?.name ?? null,
       roles: member?.roles ?? [],
-      canBootstrap: ws === null && hostAdmin,
+      canBootstrap: organization === null && hostAdmin,
     },
-    organization: ws && member ? { name: ws.name, active: ws.active } : null,
+    organization:
+      organization && member
+        ? { name: organization.name, active: organization.active }
+        : null,
     directory:
-      ws && has(viewer, "admin")
+      organization && ws && has(viewer, "admin")
         ? {
-            name: ws.name,
+            name: organization.name,
             members: ws.members,
-            active: ws.active,
+            active: organization.active,
             revision: ws.revision,
           }
         : null,
     mine:
-      isMember && has(viewer, "contributor")
+      store && has(viewer, "contributor")
         ? await list(store.list(driveId, { contributor: viewer.address }))
         : [],
     review:
-      isMember && has(viewer, "reviewer")
+      store && has(viewer, "reviewer")
         ? await list(
             store.list(driveId, {
               statuses: ["ISSUED"],
@@ -185,7 +198,7 @@ export async function workspaceView(
           )
         : [],
     payments:
-      isMember && has(viewer, "payments")
+      store && has(viewer, "payments")
         ? await list(
             store.list(driveId, {
               statuses: PAYMENT_QUEUE,

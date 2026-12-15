@@ -6,7 +6,6 @@ import {
   CheckCheck,
   CircleCheck,
   FilePlus2,
-  FileText,
   LockKeyhole,
   Send,
   Undo2,
@@ -26,6 +25,8 @@ import {
   shortAddress,
   stages,
 } from "../vocabulary.js";
+import { EvidenceSection } from "./EvidenceSection.js";
+import { OrgAttachmentScope } from "./OrgAttachmentScope.js";
 import { Button, Status } from "./Primitives.js";
 
 const HISTORY_LABELS: Record<
@@ -44,6 +45,7 @@ const HISTORY_LABELS: Record<
 export function SubmissionDetailView({
   detail,
   organizationName,
+  endpointUrl,
   meAddress,
   meRoles,
   loading,
@@ -53,6 +55,7 @@ export function SubmissionDetailView({
 }: {
   detail: SubmissionDetail;
   organizationName: string;
+  endpointUrl: string | null;
   meAddress: string;
   meRoles: readonly Role[];
   loading: boolean;
@@ -707,22 +710,9 @@ export function SubmissionDetailView({
         <PublishedInvoice state={invoiceState} />
       </div>
 
-      {detail.evidence.length > 0 ? (
-        <section className="bl-panel bl-stack" aria-label="Shared files">
-          <h3>Shared files</h3>
-          <dl className="bl-properties">
-            {detail.evidence.map((ev) => (
-              <div key={`${ev.kind}:${ev.ref}`}>
-                <dt className="bl-row">
-                  <FileText aria-hidden="true" />
-                  {ev.label}
-                </dt>
-                <dd className="bl-mono">{ev.kind}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      ) : null}
+      <OrgAttachmentScope endpointUrl={endpointUrl}>
+        <EvidenceSection detail={detail} />
+      </OrgAttachmentScope>
 
       {detail.payments.length > 0 ? (
         <section className="bl-panel bl-stack" aria-label="Payment records">

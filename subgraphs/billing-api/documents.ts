@@ -1,0 +1,425 @@
+/**
+ * The BillingDocuments port (design 07 D9) and its Switchboard adapter.
+ *
+ * Hides Switchboard's reactor clients, DocumentPermissionService and the
+ * BillingIndex processor behind a small domain interface so `api.ts` stays
+ * decoupled from host plumbing and testable against an in-memory fake running
+ * the real reducers.
+ *
+ * Trust (design 07 A12): BillingIndex lists the workspaces the billing
+ * signing key K bootstrapped for an app drive. They are candidates only.
+ * `selectWorkspace` accepts the earliest one, by the ordinal the reactor
+ * gave its BOOTSTRAP, that passes the check on the document itself; both
+ * adapters call it, so tests exercise the production rule.
+ */
+import type {
+  IReactorReadClient,
+  IReactorWriteClient,
+} from "@powerhousedao/reactor";
+import type { DocumentPermissionService } from "@powerhousedao/reactor-api";
+import type { IRelationalDb } from "@powerhousedao/shared/processors";
+import type { ActionOf, GlobalStateOf, PHDocument } from "document-model";
+import { BillingWorkspace } from "../../document-models/billing-workspace/index.js";
+import {
+  BillingIndex,
+  type WorkspaceCandidate,
+  type WorkspaceCandidates,
+} from "../../processors/billing-index/index.js";
+
+export type BillingRequest = { user?: { address?: string | null } | null };
+
+export type WorkspaceState = GlobalStateOf<typeof BillingWorkspace>;
+export type WorkspaceAction = ActionOf<typeof BillingWorkspace>;
+
+export type WorkspaceRef = {
+  workspaceId: string;
+  ledgerDriveId: string;
+};
+
+/**
+ * `none` lists the candidates the document check refused, so a cached entry
+ * among them is dropped. `INDEX_CATCHING_UP`: a candidate is retired in its
+ * document but not yet in the index, or could not be read; answering `none`
+ * then would invite a second bootstrap.
+ */
+export type WorkspaceLookup =
+  | { kind: "found"; workspace: WorkspaceRef }
+  | { kind: "none"; rejected: readonly string[] }
+  | {
+      kind: "unavailable";
+      reason: "SIGNER_MISSING" | "INDEX_NOT_READY" | "INDEX_CATCHING_UP";
+    };
+
+export type ActionOutcome =
+  | { kind: "applied" }
+  | { kind: "reducer-error"; message: string; code?: string }
+  | { kind: "denied"; reason: string };
+
+/**
+ * Port over the Billing Workspace documents and their ledger drives.
+ * Writes run as the host signer after `api.ts` has verified the caller;
+ * `api.ts` pre-signs BOOTSTRAP and RETIRE_WORKSPACE with K.
+ */
+export interface BillingDocuments {
+  /** The trusted workspace of a canonical app drive id (design 07 A12). */
+  findWorkspace(appDriveId: string): Promise<WorkspaceLookup>;
+
+  /**
+   * Creates an organization's ledger drive and empty Billing Workspace
+   * document inside it. Both are protected before they exist, have no owner
+   * and no grants, and have no relationship to the app drive.
+   */
+  createLedger(
+    appDriveId: string,
+    orgName: string,
+    request: BillingRequest,
+  ): Promise<WorkspaceRef>;
+
+  /** Reads the Billing Workspace document's global state. */
+  readWorkspace(
+    workspaceId: string,
+    request: BillingRequest,
+  ): Promise<WorkspaceState>;
+
+  /**
+   * Dispatches actions to a Billing Workspace document on branch `main`,
+   * waits until they are readable, and returns one outcome per action.
+   */
+  dispatchWorkspace(
+    workspaceId: string,
+    actions: readonly WorkspaceAction[],
+    request: BillingRequest,
+  ): Promise<ActionOutcome[]>;
+}
+
+// ---------------------------------------------------------------------------
+// The candidate rule (design 07 A12 rule 4), shared by both adapters.
+
+export type HostProtection = {
+  protected: boolean;
+  ownerAddress: string | null;
+};
+
+/** What the host says about a candidate and its ledger. */
+export type CandidateEvidence =
+  | { readable: false }
+  | {
+      readable: true;
+      documentType: string;
+      organization: {
+        appDriveId: string;
+        ledgerDriveId: string;
+        retired: boolean;
+        bootstrappedAt: string;
+      } | null;
+      /** null only on the OPEN development path, without a permission service. */
+      workspaceProtection: HostProtection | null;
+      ledgerProtection: HostProtection | null;
+      /** Document plus operation grants on each (07c SL1); 0 without a permission service. */
+      workspaceGrants: number;
+      ledgerGrants: number;
+      /** Sources of incoming `child` edges. */
+      workspaceParents: readonly string[];
+      ledgerParents: readonly string[];
+    };
+
+export type CandidateVerdict =
+  | { accept: true }
+  | { accept: false; catchingUp: boolean; reason: string };
+
+const WORKSPACE_DOCUMENT_TYPE = BillingWorkspace.documentModel.global.id;
+const DRIVE_DOCUMENT_TYPE = "powerhouse/document-drive";
+const LEDGER_NAME = "Billing Ledger";
+
+const reject = (reason: string, catchingUp = false): CandidateVerdict => ({
+  accept: false,
+  catchingUp,
+  reason,
+});
+
+const ownerlessAndProtected = (protection: HostProtection | null) =>
+  protection === null ||
+  (protection.protected && protection.ownerAddress === null);
+
+/** Accepts a K-indexed candidate only when its document agrees (A12 rule 4). */
+export function judgeCandidate(
+  appDriveId: string,
+  candidate: WorkspaceCandidate,
+  evidence: CandidateEvidence,
+): CandidateVerdict {
+  if (candidate.retired) return reject("retired in the index");
+  if (!evidence.readable) return reject("unreadable", true);
+  if (evidence.documentType !== WORKSPACE_DOCUMENT_TYPE) {
+    return reject("not a billing/workspace");
+  }
+  const organization = evidence.organization;
+  // A BOOTSTRAP the reducer refused leaves no organization.
+  if (!organization) return reject("not bootstrapped");
+  if (organization.appDriveId !== appDriveId) {
+    return reject("another app drive");
+  }
+  if (organization.ledgerDriveId !== candidate.ledgerDriveId) {
+    return reject("another ledger");
+  }
+  if (
+    !ownerlessAndProtected(evidence.workspaceProtection) ||
+    !ownerlessAndProtected(evidence.ledgerProtection)
+  ) {
+    return reject("owned or unprotected");
+  }
+  // A12 rule 4: nobody holds a grant on either (07c SL1).
+  if (evidence.workspaceGrants !== 0 || evidence.ledgerGrants !== 0) {
+    return reject("has grants");
+  }
+  // Grants flow down `child` edges: the ledger must be the only parent, and
+  // have none itself (07c review H1).
+  if (
+    evidence.workspaceParents.length !== 1 ||
+    evidence.workspaceParents[0] !== candidate.ledgerDriveId ||
+    evidence.ledgerParents.length !== 0
+  ) {
+    return reject("unexpected parent");
+  }
+  // Retired in the document but not yet in the index: the index lags.
+  if (organization.retired) return reject("retired in the document", true);
+  return { accept: true };
+}
+
+/**
+ * The trusted workspace among the index's candidates: the first accepted one
+ * in the index's order, which is the reactor-assigned ordinal of each
+ * BOOTSTRAP, then document id. Never the signed `at` (07c SM1). Pure: a
+ * duplicate is ignored here and retired only by a mutation (07c SM2).
+ */
+export async function selectWorkspace(
+  appDriveId: string,
+  lookup: WorkspaceCandidates,
+  inspect: (candidate: WorkspaceCandidate) => Promise<CandidateEvidence>,
+): Promise<WorkspaceLookup> {
+  if (!lookup.available) return { kind: "unavailable", reason: lookup.reason };
+  const accepted: WorkspaceRef[] = [];
+  const rejected: string[] = [];
+  let catchingUp = false;
+  const ordered = [...lookup.candidates].sort(
+    (a, b) =>
+      a.ordinal - b.ordinal ||
+      (a.workspaceDocumentId < b.workspaceDocumentId ? -1 : 1),
+  );
+  for (const candidate of ordered) {
+    const evidence = candidate.retired
+      ? ({ readable: false } as const)
+      : await inspect(candidate).catch(() => ({ readable: false }) as const);
+    const verdict = judgeCandidate(appDriveId, candidate, evidence);
+    if (verdict.accept) {
+      accepted.push({
+        workspaceId: candidate.workspaceDocumentId,
+        ledgerDriveId: candidate.ledgerDriveId,
+      });
+    } else {
+      rejected.push(candidate.workspaceDocumentId);
+      catchingUp ||= verdict.catchingUp;
+    }
+  }
+  const winner = accepted.at(0);
+  if (winner) return { kind: "found", workspace: winner };
+  if (catchingUp) return { kind: "unavailable", reason: "INDEX_CATCHING_UP" };
+  return { kind: "none", rejected };
+}
+
+/** The organization fields the candidate rule reads, from any document. */
+export function organizationOf(
+  document: PHDocument,
+): Extract<CandidateEvidence, { readable: true }>["organization"] {
+  if (!BillingWorkspace.utils.isDocumentOfType(document)) return null;
+  const organization = document.state.global.organization;
+  return organization
+    ? {
+        appDriveId: organization.appDriveId,
+        ledgerDriveId: organization.ledgerDriveId,
+        retired: organization.retired,
+        bootstrappedAt: organization.bootstrappedAt,
+      }
+    : null;
+}
+
+// ---------------------------------------------------------------------------
+// The Switchboard adapter.
+
+type PermissionService = Pick<
+  DocumentPermissionService,
+  "setDocumentProtection" | "getDocumentProtection" | "loadPermissionSnapshots"
+>;
+
+/** Document and operation grants on each id, read past the permission cache. */
+async function grantCounts(
+  permissions: PermissionService | undefined,
+  ids: readonly string[],
+): Promise<number[]> {
+  if (!permissions) return ids.map(() => 0);
+  const snapshots = await permissions.loadPermissionSnapshots([...ids]);
+  return ids.map((id) => {
+    const snapshot = snapshots.get(id);
+    if (!snapshot) return 0;
+    let operationGrants = 0;
+    for (const users of snapshot.operationGrants.values()) {
+      operationGrants += users.size;
+    }
+    return snapshot.grants.size + operationGrants;
+  });
+}
+
+export type SwitchboardDocumentsDeps = {
+  relationalDb: IRelationalDb;
+  getPermissionService: () => PermissionService | undefined;
+  /** The host's own read client, for lookups outside a request. */
+  hostRead: () => Pick<IReactorReadClient, "get" | "getIncomingRelationships">;
+  clientsOf: (request: BillingRequest) => {
+    readonly read: Pick<IReactorReadClient, "get" | "newDocument">;
+    readonly write: {
+      create: IReactorWriteClient["create"];
+      execute: IReactorWriteClient["execute"];
+      readonly drives: Pick<IReactorWriteClient["drives"], "addFile">;
+    };
+  };
+  /**
+   * False only on the OPEN development path: then a missing permission
+   * service skips protection instead of failing closed (07c review M1).
+   */
+  requireProtection: boolean;
+};
+
+/** Production BillingDocuments adapter backed by Switchboard's reactor and BillingIndex. */
+export function createSwitchboardDocuments(
+  deps: SwitchboardDocumentsDeps,
+): BillingDocuments {
+  function permissionsOrThrow(): PermissionService | undefined {
+    const permissions = deps.getPermissionService();
+    if (!permissions && deps.requireProtection) {
+      throw new Error("Billing needs Switchboard's document permissions.");
+    }
+    return permissions;
+  }
+
+  async function parentsOf(
+    read: ReturnType<SwitchboardDocumentsDeps["hostRead"]>,
+    id: string,
+  ): Promise<string[]> {
+    const page = await read.getIncomingRelationships(id, "child");
+    return page.results.map((document) => document.header.id);
+  }
+
+  return {
+    async findWorkspace(appDriveId) {
+      const permissions = permissionsOrThrow();
+      const lookup = await BillingIndex.findWorkspaceCandidates(
+        deps.relationalDb,
+        appDriveId,
+      );
+      const read = deps.hostRead();
+      return selectWorkspace(appDriveId, lookup, async (candidate) => {
+        const id = candidate.workspaceDocumentId;
+        const ledgerId = candidate.ledgerDriveId;
+        const [
+          document,
+          workspaceProtection,
+          ledgerProtection,
+          wsParents,
+          ledgerParents,
+          [workspaceGrants, ledgerGrants],
+        ] = await Promise.all([
+          read.get(id),
+          permissions?.getDocumentProtection(id) ?? null,
+          permissions?.getDocumentProtection(ledgerId) ?? null,
+          parentsOf(read, id),
+          parentsOf(read, ledgerId),
+          grantCounts(permissions, [id, ledgerId]),
+        ]);
+        return {
+          readable: true,
+          documentType: document.header.documentType,
+          organization: organizationOf(document),
+          workspaceProtection,
+          ledgerProtection,
+          workspaceParents: wsParents,
+          ledgerParents,
+          workspaceGrants,
+          ledgerGrants,
+        };
+      });
+    },
+
+    async createLedger(_appDriveId, _orgName, request) {
+      const permissions = permissionsOrThrow();
+      const clients = deps.clientsOf(request);
+
+      // Ids first: both documents are built locally, so their ids are known
+      // before anything exists on the host.
+      const ledger = await clients.read.newDocument(DRIVE_DOCUMENT_TYPE, {
+        name: LEDGER_NAME,
+      });
+      const workspace = await clients.read.newDocument(
+        WORKSPACE_DOCUMENT_TYPE,
+        { name: "workspace" },
+      );
+      const ledgerDriveId = ledger.header.id;
+      const workspaceId = workspace.header.id;
+
+      // Protection before existence (07c review H1): with
+      // DEFAULT_PROTECTION=false a document without a row is open to anyone.
+      if (permissions) {
+        await permissions.setDocumentProtection(ledgerDriveId, true);
+        await permissions.setDocumentProtection(workspaceId, true);
+      }
+
+      const created = await clients.write.create(ledger);
+      await created.readable;
+      if (created.documentId !== ledgerDriveId) {
+        throw new Error("The ledger drive was created under another id.");
+      }
+      const added = await clients.write.drives.addFile(
+        ledgerDriveId,
+        workspace,
+      );
+      await added.readable;
+      if (added.documentId !== workspaceId) {
+        throw new Error("The workspace was created under another id.");
+      }
+      return { workspaceId, ledgerDriveId };
+    },
+
+    async readWorkspace(workspaceId, request) {
+      const clients = deps.clientsOf(request);
+      const document = await clients.read.get(workspaceId);
+      if (!BillingWorkspace.utils.isDocumentOfType(document)) {
+        throw new Error(
+          `Document ${workspaceId} is not a ${WORKSPACE_DOCUMENT_TYPE}.`,
+        );
+      }
+      return document.state.global;
+    },
+
+    async dispatchWorkspace(workspaceId, actions, request) {
+      const clients = deps.clientsOf(request);
+      // A pre-signed action (K) is kept as signed; the rest are host-signed.
+      const write = await clients.write.execute(workspaceId, "main", [
+        ...actions,
+      ]);
+      const { job } = await write.readable;
+      const results = job.result?.actions ?? [];
+      return results.map((action): ActionOutcome => {
+        switch (action.kind) {
+          case "applied":
+            return { kind: "applied" };
+          case "reducer-error":
+            return {
+              kind: "reducer-error",
+              message: action.message,
+              ...(action.code !== undefined ? { code: action.code } : {}),
+            };
+          case "denied":
+            return { kind: "denied", reason: action.reason };
+        }
+      });
+    },
+  };
+}

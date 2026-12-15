@@ -1,0 +1,670 @@
+import type { IProcessorHostModule } from "@powerhousedao/reactor-browser";
+import type {
+  IRelationalDb,
+  ProcessorHostInfo,
+} from "@powerhousedao/shared/processors";
+import {
+  createTestRelationalDb,
+  testOperation,
+} from "@powerhousedao/shared/processors/testing";
+import type { RenownCryptoSigner } from "@renown/sdk/node";
+import type {
+  Action,
+  OperationWithContext,
+  PHDocumentHeader,
+} from "document-model";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { BillingWorkspaceV1 } from "../../document-models/billing-workspace/index.js";
+import {
+  billingIndexFactoryBuilder,
+  createBillingIndexFactoryBuilder,
+  type LoadTrustedDids,
+} from "./factory.js";
+import { down } from "./migrations.js";
+import { BillingIndex, type WorkspaceCandidate } from "./processor.js";
+import { makeSigner, signFor, signLegacy } from "./test-signers.js";
+
+const ADMIN = "0xadba000000000000000000000000000000000001";
+
+let K: RenownCryptoSigner; // the billing signing key
+let OLD_K: RenownCryptoSigner; // a rotated-out billing key
+let HOST: RenownCryptoSigner; // the Switchboard key: signs every generic write
+let ATTACKER: RenownCryptoSigner; // a member's own key
+
+beforeAll(async () => {
+  [K, OLD_K, HOST, ATTACKER] = await Promise.all([
+    makeSigner("billing-api"),
+    makeSigner("billing-api"),
+    makeSigner("switchboard"),
+    makeSigner("connect"),
+  ]);
+});
+
+let db: IRelationalDb | undefined;
+
+afterEach(async () => {
+  await db?.destroy();
+  db = undefined;
+});
+
+const hostInfo = (): ProcessorHostInfo => ({
+  key: HOST.app.key,
+  address: ADMIN,
+  requiresPerson: true,
+});
+
+// Builds the processor through its factory, as Switchboard does.
+async function createIndex(
+  options: {
+    trusted?: LoadTrustedDids;
+    database?: IRelationalDb;
+    host?: ProcessorHostInfo | null;
+  } = {},
+) {
+  db = options.database ?? createTestRelationalDb();
+  const database = db;
+  const module = {
+    relationalDb: database,
+    processorApp: "switchboard",
+    host: options.host === null ? undefined : (options.host ?? hostInfo()),
+  } as unknown as IProcessorHostModule;
+  const builder = createBillingIndexFactoryBuilder(
+    options.trusted ?? (() => Promise.resolve([K.app.key])),
+  );
+  const factory = await builder(module);
+  const records = await factory({ id: "app-drive-header" } as PHDocumentHeader);
+  const record = records[0];
+  const processor = record.processor as BillingIndex;
+  const lookup = (appDriveId: string) =>
+    BillingIndex.findWorkspaceCandidates(database, appDriveId);
+  return { processor, record, lookup };
+}
+
+/** An operation of a billing/workspace document carrying `action`. */
+function delivered(
+  documentId: string,
+  action: Action,
+  options: {
+    index?: number;
+    error?: string;
+    branch?: string;
+    ordinal?: number;
+  } = {},
+): OperationWithContext {
+  const entry = testOperation({
+    documentId,
+    documentType: "billing/workspace",
+    type: action.type,
+    input: action.input,
+    index: options.index ?? 0,
+  });
+  entry.operation.action = action;
+  if (options.branch) entry.context.branch = options.branch;
+  if (options.ordinal !== undefined) entry.context.ordinal = options.ordinal;
+  if (options.error !== undefined) entry.operation.error = options.error;
+  return entry;
+}
+
+function bootstrapAction(
+  overrides: { appDriveId?: string; ledgerDriveId?: string; at?: string } = {},
+  documentId = "ws-1",
+) {
+  return BillingWorkspaceV1.actions.bootstrap({
+    appDriveId: overrides.appDriveId ?? "app-1",
+    ledgerDriveId: overrides.ledgerDriveId ?? `ledger-of-${documentId}`,
+    name: "Acme",
+    admin: { address: ADMIN, name: "Ada" },
+    actor: ADMIN,
+    at: overrides.at ?? "2026-12-15T10:00:00.000Z",
+  });
+}
+
+/** A BOOTSTRAP for `documentId`, signed by `signer` for that document. */
+async function bootstrap(
+  documentId: string,
+  options: {
+    signer?: RenownCryptoSigner;
+    appDriveId?: string;
+    at?: string;
+    index?: number;
+    error?: string;
+    ordinal?: number;
+  } = {},
+) {
+  const action = await signFor(
+    bootstrapAction(options, documentId),
+    documentId,
+    options.signer ?? K,
+  );
+  return delivered(documentId, action, options);
+}
+
+async function retire(
+  documentId: string,
+  signer: RenownCryptoSigner = K,
+  index = 1,
+  ordinal?: number,
+) {
+  const action = await signFor(
+    BillingWorkspaceV1.actions.retireWorkspace({
+      reason: "duplicate bootstrap",
+      actor: ADMIN,
+      at: "2026-12-15T10:05:00.000Z",
+    }),
+    documentId,
+    signer,
+  );
+  return delivered(documentId, action, { index, ordinal });
+}
+
+function deletion(
+  type: "DELETE_DOCUMENT" | "PURGE_DOCUMENT",
+  id: string,
+  error?: string,
+) {
+  const entry = testOperation({
+    documentId: id,
+    documentType: "billing/workspace",
+    type,
+    scope: "document",
+    index: 5,
+  });
+  if (error !== undefined) entry.operation.error = error;
+  return entry;
+}
+
+const candidate = (
+  workspaceDocumentId: string,
+  overrides: Partial<WorkspaceCandidate> = {},
+): WorkspaceCandidate => ({
+  workspaceDocumentId,
+  ledgerDriveId: `ledger-of-${workspaceDocumentId}`,
+  bootstrappedAt: "2026-12-15T10:00:00.000Z",
+  ordinal: 1,
+  retired: false,
+  ...overrides,
+});
+
+const found = (...candidates: WorkspaceCandidate[]) => ({
+  available: true,
+  candidates,
+});
+
+describe("BillingIndex factory", () => {
+  it("receives billing/workspace operations, global and document scopes, replaying operations only", async () => {
+    const { record } = await createIndex();
+    expect(record.filter).toEqual({
+      branch: ["main"],
+      documentId: ["*"],
+      documentType: ["billing/workspace"],
+      scope: ["global", "document"],
+    });
+    expect(record.replayState).toBe("operations");
+  });
+
+  it("shares one namespace across drives", () => {
+    expect(BillingIndex.getNamespace("drive-a")).toBe(
+      BillingIndex.getNamespace("drive-b"),
+    );
+  });
+
+  it("passes the host key's did to the loader, so K can't be the host key", async () => {
+    let seen: string | undefined;
+    await createIndex({
+      trusted: (hostDid) => {
+        seen = hostDid;
+        return Promise.resolve([K.app.key]);
+      },
+    });
+    expect(seen).toBe(HOST.app.key);
+  });
+});
+
+describe("BillingIndex trust rule (design 07 A12)", () => {
+  it("indexes a BOOTSTRAP that K signed", async () => {
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([await bootstrap("ws-1")]);
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
+  });
+
+  it("ignores the exact attack: a generic write the host signed, at 1970, for the victim's app drive", async () => {
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([
+      await bootstrap("ws-forged", {
+        signer: HOST,
+        at: "1970-01-01T00:00:00.000Z",
+      }),
+      await bootstrap("ws-1"),
+    ]);
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
+  });
+
+  it("ignores an unsigned BOOTSTRAP", async () => {
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([delivered("ws-1", bootstrapAction())]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("ignores a BOOTSTRAP signed by a member's own key", async () => {
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([
+      await bootstrap("ws-1", { signer: ATTACKER }),
+    ]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("ignores K's did with a broken signature", async () => {
+    const { processor, lookup } = await createIndex();
+    const entry = await bootstrap("ws-1");
+    const tuple = entry.operation.action.context!.signer!.signatures[0];
+    const last = tuple[4];
+    tuple[4] = last.slice(0, -1) + (last.endsWith("0") ? "1" : "0");
+    await processor.onOperations([entry]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("ignores K's did with a legacy tuple, which binds no document", async () => {
+    const { processor, lookup } = await createIndex();
+    const action = await signLegacy(bootstrapAction(), K);
+    await processor.onOperations([delivered("ws-1", action)]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("ignores a forged signer that claims K's did without K's key", async () => {
+    const { processor, lookup } = await createIndex();
+    const entry = await bootstrap("ws-1", { signer: ATTACKER });
+    const signer = entry.operation.action.context!.signer!;
+    signer.app.key = K.app.key;
+    signer.signatures[0][1] = K.app.key;
+    await processor.onOperations([entry]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("ignores a K-signed BOOTSTRAP copied onto another document", async () => {
+    const { processor, lookup } = await createIndex();
+    const real = await bootstrap("ws-1");
+    const copied = delivered("ws-copy", real.operation.action);
+    await processor.onOperations([copied]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("ignores a K-signed BOOTSTRAP delivered on another branch", async () => {
+    const { processor, lookup } = await createIndex();
+    const real = await bootstrap("ws-1");
+    await processor.onOperations([
+      delivered("ws-1", real.operation.action, { branch: "draft" }),
+    ]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("skips a live operation that carries a reducer error", async () => {
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([
+      await bootstrap("ws-1", { error: "INVALID_INPUT: no name" }),
+    ]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("keeps a refused BOOTSTRAP replayed without its error: billing-api decides on the document", async () => {
+    // The operation index stores no `error`, so a replay can't tell (A12).
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([await bootstrap("ws-1")]);
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
+  });
+
+  it("skips a K-signed BOOTSTRAP with malformed input instead of failing", async () => {
+    const { processor, lookup } = await createIndex();
+    const action = await signFor(
+      { ...bootstrapAction(), input: { appDriveId: 42, at: "not a date" } },
+      "ws-1",
+      K,
+    );
+    await expect(
+      processor.onOperations([delivered("ws-1", action)]),
+    ).resolves.toBeUndefined();
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("without K reports SIGNER_MISSING, and counts what it saw once K appears (07c SL5)", async () => {
+    const { processor, lookup } = await createIndex({
+      trusted: () => Promise.reject(new Error("no key")),
+    });
+    await processor.onOperations([
+      await bootstrap("ws-1"),
+      await retire("ws-1", K, 1, 2),
+      await bootstrap("ws-2", { ordinal: 3 }),
+    ]);
+    expect(await lookup("app-1")).toEqual({
+      available: false,
+      reason: "SIGNER_MISSING",
+    });
+    // The operator sets K and restarts: no replay is needed.
+    const withK = await createIndex({ database: db });
+    expect(await withK.lookup("app-1")).toEqual(
+      found(
+        candidate("ws-1", { retired: true }),
+        candidate("ws-2", { ordinal: 3 }),
+      ),
+    );
+  });
+
+  it("counts a did's earlier operations once it is listed as trusted (07c SL5)", async () => {
+    const first = await createIndex();
+    await first.processor.onOperations([
+      await bootstrap("ws-old", { signer: OLD_K }),
+    ]);
+    expect(await first.lookup("app-1")).toEqual(found());
+    const listed = await createIndex({
+      database: db,
+      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+    });
+    expect(await listed.lookup("app-1")).toEqual(found(candidate("ws-old")));
+  });
+
+  it("reports an index that was never set up", async () => {
+    db = createTestRelationalDb();
+    expect(await BillingIndex.findWorkspaceCandidates(db, "app-1")).toEqual({
+      available: false,
+      reason: "INDEX_NOT_READY",
+    });
+  });
+
+  it("indexes a did from BILLING_SIGNER_PREVIOUS_DIDS (rotation)", async () => {
+    const { processor, lookup } = await createIndex({
+      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+    });
+    await processor.onOperations([
+      await bootstrap("ws-old", { signer: OLD_K }),
+    ]);
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-old")));
+  });
+
+  it("stops answering rows of a did that is no longer trusted", async () => {
+    const first = await createIndex({
+      trusted: () => Promise.resolve([OLD_K.app.key]),
+    });
+    await first.processor.onOperations([
+      await bootstrap("ws-old", { signer: OLD_K }),
+    ]);
+    const database = db!;
+    const rotated = await createIndex({ database });
+    expect(await rotated.lookup("app-1")).toEqual(found());
+  });
+});
+
+describe("BillingIndex delivery", () => {
+  it("is unchanged by a repeated delivery", async () => {
+    const { processor, lookup } = await createIndex();
+    const op = await bootstrap("ws-1");
+    await processor.onOperations([op]);
+    await processor.onOperations([op]);
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
+  });
+
+  it("keeps a retired workspace retired when its BOOTSTRAP is delivered again", async () => {
+    const { processor, lookup } = await createIndex();
+    const op = await bootstrap("ws-1");
+    await processor.onOperations([op, await retire("ws-1")]);
+    await processor.onOperations([op]);
+    expect(await lookup("app-1")).toEqual(
+      found(candidate("ws-1", { retired: true })),
+    );
+  });
+
+  it("returns every candidate by ordinal then id, retired ones included", async () => {
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([
+      await bootstrap("ws-late", { ordinal: 9 }),
+      await bootstrap("ws-b", { ordinal: 3 }),
+      await bootstrap("ws-a", { ordinal: 3 }),
+      await retire("ws-b", K, 1, 4),
+      await bootstrap("ws-other", { appDriveId: "app-2", ordinal: 1 }),
+    ]);
+    expect(await lookup("app-1")).toEqual(
+      found(
+        candidate("ws-a", { ordinal: 3 }),
+        candidate("ws-b", { ordinal: 3, retired: true }),
+        candidate("ws-late", { ordinal: 9 }),
+      ),
+    );
+  });
+
+  it("orders by the server-assigned ordinal, never by the signed `at` (07c SM1)", async () => {
+    // A leaked old key signs a BOOTSTRAP dated 1970; it is stored later.
+    const { processor, lookup } = await createIndex({
+      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+    });
+    await processor.onOperations([
+      await bootstrap("ws-real", { ordinal: 10 }),
+      await bootstrap("ws-leaked", {
+        signer: OLD_K,
+        at: "1970-01-01T00:00:00.000Z",
+        ordinal: 11,
+      }),
+    ]);
+    expect(await lookup("app-1")).toEqual(
+      found(
+        candidate("ws-real", { ordinal: 10 }),
+        candidate("ws-leaked", {
+          ordinal: 11,
+          bootstrappedAt: "1970-01-01T00:00:00.000Z",
+        }),
+      ),
+    );
+  });
+
+  it("ignores a RETIRE_WORKSPACE not signed by K", async () => {
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([
+      await bootstrap("ws-1"),
+      await retire("ws-1", HOST),
+      await retire("ws-1", ATTACKER, 2),
+    ]);
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
+  });
+
+  it("removes the row on DELETE_DOCUMENT and PURGE_DOCUMENT", async () => {
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([
+      await bootstrap("ws-1"),
+      await bootstrap("ws-2"),
+    ]);
+    await processor.onOperations([deletion("DELETE_DOCUMENT", "ws-1")]);
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-2")));
+    await processor.onOperations([deletion("PURGE_DOCUMENT", "ws-2")]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("skips a refused deletion", async () => {
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([await bootstrap("ws-1")]);
+    await processor.onOperations([
+      deletion("DELETE_DOCUMENT", "ws-1", "FORBIDDEN"),
+    ]);
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
+  });
+
+  it("rebuilds the same rows after clear() and a replay", async () => {
+    const { processor, lookup } = await createIndex();
+    const history = [
+      await bootstrap("ws-1"),
+      await bootstrap("ws-2", { at: "2026-12-15T11:00:00.000Z" }),
+      await retire("ws-2"),
+    ];
+    await processor.onOperations(history);
+    const before = await lookup("app-1");
+    await processor.clear();
+    await processor.initAndUpgrade();
+    await processor.onOperations(history);
+    expect(await lookup("app-1")).toEqual(before);
+  });
+});
+
+describe("BillingIndex host key and housekeeping", () => {
+  it("records the host key's did for billing-api (07c SL2)", async () => {
+    db = createTestRelationalDb();
+    expect(await BillingIndex.hostKeyDid(db)).toBeNull();
+    await createIndex({ database: db });
+    expect(await BillingIndex.hostKeyDid(db)).toBe(HOST.app.key);
+    // A restart under another host key replaces it.
+    await createIndex({
+      database: db,
+      host: { ...hostInfo(), key: "did:key:zOtherHost" },
+    });
+    expect(await BillingIndex.hostKeyDid(db)).toBe("did:key:zOtherHost");
+  });
+
+  it("records no host did when the host reports none", async () => {
+    await createIndex({ host: null });
+    expect(await BillingIndex.hostKeyDid(db!)).toBeNull();
+  });
+
+  it("never trusts the host did, even when the loader lists it", async () => {
+    const { processor, lookup } = await createIndex({
+      trusted: () => Promise.resolve([K.app.key, HOST.app.key]),
+    });
+    await processor.onOperations([
+      await bootstrap("ws-forged", { signer: HOST }),
+    ]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("answers one candidate when two trusted keys bootstrapped the same document", async () => {
+    const { processor, lookup } = await createIndex({
+      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+    });
+    await processor.onOperations([
+      await bootstrap("ws-1", { signer: OLD_K, ordinal: 2 }),
+      await bootstrap("ws-1", { ordinal: 5 }),
+    ]);
+    expect(await lookup("app-1")).toEqual(
+      found(candidate("ws-1", { ordinal: 2 })),
+    );
+  });
+
+  it("counts a retirement by any trusted key, and none by an untrusted one", async () => {
+    const { processor, lookup } = await createIndex({
+      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+    });
+    await processor.onOperations([
+      await bootstrap("ws-1", { signer: OLD_K }),
+      await retire("ws-1", ATTACKER, 1, 2),
+    ]);
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
+    await processor.onOperations([await retire("ws-1", K, 2, 3)]);
+    expect(await lookup("app-1")).toEqual(
+      found(candidate("ws-1", { retired: true })),
+    );
+  });
+
+  it("skips a BOOTSTRAP without a usable ordinal, id, input or date, and a RETIRE on an over-long id", async () => {
+    const { processor, lookup } = await createIndex();
+    const longId = "w".repeat(300);
+    const signed = async (input: unknown) =>
+      delivered(
+        "ws-1",
+        await signFor({ ...bootstrapAction(), input }, "ws-1", K),
+      );
+    await processor.onOperations([
+      await bootstrap("ws-1", { ordinal: 0 }),
+      await bootstrap(longId),
+      await signed(null),
+      await signed({ ...bootstrapAction().input, at: "not a date" }),
+      await retire(longId),
+    ]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("ignores other workspace operations, even K-signed", async () => {
+    const { processor, lookup } = await createIndex();
+    const other = await signFor(
+      { ...bootstrapAction(), type: "SAVE_DIRECTORY" },
+      "ws-1",
+      K,
+    );
+    await processor.onOperations([delivered("ws-1", other)]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("skips a malformed signer tuple", async () => {
+    const { processor, lookup } = await createIndex();
+    const entry = await bootstrap("ws-1");
+    (
+      entry.operation.action.context!.signer as unknown as {
+        signatures: unknown;
+      }
+    ).signatures = [[null]];
+    await processor.onOperations([entry]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("passes on a database error that is not a missing relation", async () => {
+    const failing = {
+      queryNamespace: () => ({
+        selectFrom: () => {
+          throw Object.assign(new Error("connection lost"), { code: "08006" });
+        },
+      }),
+    } as unknown as IRelationalDb;
+    await expect(
+      BillingIndex.findWorkspaceCandidates(failing, "app-1"),
+    ).rejects.toThrow("connection lost");
+    await expect(BillingIndex.hostKeyDid(failing)).rejects.toThrow(
+      "connection lost",
+    );
+  });
+
+  it("disconnects without work, and its down migration drops every table", async () => {
+    const { processor, lookup } = await createIndex();
+    await expect(processor.onDisconnect()).resolves.toBeUndefined();
+    const store = await db!.createNamespace(BillingIndex.getNamespace("x"));
+    await down(store);
+    expect(await lookup("app-1")).toEqual({
+      available: false,
+      reason: "INDEX_NOT_READY",
+    });
+  });
+
+  it("the default factory loads K from the environment", async () => {
+    const saved = process.env.BILLING_SIGNER_PRIVATE_KEY;
+    const savedPath = process.env.BILLING_SIGNER_KEYPAIR;
+    delete process.env.BILLING_SIGNER_PRIVATE_KEY;
+    process.env.BILLING_SIGNER_KEYPAIR = `no-such-dir-${Date.now()}/k.json`;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      db = createTestRelationalDb();
+      const module = {
+        relationalDb: db,
+        processorApp: "switchboard",
+        host: hostInfo(),
+      } as unknown as IProcessorHostModule;
+      const factory = await billingIndexFactoryBuilder(module);
+      await factory({ id: "drive" } as PHDocumentHeader);
+      expect(await BillingIndex.findWorkspaceCandidates(db, "app-1")).toEqual({
+        available: false,
+        reason: "SIGNER_MISSING",
+      });
+      // Only the code is logged, never the loader's message.
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain("(SIGNER_MISSING)");
+    } finally {
+      warn.mockRestore();
+      if (saved !== undefined) process.env.BILLING_SIGNER_PRIVATE_KEY = saved;
+      if (savedPath === undefined) delete process.env.BILLING_SIGNER_KEYPAIR;
+      else process.env.BILLING_SIGNER_KEYPAIR = savedPath;
+    }
+  });
+
+  it("logs SIGNER_INVALID for a loader error without a code", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await createIndex({
+        trusted: () => Promise.reject(new Error("secret material")),
+      });
+      expect(String(warn.mock.calls[0][0])).toContain("(SIGNER_INVALID)");
+      expect(String(warn.mock.calls[0][0])).not.toContain("secret");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

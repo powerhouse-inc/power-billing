@@ -1,0 +1,531 @@
+/**
+ * In-memory BillingDocuments fake for resolver tests.
+ *
+ * Runs the real `BillingWorkspace.reducer` and serializes jobs per document
+ * like the reactor. Trust is production's, not a copy: operations are signed
+ * for real (unsigned ones with a fake host key, as the shared write client
+ * does), pre-signed ones pass the reactor's `verifyActionSignature` on
+ * admission, every operation feeds the real `BillingIndex` processor in the
+ * test database, and `findWorkspace` runs the production `selectWorkspace`.
+ *
+ * The index sees every operation without its reducer error, as a replay does
+ * (the operation index stores no `error`; design 07 A12), with an ordinal
+ * assigned in write order, as the reactor's operation index does. Writes
+ * made for a query request are refused, as Switchboard's query-bound
+ * clients refuse them (07c SM2). It also tracks
+ * host protection, ownership and `child` parents so tests can model the
+ * attack paths of A12 and assert what the host would serve.
+ */
+import { verifyActionSignature } from "@powerhousedao/reactor";
+import type { IRelationalDb } from "@powerhousedao/shared/processors";
+import { testOperation } from "@powerhousedao/shared/processors/testing";
+import type { RenownCryptoSigner } from "@renown/sdk/node";
+import {
+  actionSigningTarget,
+  type Action,
+  type DocumentOf,
+} from "document-model";
+import { BillingWorkspace } from "../../../document-models/billing-workspace/index.js";
+import {
+  BillingIndex,
+  type WorkspaceCandidates,
+} from "../../../processors/billing-index/index.js";
+import type { DB } from "../../../processors/billing-index/schema.js";
+import {
+  makeSigner,
+  signFor,
+} from "../../../processors/billing-index/test-signers.js";
+import {
+  organizationOf,
+  selectWorkspace,
+  type ActionOutcome,
+  type BillingDocuments,
+  type WorkspaceAction,
+  type WorkspaceRef,
+  type WorkspaceState,
+} from "../documents.js";
+import { testBillingSigner } from "./billing-signer.js";
+
+type WorkspaceDocument = DocumentOf<typeof BillingWorkspace>;
+
+export type FakeGrant = {
+  address: string;
+  permission: "READ" | "WRITE" | "ADMIN";
+  grantedBy: string;
+};
+
+export type FakeDocumentHostView = {
+  id: string;
+  documentType: string;
+  /** Source of the incoming `child` edge, if any. */
+  parentId: string | null;
+  protected: boolean;
+  owner: string | null;
+  grants: FakeGrant[];
+};
+
+/** A stored operation: the action as admitted, with its signer did. */
+export type FakeLoggedOperation = {
+  action: WorkspaceAction;
+  signerDid: string | null;
+  outcome: ActionOutcome;
+};
+
+type HostRecord = FakeDocumentHostView & { extraParents: string[] };
+
+export type FakeBillingDocuments = BillingDocuments & {
+  /** When false, `findWorkspace` reports INDEX_NOT_READY. */
+  indexReady: boolean;
+  /** When true, operations are held back from the index until `flushIndex()`. */
+  indexLag: boolean;
+  /** Optional hook called inside `createLedger` (e.g. to order a race). */
+  onCreateLedger?: (appDriveId: string) => Promise<void>;
+  /** The dids the index trusts; null means no billing key (SIGNER_MISSING). */
+  setTrustedDids(dids: string[] | null): Promise<void>;
+  /** Feeds held-back operations to the index. */
+  flushIndex(): Promise<void>;
+  /** The index's raw answer for an app drive. */
+  candidates(appDriveId: string): Promise<WorkspaceCandidates>;
+  /** Host protection, ownership and grants of a document. */
+  hostView(documentId: string): FakeDocumentHostView | null;
+  /** All documents of the given type (or all if omitted). */
+  documentsOfType(documentType?: string): FakeDocumentHostView[];
+  /**
+   * Simulates Switchboard's DOCUMENT_PERMISSIONS read check (ignoring listed
+   * admins): unprotected passes; owner passes; direct or ancestor grant
+   * passes; otherwise denied.
+   */
+  canHostRead(documentId: string, address: string): boolean;
+  /** Accepted, live workspaces for an app drive, as `findWorkspace` decides. */
+  liveWorkspaces(appDriveId: string): Promise<WorkspaceRef[]>;
+  /** A workspace document's state, read directly. */
+  workspaceState(workspaceId: string): WorkspaceState | null;
+  /** Every operation stored for a document, in order. */
+  operationLog(documentId: string): FakeLoggedOperation[];
+  /** The fake Switchboard key that signs every unsigned write. */
+  hostDid(): Promise<string>;
+
+  // Generic paths a member can use (design 07 A12 "Why a member can't defeat it").
+  /**
+   * `createDocument` through /graphql/r, a per-model subgraph or MCP: any
+   * signed-in user may create a document and becomes its owner.
+   */
+  genericCreate(input: {
+    owner: string;
+    documentType?: string;
+    /** Protection row; undefined means none (DEFAULT_PROTECTION applies). */
+    protected?: boolean;
+    parentId?: string;
+  }): string;
+  /**
+   * `mutateDocument` through the shared write client: an unsigned action is
+   * signed with the host key; a pre-signed one must verify on admission.
+   */
+  genericMutate(
+    documentId: string,
+    actions: readonly Action[],
+  ): Promise<ActionOutcome[]>;
+  /** `pushSyncEnvelopes`: the operation is admitted only if its signature verifies. */
+  pushSync(documentId: string, action: Action): Promise<ActionOutcome>;
+  /** Overwrites host rows (owner, protection, parents) to model tampering. */
+  setHostRow(
+    documentId: string,
+    patch: Partial<
+      Pick<FakeDocumentHostView, "owner" | "protected" | "grants">
+    > & {
+      extraParents?: string[];
+    },
+  ): void;
+  /** Marks a request as a GraphQL query: writes for it throw (07c SM2). */
+  markQuery(request: object): void;
+  /** Writes attempted for query requests, all refused. */
+  refusedQueryWrites: number;
+  /** Rewrites a workspace document's state, bypassing every check. */
+  tamperState(
+    workspaceId: string,
+    change: (state: WorkspaceState) => void,
+  ): void;
+  /**
+   * Writes an index row directly, as if K had signed a BOOTSTRAP whose
+   * document now disagrees with it (misrouted, replaced, or wrong type).
+   */
+  injectCandidate(row: {
+    workspaceId: string;
+    appDriveId: string;
+    ledgerDriveId: string;
+    bootstrappedAt: string;
+    ordinal?: number;
+  }): Promise<void>;
+};
+
+const WORKSPACE_TYPE = BillingWorkspace.documentModel.global.id;
+const DRIVE_TYPE = "powerhouse/document-drive";
+const NAMESPACE = BillingIndex.getNamespace("fake");
+
+export function createFakeBillingDocuments(
+  relationalDb: IRelationalDb,
+): FakeBillingDocuments {
+  const hosts = new Map<string, HostRecord>();
+  const workspaces = new Map<string, WorkspaceDocument>();
+  const logs = new Map<string, FakeLoggedOperation[]>();
+  const queues = new Map<string, Promise<unknown>>();
+  const pendingIndex: Array<() => Promise<void>> = [];
+  const queryRequests = new WeakSet<object>();
+  let seq = 0;
+  // The operation index's ordinal: one counter for every stored operation.
+  let ordinal = 0;
+
+  function assertWritable(request: unknown) {
+    if (typeof request === "object" && request && queryRequests.has(request)) {
+      fake.refusedQueryWrites += 1;
+      throw new Error("WriteClientUnavailableError: queries cannot write.");
+    }
+  }
+
+  let hostSigner: Promise<RenownCryptoSigner> | undefined;
+  const host = () => (hostSigner ??= makeSigner("switchboard"));
+
+  // The real processor, in the test database. Rebuilt when the trusted dids change.
+  let processor: Promise<BillingIndex> | undefined;
+  let trusted: Promise<string[]> | undefined;
+  const trustedDids = () =>
+    (trusted ??= testBillingSigner().then(({ did }) => [did]));
+  async function buildIndex(dids: string[]): Promise<BillingIndex> {
+    const store = await relationalDb.createNamespace<DB>(NAMESPACE);
+    const index = new BillingIndex(NAMESPACE, {}, store, "fake-drive", dids);
+    await index.initAndUpgrade();
+    return index;
+  }
+  const index = () => (processor ??= trustedDids().then(buildIndex));
+
+  const nextId = (prefix: string) =>
+    `${prefix}-${String(++seq).padStart(4, "0")}`;
+
+  function serialize<T>(documentId: string, job: () => Promise<T>): Promise<T> {
+    const prev = queues.get(documentId) ?? Promise.resolve();
+    const run = prev.then(job, job);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    queues.set(documentId, tail);
+    void tail.finally(() => {
+      if (queues.get(documentId) === tail) queues.delete(documentId);
+    });
+    return run;
+  }
+
+  function addHost(record: Omit<HostRecord, "extraParents">) {
+    hosts.set(record.id, { ...record, extraParents: [] });
+  }
+
+  const parentsOf = (id: string): string[] => {
+    const record = hosts.get(id);
+    if (!record) return [];
+    return [
+      ...(record.parentId ? [record.parentId] : []),
+      ...record.extraParents,
+    ];
+  };
+
+  /** Feeds one stored operation to the index, as a replay delivers it. */
+  function feedIndex(documentId: string, action: Action, position: number) {
+    const stored = ++ordinal;
+    const feed = async () => {
+      const entry = testOperation({
+        documentId,
+        documentType: WORKSPACE_TYPE,
+        type: action.type,
+        input: action.input,
+        index: position,
+      });
+      entry.operation.action = action;
+      entry.context.ordinal = stored;
+      await (await index()).onOperations([entry]);
+    };
+    if (fake.indexLag) pendingIndex.push(feed);
+    else return feed();
+    return Promise.resolve();
+  }
+
+  /** The reactor's write path: sign unsigned actions as the host, verify signed ones. */
+  async function admit(
+    documentId: string,
+    action: Action,
+  ): Promise<{ action: Action } | { refused: string }> {
+    const key = action.context?.signer?.app.key;
+    if (!key)
+      return { action: await signFor(action, documentId, await host()) };
+    const verdict = await verifyActionSignature(
+      action,
+      actionSigningTarget(action, documentId, "main"),
+      "mutation",
+    );
+    return verdict.ok ? { action } : { refused: verdict.code };
+  }
+
+  async function apply(
+    documentId: string,
+    actions: readonly Action[],
+  ): Promise<ActionOutcome[]> {
+    const outcomes: ActionOutcome[] = [];
+    for (const raw of actions) {
+      const admitted = await admit(documentId, raw);
+      if ("refused" in admitted) {
+        outcomes.push({ kind: "denied", reason: admitted.refused });
+        continue;
+      }
+      const doc = workspaces.get(documentId);
+      if (!doc) throw new Error(`Workspace ${documentId} not found.`);
+      const next = BillingWorkspace.reducer(doc, admitted.action);
+      const op = next.operations.global.at(-1);
+      let outcome: ActionOutcome;
+      if (op?.deniedReason !== undefined) {
+        outcome = { kind: "denied", reason: op.deniedReason };
+      } else if (op?.error !== undefined) {
+        outcome = {
+          kind: "reducer-error",
+          message: op.error,
+          ...(op.errorCode !== undefined ? { code: op.errorCode } : {}),
+        };
+      } else {
+        outcome = { kind: "applied" };
+      }
+      workspaces.set(documentId, next);
+      const log = logs.get(documentId) ?? [];
+      log.push({
+        action: admitted.action as WorkspaceAction,
+        signerDid: admitted.action.context?.signer?.app.key ?? null,
+        outcome,
+      });
+      logs.set(documentId, log);
+      outcomes.push(outcome);
+      await feedIndex(documentId, admitted.action, log.length - 1);
+    }
+    return outcomes;
+  }
+
+  async function findWorkspace(appDriveId: string) {
+    if (!fake.indexReady) {
+      return {
+        kind: "unavailable",
+        reason: "INDEX_NOT_READY",
+      } as const;
+    }
+    await index();
+    return selectWorkspace(
+      appDriveId,
+      await BillingIndex.findWorkspaceCandidates(relationalDb, appDriveId),
+      (candidate) => {
+        const id = candidate.workspaceDocumentId;
+        const record = hosts.get(id);
+        const ledger = hosts.get(candidate.ledgerDriveId);
+        if (!record) return Promise.resolve({ readable: false });
+        const doc = workspaces.get(id);
+        return Promise.resolve({
+          readable: true,
+          documentType: record.documentType,
+          organization: doc ? organizationOf(doc) : null,
+          workspaceProtection: {
+            protected: record.protected,
+            ownerAddress: record.owner,
+          },
+          ledgerProtection: ledger
+            ? { protected: ledger.protected, ownerAddress: ledger.owner }
+            : { protected: false, ownerAddress: null },
+          workspaceParents: parentsOf(id),
+          ledgerParents: parentsOf(candidate.ledgerDriveId),
+          workspaceGrants: record.grants.length,
+          ledgerGrants: ledger?.grants.length ?? 0,
+        });
+      },
+    );
+  }
+
+  const fake: FakeBillingDocuments = {
+    indexReady: true,
+    indexLag: false,
+    refusedQueryWrites: 0,
+
+    markQuery(request) {
+      queryRequests.add(request);
+    },
+
+    async setTrustedDids(dids) {
+      trusted = Promise.resolve(dids ?? []);
+      processor = trusted.then(buildIndex);
+      await processor;
+    },
+
+    async flushIndex() {
+      const queued = pendingIndex.splice(0, pendingIndex.length);
+      for (const step of queued) await step();
+    },
+
+    async candidates(appDriveId) {
+      await index();
+      return BillingIndex.findWorkspaceCandidates(relationalDb, appDriveId);
+    },
+
+    findWorkspace,
+
+    async createLedger(appDriveId, _orgName, request) {
+      assertWritable(request);
+      if (fake.onCreateLedger) await fake.onCreateLedger(appDriveId);
+      const ledgerDriveId = nextId("ledger");
+      const workspaceId = nextId("ws");
+      addHost({
+        id: ledgerDriveId,
+        documentType: DRIVE_TYPE,
+        parentId: null,
+        protected: true,
+        owner: null,
+        grants: [],
+      });
+      addHost({
+        id: workspaceId,
+        documentType: WORKSPACE_TYPE,
+        parentId: ledgerDriveId,
+        protected: true,
+        owner: null,
+        grants: [],
+      });
+      workspaces.set(workspaceId, BillingWorkspace.utils.createDocument());
+      return { workspaceId, ledgerDriveId };
+    },
+
+    readWorkspace(workspaceId) {
+      const doc = workspaces.get(workspaceId);
+      if (!doc) {
+        return Promise.reject(new Error(`Workspace ${workspaceId} not found.`));
+      }
+      return Promise.resolve(structuredClone(doc.state.global));
+    },
+
+    async dispatchWorkspace(workspaceId, actions, request) {
+      assertWritable(request);
+      return serialize(workspaceId, () => apply(workspaceId, actions));
+    },
+
+    hostView(documentId) {
+      const record = hosts.get(documentId);
+      if (!record) return null;
+      const { extraParents: _extra, ...view } = record;
+      return structuredClone(view);
+    },
+
+    documentsOfType(documentType) {
+      return [...hosts.keys()]
+        .map((id) => fake.hostView(id)!)
+        .filter((v) => !documentType || v.documentType === documentType);
+    },
+
+    canHostRead(documentId, address) {
+      const normalized = address.toLowerCase();
+      const chain: HostRecord[] = [];
+      const seen = new Set<string>();
+      const visit = (id: string) => {
+        if (seen.has(id)) return;
+        seen.add(id);
+        const record = hosts.get(id);
+        if (!record) return;
+        chain.push(record);
+        for (const parent of parentsOf(id)) visit(parent);
+      };
+      visit(documentId);
+      if (chain.length === 0) return false;
+      if (!chain.some((v) => v.protected)) return true;
+      return chain.some(
+        (v) =>
+          v.owner?.toLowerCase() === normalized ||
+          v.grants.some((g) => g.address.toLowerCase() === normalized),
+      );
+    },
+
+    async liveWorkspaces(appDriveId) {
+      const lookup = await findWorkspace(appDriveId);
+      return lookup.kind === "found" ? [lookup.workspace] : [];
+    },
+
+    workspaceState(workspaceId) {
+      const doc = workspaces.get(workspaceId);
+      return doc ? structuredClone(doc.state.global) : null;
+    },
+
+    operationLog(documentId) {
+      return structuredClone(logs.get(documentId) ?? []);
+    },
+
+    async hostDid() {
+      return (await host()).app.key;
+    },
+
+    genericCreate(input) {
+      const documentType = input.documentType ?? WORKSPACE_TYPE;
+      const id = nextId("generic");
+      addHost({
+        id,
+        documentType,
+        parentId: input.parentId ?? null,
+        protected: input.protected ?? false,
+        owner: input.owner.toLowerCase(),
+        grants: [],
+      });
+      if (documentType === WORKSPACE_TYPE) {
+        workspaces.set(id, BillingWorkspace.utils.createDocument());
+      }
+      return id;
+    },
+
+    genericMutate(documentId, actions) {
+      return serialize(documentId, () => apply(documentId, actions));
+    },
+
+    async pushSync(documentId, action) {
+      if (!action.context?.signer?.app.key) {
+        return { kind: "denied", reason: "UNSIGNED" };
+      }
+      const [outcome] = await fake.genericMutate(documentId, [action]);
+      return outcome;
+    },
+
+    setHostRow(documentId, patch) {
+      const record = hosts.get(documentId);
+      if (!record) throw new Error(`No host row for ${documentId}.`);
+      if (patch.owner !== undefined) record.owner = patch.owner;
+      if (patch.protected !== undefined) record.protected = patch.protected;
+      if (patch.grants) record.grants = structuredClone(patch.grants);
+      if (patch.extraParents) record.extraParents = [...patch.extraParents];
+    },
+
+    tamperState(workspaceId, change) {
+      const doc = workspaces.get(workspaceId);
+      if (!doc) throw new Error(`Workspace ${workspaceId} not found.`);
+      const state = structuredClone(doc.state.global);
+      change(state);
+      workspaces.set(workspaceId, {
+        ...doc,
+        state: { ...doc.state, global: state },
+      });
+    },
+
+    async injectCandidate(row) {
+      const [did] = await trustedDids();
+      const store = await relationalDb.createNamespace<DB>(NAMESPACE);
+      await index();
+      await store
+        .insertInto("billing_candidates")
+        .values({
+          workspace_document_id: row.workspaceId,
+          app_drive_id: row.appDriveId,
+          ledger_drive_id: row.ledgerDriveId,
+          bootstrapped_at: row.bootstrappedAt,
+          signer_did: did,
+          ordinal: row.ordinal ?? ++ordinal,
+        })
+        .execute();
+    },
+  };
+
+  return fake;
+}

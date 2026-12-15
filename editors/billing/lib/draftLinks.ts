@@ -1,4 +1,7 @@
-import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
+import type {
+  InvoiceLineItem,
+  InvoiceState,
+} from "@powerhousedao/invoice/document-models/invoice";
 import type {
   Evidence,
   EvidenceKind,
@@ -132,9 +135,23 @@ export function buildSubmissionPayload(
   state: InvoiceState,
   selectedEvidence: readonly Evidence[],
 ): { invoice: InvoiceSnapshot; evidence: Evidence[] } {
-  const selectedRefs = new Set(selectedEvidence.map((e) => e.ref));
-  const hasBase = selectedEvidence.some((e) => e.kind === "baseInvoice");
-  const hasTime = selectedEvidence.some((e) => e.kind === "timeTrackingReport");
+  const baseEvidence = selectedEvidence.find((e) => e.kind === "baseInvoice");
+  const timeEvidence = selectedEvidence.find(
+    (e) => e.kind === "timeTrackingReport",
+  );
+  const receiptsByLineId = new Map<string, InvoiceLineItem["receipts"]>();
+  for (const ev of selectedEvidence) {
+    if (
+      ev.kind === "receipt" &&
+      ev.lineItemId &&
+      /^attachment:\/\/v\d+:[0-9a-f]{64}$/.test(ev.ref)
+    ) {
+      const ref = ev.ref as InvoiceLineItem["receipts"][number];
+      const existing = receiptsByLineId.get(ev.lineItemId);
+      if (existing) existing.push(ref);
+      else receiptsByLineId.set(ev.lineItemId, [ref]);
+    }
+  }
 
   const invoice: InvoiceSnapshot = {
     invoiceNo: state.invoiceNo.trim(),
@@ -146,19 +163,11 @@ export function buildSubmissionPayload(
     currency: (state.currency || "USD").trim().toUpperCase(),
     lineItems: state.lineItems.map((line) => ({
       ...line,
-      receipts: line.receipts.filter((ref) => selectedRefs.has(ref)),
+      receipts: receiptsByLineId.get(line.id) ?? [],
     })),
     invoiceTags: state.invoiceTags,
-    baseInvoice:
-      hasBase && state.baseInvoice && selectedRefs.has(state.baseInvoice)
-        ? state.baseInvoice
-        : null,
-    timeTrackingReport:
-      hasTime &&
-      state.timeTrackingReport &&
-      selectedRefs.has(state.timeTrackingReport)
-        ? state.timeTrackingReport
-        : null,
+    baseInvoice: baseEvidence ? baseEvidence.ref : null,
+    timeTrackingReport: timeEvidence ? timeEvidence.ref : null,
   };
 
   return {

@@ -318,14 +318,17 @@ function AuthenticatedBillingApp({
     async (payload: {
       draftId: string;
       revision: number;
+      submissionKey?: string;
       invoice: InvoiceSnapshot;
       evidence: Evidence[];
       replaces: string | null;
     }) => {
-      const submissionKey = await computeSubmissionKey({
-        draftId: payload.draftId,
-        revision: payload.revision,
-      });
+      const submissionKey =
+        payload.submissionKey?.trim() ||
+        (await computeSubmissionKey({
+          draftId: payload.draftId,
+          revision: payload.revision,
+        }));
 
       const result = await billingWs.runCommand({
         type: "submit",
@@ -475,6 +478,7 @@ function AuthenticatedBillingApp({
           draftDoc={openDraftDoc}
           draftLocationLabel={draftLocationLabel}
           organizationName={orgName}
+          endpointUrl={billingWs.endpointUrl}
           canSubmitToOrg={viewModel?.canSubmitToOrg ?? false}
           linkedSubmission={draftLinks.get(openItem.draftId) ?? null}
           rejectedSubmissions={rejectedResubmittable}
@@ -518,6 +522,7 @@ function AuthenticatedBillingApp({
         <SubmissionDetailView
           detail={activeDetail}
           organizationName={orgName}
+          endpointUrl={billingWs.endpointUrl}
           meAddress={billingWs.workspace?.me.address ?? address}
           meRoles={billingWs.workspace?.me.roles ?? []}
           loading={detailLoading}
