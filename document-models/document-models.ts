@@ -7,6 +7,6 @@ import * as codeFirstSource1 from "./invoice/index.js";
 
 export const documentModels = [
   codeFirstSource0.BillingWorkspace,
+  codeFirstSource1.Invoice,
   codeFirstSource1.InvoiceV1,
-  codeFirstSource1.InvoiceV2,
 ] as const;
