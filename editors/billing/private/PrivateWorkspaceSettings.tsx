@@ -22,7 +22,10 @@ import {
 } from "lucide-react";
 import { useId, useState } from "react";
 import type { FormEvent } from "react";
-import { DeviceOnlyWarning } from "./DeviceOnlyWarning.js";
+import {
+  DeviceOnlyWarning,
+  SHARED_COMPUTER_NOTE,
+} from "./DeviceOnlyWarning.js";
 import { DownloadDraftButton } from "./DownloadDraftButton.js";
 import { parsePersonalDriveUrl } from "./personal-endpoint.js";
 import type { ParsedDriveUrl } from "./personal-endpoint.js";
@@ -73,11 +76,7 @@ export function PrivateWorkspaceSettings({ model }: { model: SettingsModel }) {
           connected separately and is never given your private drive's address.
         </span>
       </p>
-      <p className="bp-muted">
-        On a shared computer, anyone using this browser profile can open drafts
-        saved on this device, and signing out does not remove them. Use your own
-        browser profile or device account.
-      </p>
+      <p className="bp-muted">{SHARED_COMPUTER_NOTE}</p>
     </div>
   );
 }
@@ -95,6 +94,7 @@ function RefusedPanel({
     view.account !== null &&
     (view.recovery === "reset" || view.recovery === "settings");
   const canDisconnect = view.account !== null && view.recovery === "settings";
+  const blockedByOrganizationSync = view.recovery === "connect";
 
   async function run(action: () => Promise<void> | void) {
     setBusy(true);
@@ -117,13 +117,23 @@ function RefusedPanel({
           <span>{view.reason}</span>
         </div>
       </div>
-      {view.recovery === "connect" && (
-        <p className="bp-muted">
-          Only a change in Connect ends this, as the message above says. Billing
-          checks again whenever a sync changes, and on reload. Resetting is not
-          offered here, because it would hide this warning while that drive
-          keeps syncing.
-        </p>
+      {blockedByOrganizationSync && (
+        <div className="bp-section">
+          <p className="bp-muted">
+            Only a change in Connect ends this, as the message above says.
+            Billing checks again whenever a sync changes, and on reload.
+            Resetting is turned off while a drive syncs with the organization's
+            host, because it would hide this warning while that drive keeps
+            syncing.
+          </p>
+          {view.account !== null && (
+            <div className="bp-row">
+              <button type="button" className="bp-button" disabled>
+                Reset this device's settings
+              </button>
+            </div>
+          )}
+        </div>
       )}
       {(canReset || canDisconnect) && (
         <div className="bp-section">
@@ -288,7 +298,82 @@ function ReadyPanel({
           <ConnectForm model={model} />
         )}
       </section>
+
+      <ResetSection model={model} />
     </>
+  );
+}
+
+function ResetSection({ model }: { model: SettingsModel }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const titleId = useId();
+
+  async function reset() {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await model.reset();
+      setConfirming(false);
+    } catch (error) {
+      setProblem(messageOf(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="bp-section" aria-labelledby={titleId}>
+      <h3 id={titleId} className="bp-section-title">
+        Reset
+      </h3>
+      <p className="bp-muted">
+        Reset forgets this device's private-draft settings for your account and
+        starts a fresh device-only space. Drafts in the old space stay in
+        Connect, but Billing no longer lists them or their submission links.
+        Nothing is deleted. Download any draft as .phd first if you want a
+        backup.
+      </p>
+      {confirming ? (
+        <div className="bp-row" role="group" aria-label="Confirm reset">
+          <button
+            type="button"
+            className="bp-button"
+            data-variant="danger"
+            disabled={busy}
+            onClick={() => void reset()}
+          >
+            {busy && <LoaderCircle className="bp-icon bp-spin" aria-hidden />}
+            Reset this device's settings
+          </button>
+          <button
+            type="button"
+            className="bp-button"
+            disabled={busy}
+            onClick={() => setConfirming(false)}
+          >
+            Keep my settings
+          </button>
+        </div>
+      ) : (
+        <div className="bp-row">
+          <button
+            type="button"
+            className="bp-button"
+            data-variant="danger"
+            onClick={() => setConfirming(true)}
+          >
+            Reset device settings
+          </button>
+        </div>
+      )}
+      {problem && (
+        <p className="bp-field-error" role="alert">
+          {problem}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -512,6 +597,11 @@ function ConnectForm({ model }: { model: SettingsModel }) {
         <p className="bp-muted">
           Use a Switchboard you run, with a drive only you can access. Billing
           never finds it for you: enter the same address on each device.
+        </p>
+        <p className="bp-muted">
+          Billing checks the address, the drive and that it can read the drive
+          back. It checks that you can write to it when you create your first
+          draft there.
         </p>
         <p className="bp-muted">
           Never use a host an organization runs. Billing refuses the Switchboard

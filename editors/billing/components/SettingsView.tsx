@@ -1,12 +1,6 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import {
-  Building2,
-  Clock3,
-  LockKeyhole,
-  RefreshCw,
-  ShieldCheck,
-} from "lucide-react";
+import { Building2, Clock3, RefreshCw, ShieldCheck } from "lucide-react";
 import type {
   Directory,
   DirectoryHistoryPage,
@@ -16,6 +10,7 @@ import type {
 } from "../../../billing/protocol.js";
 import {
   formatPolicyNames,
+  formatRoleList,
   hasPendingPolicyRequestForAdmin,
   hasWorkspaceAbility,
   policyNamesFromTurnOff,
@@ -78,15 +73,25 @@ export function SettingsView({
         ? ["Private workspace", "Organization"]
         : ["Private workspace"];
 
-  const [tab, setTab] = useState<SettingsTab>(
-    hasDirectory
-      ? "People and access"
-      : isFormerMember
+  // Finance users without the contributor role have no drafts of their own, so
+  // they open on Organization, not Private workspace (D19).
+  const defaultTab: SettingsTab = hasDirectory
+    ? "People and access"
+    : isFormerMember
+      ? "Organization"
+      : workspace?.phase === "active" &&
+          workspace.me.roles.length > 0 &&
+          !workspace.me.roles.includes("contributor")
         ? "Organization"
-        : "Private workspace",
-  );
+        : "Private workspace";
+  const [tab, setTab] = useState<SettingsTab | null>(null);
   const [accessInitialTab, setAccessInitialTab] = useState<AccessTab>("People");
-  const effectiveTab = tabs.includes(tab) ? tab : tabs[0];
+  const effectiveTab: SettingsTab =
+    tab && tabs.includes(tab)
+      ? tab
+      : tabs.includes(defaultTab)
+        ? defaultTab
+        : tabs[0];
 
   function openPoliciesTab() {
     setAccessInitialTab("Policies");
@@ -171,15 +176,10 @@ export function SettingsView({
           <section className="bl-panel bl-stack" aria-label="Private workspace">
             <h2>Private workspace</h2>
             <p className="bl-note">
-              Choose where your new drafts are stored. Existing drafts stay in
-              their original location until you move or copy them.
+              Choose where new drafts are saved. Existing drafts stay where they
+              were created. Download any draft as a .phd file to keep a backup.
             </p>
             <div>{privateSettings}</div>
-            <div className="bl-callout" data-tone="blue">
-              <LockKeyhole aria-hidden="true" />
-              Only submission copies you explicitly approve go to finance. Your
-              personal drive stays separate from the organization Switchboard.
-            </div>
           </section>
         </div>
       ) : null}
@@ -228,7 +228,7 @@ export function SettingsView({
                 <dt>Assigned roles</dt>
                 <dd>
                   {workspace && workspace.me.roles.length > 0
-                    ? workspace.me.roles.join(", ")
+                    ? formatRoleList(workspace.me.roles)
                     : workspace?.me.former
                       ? "Former member"
                       : "None"}

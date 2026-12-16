@@ -654,8 +654,8 @@ describe("loadPrivateWorkspace", () => {
       user: { address: ALICE, chainId: 1 },
     });
     expect(damaged).toMatchObject({ kind: "refused", account });
-    // Reset (Settings) forgets the personal drive in the device index, and
-    // keeps the device-only drive and its drafts.
+    // Reset (Settings) retires the device anchors and starts a fresh
+    // device-only space; the old drive and its drafts are not deleted.
     await resetPrivateSpace({ account, registry });
     const reset = await loadPrivateWorkspace({
       ...base,
@@ -663,7 +663,9 @@ describe("loadPrivateWorkspace", () => {
       user: { address: ALICE, chainId: 1 },
     });
     if (reset.kind !== "ready") throw new Error(reset.reason);
-    expect(reset.drafts.map((d) => d.document.header.id)).toEqual(["draft-1"]);
+    expect(reset.drafts).toEqual([]);
+    expect(reset.record.localDriveId).toBeNull();
+    expect(reactor.drives.get("local-x")).toEqual(["draft-1"]);
     const mismatch = await loadPrivateWorkspace({
       ...base,
       shellAddress: BOB,
@@ -780,6 +782,21 @@ describe("review proofs (ticket 10), as regression tests", () => {
     await view.create();
     expect(reactor.writes.at(-1)).toBe("invoice:local-3");
     expect(reactor.drives.get(deviceDrive)).toEqual([]);
+  });
+
+  it("Reset retires the device anchors even when the index reads fine (B2)", async () => {
+    const { reactor, registry, account, load } = aliceSetup();
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+    await view.create();
+    const before = await registry.read(account);
+    expect(before.kind).toBe("ok");
+    await resetPrivateSpace({ account, registry });
+    const after = await registry.read(account);
+    expect(after).toMatchObject({ kind: "empty" });
+    if (after.kind !== "empty") throw new Error("expected empty");
+    expect(after.retiredDriveIds.length).toBe(1);
+    expect(reactor.writes.at(-1)).toMatch(/^invoice:/);
   });
 
   it("C: Reset also recovers when this device's index is gone from its drive", async () => {

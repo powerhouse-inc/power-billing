@@ -772,13 +772,11 @@ export async function disconnectPersonalDrive(input: {
 }
 
 /**
- * Settings > Reset. When this device's index can be read, forgets the
- * personal-drive choice in it. When the refusal says Reset helps (the index
- * is gone, or its drive syncs with a host that is not the organization's),
- * retires the index: the next draft starts a new device-only drafts drive,
- * and the retired drive stays watched for a sync with the organization's
- * host. It also drops this browser's old private-space entries, if any are
- * left. It refuses, changing nothing, when the refusal comes from the
+ * Settings > Reset. Retires this device's index whenever it runs, whether
+ * the index can be read or not: the next draft starts a new device-only
+ * drafts drive, and the retired drive stays watched for a sync with the
+ * organization's host. It also drops this browser's old private-space
+ * entries, if any are left. It refuses, changing nothing, when the refusal comes from the
  * environment (no local reactor, no browser storage) or from a sync only
  * Connect can remove. Sync remotes and drafts are left as they are.
  */
@@ -807,12 +805,12 @@ export async function resetPrivateSpace(input: {
     throw new Error(refusal.reason);
   }
   const read = await input.registry.read(input.account);
-  if (read.kind === "refused") {
-    if (read.recovery !== "reset") throw new Error(read.reason);
-    input.registry.retire(input.account);
-  } else if (read.kind === "ok") {
-    await input.registry.disconnect(input.account);
+  if (read.kind === "refused" && read.recovery !== "reset") {
+    throw new Error(read.reason);
   }
+  // Reset always retires the device anchors (ADR 0005, ADR 0012), so the next
+  // draft starts a fresh device-only space. Sync remotes and drafts stay.
+  input.registry.retire(input.account);
   if (input.legacy) {
     dropLegacyStorage({ ...input.legacy, account: input.account });
   }

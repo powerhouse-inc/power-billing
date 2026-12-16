@@ -193,7 +193,7 @@
   min-height: var(--bp-control);
   padding: 8px 12px;
   border: 1px solid var(--bp-field);
-  border-radius: var(--bp-radius-sm);
+  border-radius: var(--bp-radius);
   background: var(--bp-surface);
   color: var(--bp-text);
   font: inherit;
@@ -212,7 +212,7 @@
 .bp-draft-bar :focus-visible,
 .bp-draft-warning :focus-visible,
 .bp-notice :focus-visible {
-  outline: 2px solid var(--bp-ring);
+  outline: 3px solid var(--bp-ring);
   outline-offset: 2px;
 }
 
@@ -225,7 +225,7 @@
   min-width: 44px;
   padding: 0 16px;
   border: 1px solid var(--bp-line);
-  border-radius: var(--bp-radius-sm);
+  border-radius: var(--bp-radius);
   background: var(--bp-surface);
   color: var(--bp-text);
   font: inherit;
@@ -252,6 +252,8 @@
 }
 
 .bp-button[data-variant="danger"] {
+  background: var(--bp-red-bg);
+  border-color: transparent;
   color: var(--bp-red);
 }
 

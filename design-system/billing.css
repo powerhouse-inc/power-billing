@@ -2859,6 +2859,19 @@
   }
 }
 
+@media (pointer: coarse), (max-width: 600px) {
+  /* 44px touch target around the 26px policy switch. */
+  .billing button.bm-switch[role="switch"]::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 44px);
+    height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
+
 @media (forced-colors: active) {
   .billing button[aria-pressed="true"],
   .billing [aria-current],

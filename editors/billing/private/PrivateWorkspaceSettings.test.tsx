@@ -28,6 +28,7 @@ vi.mock("@powerhousedao/reactor-browser", () => ({
   },
 }));
 
+import { DeviceOnlyWarning } from "./DeviceOnlyWarning.js";
 import { PrivateWorkspaceSettings } from "./PrivateWorkspaceSettings.js";
 
 const ACCOUNT = accountKeyFor({
@@ -461,11 +462,16 @@ describe("PrivateWorkspaceSettings when private drafts are closed", () => {
     ]);
   });
 
-  it("offers no Reset while a drive syncs with the organization's host, and says why (M-d)", () => {
+  it("shows Reset disabled while a drive syncs with the organization's host, and says why (M-d)", () => {
     mounted = mountReact(
       <PrivateWorkspaceSettings model={makeModel(refused("connect"))} />,
     );
-    expect(buttons(mounted)).toEqual([]);
+    expect(buttons(mounted)).toEqual(["Reset this device's settings"]);
+    expect(
+      mounted.container
+        .findOne((el) => el.tagName === "BUTTON")
+        ?.hasAttribute("disabled"),
+    ).toBe(true);
     expect(mounted.container.textContent).toContain(
       "Only a change in Connect ends this",
     );
@@ -476,5 +482,91 @@ describe("PrivateWorkspaceSettings when private drafts are closed", () => {
       <PrivateWorkspaceSettings model={makeModel(refused("reset", null))} />,
     );
     expect(buttons(mounted)).toEqual([]);
+  });
+});
+
+describe("PrivateWorkspaceSettings Reset and copy (ticket 22)", () => {
+  let mounted: MountedTree | null = null;
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+  });
+
+  const readyView: PrivateWorkspaceView = {
+    kind: "ready",
+    links: [],
+    privateDriveIds: [],
+    retiredDriveIds: [],
+    indexDocumentIds: [],
+    account: ACCOUNT,
+    record: {
+      version: 1,
+      localDriveId: "local-1",
+      personal: null,
+      destination: "device",
+    },
+    drafts: [],
+    create: vi.fn(() => Promise.resolve("draft-1")),
+  };
+
+  function button(tree: MountedTree, text: string) {
+    return tree.container.findOne(
+      (el) => el.tagName === "BUTTON" && el.textContent.trim() === text,
+    );
+  }
+
+  it("offers Reset in the ready panel, behind a confirmation (B2)", async () => {
+    const model = makeModel(readyView);
+    mounted = mountReact(<PrivateWorkspaceSettings model={model} />);
+    expect(button(mounted, "Reset this device's settings")).toBeNull();
+    await act(async () => {
+      button(mounted!, "Reset device settings")?.click();
+      await Promise.resolve();
+    });
+    expect(model.reset).not.toHaveBeenCalled();
+    await act(async () => {
+      button(mounted!, "Reset this device's settings")?.click();
+      await Promise.resolve();
+    });
+    expect(model.reset).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the Reset error when it fails", async () => {
+    const model = makeModel(readyView);
+    model.reset = vi.fn(() => Promise.reject(new Error("Nope.")));
+    mounted = mountReact(<PrivateWorkspaceSettings model={model} />);
+    await act(async () => {
+      button(mounted!, "Reset device settings")?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      button(mounted!, "Reset this device's settings")?.click();
+      await Promise.resolve();
+    });
+    expect(mounted.container.textContent).toContain("Nope.");
+  });
+
+  it("says write access is checked on the first draft, and has one privacy callout (B3, D9)", () => {
+    mounted = mountReact(
+      <PrivateWorkspaceSettings model={makeModel(readyView)} />,
+    );
+    expect(mounted.container.textContent).toContain(
+      "when you create your first draft there",
+    );
+    expect(
+      mounted.container.findAll(
+        (el) =>
+          el.className.includes("bp-callout") &&
+          el.getAttribute("data-tone") === "blue",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("warns about shared computers on a new device draft (A12)", () => {
+    mounted = mountReact(<DeviceOnlyWarning scope="draft" />);
+    expect(mounted.container.textContent).toContain(
+      "On a shared computer, anyone using this browser profile",
+    );
   });
 });
