@@ -1298,6 +1298,7 @@ describe("private profile (ADR 0016)", () => {
     },
     contactInfo: { tel: "+31 20 555 0100", email: "alice@example.com" },
     country: "NL",
+    currency: "EUR",
     paymentRouting: {
       bank: {
         name: "Example Bank",
@@ -1329,7 +1330,7 @@ describe("private profile (ADR 0016)", () => {
         },
       },
       wallet: {
-        rpc: null,
+        rpc: "https://ethereum-rpc.publicnode.com",
         chainName: "Ethereum",
         chainId: "1",
         address: "0x1111111111111111111111111111111111111111",
@@ -1364,7 +1365,9 @@ describe("private profile (ADR 0016)", () => {
     expect(view.profile?.state.name).toBe("Alice Consulting");
     expect(view.profile?.location).toBe("device");
     const draftId = await view.create();
-    const issuer = reactor.invoices.get(draftId)?.doc.state.global.issuer;
+    const draftState = reactor.invoices.get(draftId)?.doc.state.global;
+    expect(draftState?.currency).toBe("EUR");
+    const issuer = draftState?.issuer;
     expect(issuer).toEqual({
       id: { taxId: "NL123", corpRegId: "KVK456" },
       name: "Alice Consulting",
@@ -1416,7 +1419,7 @@ describe("private profile (ADR 0016)", () => {
           },
         },
         wallet: {
-          rpc: null,
+          rpc: "https://ethereum-rpc.publicnode.com",
           chainName: "Ethereum",
           chainId: "1",
           address: "0x1111111111111111111111111111111111111111",
@@ -1424,6 +1427,46 @@ describe("private profile (ADR 0016)", () => {
       },
     });
     expect(reactor.writes.at(-1)).toBe("invoice:local-1");
+  });
+
+  it("prefills the default currency into new drafts only", async () => {
+    const { reactor, registry, account, load } = aliceSetup();
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: { ...PROFILE, currency: "EUR" },
+      now: AT,
+    });
+    const firstView = await load();
+    if (firstView.kind !== "ready") throw new Error(firstView.reason);
+    const firstDraft = await firstView.create();
+    const first = reactor.invoices.get(firstDraft)?.doc;
+    expect(first?.state.global.currency).toBe("EUR");
+    const firstRevision = first?.header.revision.global;
+
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: { ...PROFILE, currency: "USD" },
+      now: LATER,
+    });
+    const secondView = await load();
+    if (secondView.kind !== "ready") throw new Error(secondView.reason);
+    const secondDraft = await secondView.create();
+
+    expect(reactor.invoices.get(firstDraft)?.doc.state.global.currency).toBe(
+      "EUR",
+    );
+    expect(reactor.invoices.get(firstDraft)?.doc.header.revision.global).toBe(
+      firstRevision,
+    );
+    expect(reactor.invoices.get(secondDraft)?.doc.state.global.currency).toBe(
+      "USD",
+    );
   });
 
   it("never overwrites an existing draft when the profile changes later", async () => {
@@ -1450,7 +1493,7 @@ describe("private profile (ADR 0016)", () => {
       paymentRouting: {
         bank: null,
         wallet: {
-          rpc: null,
+          rpc: "https://base-mainnet.public.blastapi.io",
           chainName: "Base",
           chainId: "8453",
           address: "0x2222222222222222222222222222222222222222",

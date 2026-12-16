@@ -267,19 +267,25 @@ export function createConnectStoragePort(
     executeProfile: (documentId, actions) =>
       executeDocument(documentId, actions, ContributorProfileRefusedError),
 
-    async createInvoice({ driveId, name, issuer }) {
+    async createInvoice({ driveId, name, issuer, currency }) {
       // addDocument reads getFullReactorClient() synchronously;
       // requireLocalReactor() already verified it is the on-device client.
       const { client } = requireLocalReactor();
-      const document: PHDocument | undefined = issuer
-        ? await client.read.newDocument(INVOICE_DOCUMENT_TYPE, {
-            name,
-            // The reactor client types `initialState` as auth/document only,
-            // but hands it to the model's createDocument, which fills the
-            // model's global scope from a partial state.
-            initialState: { global: { issuer } } as never,
-          })
-        : undefined;
+      const document: PHDocument | undefined =
+        issuer || currency
+          ? await client.read.newDocument(INVOICE_DOCUMENT_TYPE, {
+              name,
+              // The reactor client types `initialState` as auth/document only,
+              // but hands it to the model's createDocument, which fills the
+              // model's global scope from a partial state.
+              initialState: {
+                global: {
+                  ...(issuer ? { issuer } : {}),
+                  ...(currency ? { currency } : {}),
+                },
+              } as never,
+            })
+          : undefined;
       const created = document
         ? await deps.addDriveDocument(
             driveId,

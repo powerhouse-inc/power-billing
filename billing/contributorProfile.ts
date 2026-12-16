@@ -7,12 +7,14 @@
  * Field names in issues are the flat form field names (for example
  * `bankStreetAddress`), so the editor can mark the matching input.
  */
-export const PROFILE_ACCOUNT_TYPES = [
-  "CHECKING",
-  "SAVINGS",
-  "TRUST",
-  "WALLET",
-] as const;
+import {
+  ACCOUNT_TYPES,
+  CHAIN_PRESETS,
+  CURRENCY_TICKERS,
+} from "./invoiceEditorOptions.js";
+import { isCountryCode } from "./profileCountry.js";
+
+export const PROFILE_ACCOUNT_TYPES = ACCOUNT_TYPES;
 
 export type ProfileAccountType = (typeof PROFILE_ACCOUNT_TYPES)[number];
 
@@ -69,6 +71,7 @@ export interface ContributorProfileValues {
   address?: ContributorProfileAddress | null;
   contactInfo?: ContributorProfileContactInfo | null;
   country?: string | null;
+  currency?: string | null;
   paymentRouting?: ContributorProfilePaymentRouting | null;
 }
 
@@ -125,6 +128,7 @@ export interface NormalizedContributorProfile {
   address: NormalizedContributorProfileAddress | null;
   contactInfo: NormalizedContributorProfileContactInfo | null;
   country: string | null;
+  currency: string | null;
   paymentRouting: NormalizedContributorProfilePaymentRouting | null;
 }
 
@@ -202,6 +206,30 @@ function accountType(
   return value as ProfileAccountType;
 }
 
+function countryCode(
+  value: string | null | undefined,
+  field: string,
+): string | null {
+  const clean = normalizeOptional(value, field, LIMITS.country);
+  if (clean === null) return null;
+  if (!isCountryCode(clean)) {
+    throw new ProfileInputError(field, "Choose a country.");
+  }
+  return clean;
+}
+
+function currency(
+  value: string | null | undefined,
+  field: string,
+): string | null {
+  const clean = normalizeOptional(value, field, LIMITS.code);
+  if (clean === null) return null;
+  if (!(CURRENCY_TICKERS as readonly string[]).includes(clean)) {
+    throw new ProfileInputError(field, "Choose a supported currency.");
+  }
+  return clean;
+}
+
 interface AddressFieldNames {
   streetAddress: string;
   extendedAddress: string;
@@ -260,7 +288,7 @@ function normalizeAddress(
       names.postalCode,
       LIMITS.postalCode,
     ),
-    country: normalizeOptional(input.country, names.country, LIMITS.country),
+    country: countryCode(input.country, names.country),
     stateProvince: normalizeOptional(
       input.stateProvince,
       names.stateProvince,
@@ -371,14 +399,32 @@ function normalizeWallet(
   input: ContributorProfileWallet | null | undefined,
 ): NormalizedContributorProfileWallet | null {
   if (input === null || input === undefined) return null;
+  const rpc = normalizeOptional(input.rpc, "walletRpc", LIMITS.rpc);
+  const chainName = normalizeOptional(
+    input.chainName,
+    "walletChainName",
+    LIMITS.chainName,
+  );
+  const chainId = normalizeOptional(
+    input.chainId,
+    "walletChainId",
+    LIMITS.chainId,
+  );
+  if (chainId !== null || chainName !== null || rpc !== null) {
+    const preset = CHAIN_PRESETS.find(
+      (candidate) =>
+        candidate.chainId === chainId &&
+        candidate.chainName === chainName &&
+        candidate.rpc === rpc,
+    );
+    if (!preset) {
+      throw new ProfileInputError("walletChainId", "Choose a supported chain.");
+    }
+  }
   const wallet = {
-    rpc: normalizeOptional(input.rpc, "walletRpc", LIMITS.rpc),
-    chainName: normalizeOptional(
-      input.chainName,
-      "walletChainName",
-      LIMITS.chainName,
-    ),
-    chainId: normalizeOptional(input.chainId, "walletChainId", LIMITS.chainId),
+    rpc,
+    chainName,
+    chainId,
     address: walletAddress(input.address, "walletAddress"),
   };
   return Object.values(wallet).some((value) => value !== null) ? wallet : null;
@@ -439,7 +485,8 @@ function normalize(
     name,
     address: normalizeAddress(input.address, ADDRESS_FIELDS),
     contactInfo,
-    country: normalizeOptional(input.country, "country", LIMITS.country),
+    country: countryCode(input.country, "country"),
+    currency: currency(input.currency, "currency"),
     paymentRouting,
   };
 }
@@ -470,6 +517,7 @@ export function isEmptyContributorProfile(
     values.address == null &&
     values.contactInfo == null &&
     values.country == null &&
+    values.currency == null &&
     values.paymentRouting == null
   );
 }

@@ -77,6 +77,8 @@ export interface PrivateStoragePort {
     name: string;
     /** Issuer prefilled from the private profile on a new draft only. */
     issuer?: InvoiceState["issuer"];
+    /** Default currency prefilled from the private profile on a new draft only. */
+    currency?: string;
   }): Promise<string>;
   /** The Billing Private Index documents in one drive of the local reactor. */
   listPrivateIndexes(driveId: string): Promise<PrivateIndexEntry[]>;
@@ -723,10 +725,12 @@ async function createPrivateDraft(
     ),
   );
   const issuer = profileToInvoiceIssuer(profile?.state ?? null) ?? undefined;
+  const currency = profile?.state.currency ?? undefined;
   return input.port.createInvoice({
     driveId,
     name: "New invoice",
     ...(issuer ? { issuer } : {}),
+    ...(currency ? { currency } : {}),
   });
 }
 

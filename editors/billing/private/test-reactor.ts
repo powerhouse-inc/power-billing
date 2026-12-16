@@ -100,12 +100,19 @@ export function memoryReactor() {
             ({ header: { id } } as unknown as InvoiceDocument),
         ),
       ),
-    createInvoice: ({ driveId, name, issuer }) => {
+    createInvoice: ({ driveId, name, issuer, currency }) => {
       const driveInvoices = drives.get(driveId);
       if (!driveInvoices)
         return Promise.reject(new Error(`no drive ${driveId}`));
       const base = createInvoiceDocument(
-        issuer ? { global: { issuer } } : undefined,
+        issuer || currency
+          ? {
+              global: {
+                ...(issuer ? { issuer } : {}),
+                ...(currency ? { currency } : {}),
+              },
+            }
+          : undefined,
       );
       const doc: InvoiceDocument = {
         ...base,

@@ -290,10 +290,12 @@ describe("private space on a real reactor", () => {
         id: { taxId: "NL123", corpRegId: null },
         contactInfo: { email: "alice@example.com", tel: null },
         country: "NL",
+        currency: "EUR",
         paymentRouting: {
           wallet: {
             chainName: "Ethereum",
             chainId: "1",
+            rpc: "https://ethereum-rpc.publicnode.com",
             address: "0x1111111111111111111111111111111111111111",
           },
         },
@@ -314,6 +316,7 @@ describe("private space on a real reactor", () => {
     if (local.kind !== "local") throw new Error(local.reason);
     const document = await local.client.read.get(draftId);
     if (!isInvoiceDocument(document)) throw new Error("not an invoice");
+    expect(document.state.global.currency).toBe("EUR");
     expect(document.state.global.issuer).toMatchObject({
       name: "Alice Consulting",
       id: { taxId: "NL123", corpRegId: null },
@@ -323,6 +326,7 @@ describe("private space on a real reactor", () => {
         wallet: {
           chainName: "Ethereum",
           chainId: "1",
+          rpc: "https://ethereum-rpc.publicnode.com",
           address: "0x1111111111111111111111111111111111111111",
         },
       },

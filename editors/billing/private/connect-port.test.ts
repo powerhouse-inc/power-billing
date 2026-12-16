@@ -463,10 +463,11 @@ describe("createConnectStoragePort private index (injected deps)", () => {
       driveId: "local-1",
       name: "New invoice",
       issuer,
+      currency: "EUR",
     });
     expect(fake.newDocument).toHaveBeenCalledWith("powerhouse/invoice", {
       name: "New invoice",
-      initialState: { global: { issuer } },
+      initialState: { global: { issuer, currency: "EUR" } },
     });
     expect(fake.addDriveDocument).toHaveBeenCalledWith(
       "local-1",

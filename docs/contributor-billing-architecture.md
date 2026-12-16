@@ -53,7 +53,7 @@ Billing bundles four document models (`powerhouse.manifest.json`, `document-mode
 - **`billing/workspace` v1 (`.bws`).** One document per organization in the ledger drive holds the organization metadata, directory, policies, and submission registry (ADR 0010). Because the reactor runs one document's operations one at a time, reducer checks enforce every rule that could race (role checks, duplicate invoice numbers, single correction replacement, submission caps, and in-flight decision gates).
 - **`powerhouse/invoice` v1 and v2.** Re-exported from `@powerhousedao/invoice/document-models/invoice` in `document-models/invoice/index.ts` so Connect and Switchboard load the model without `@powerhousedao/invoice`'s editors, processors, or unguarded `invoice-addon` subgraph. Each submission creates a new v2 invoice document in the ledger drive whose operation history records the finance lifecycle.
 - **`billing/private-index` v1 (`.bpi`).** One document per device in the contributor's device-only drafts drive holds private-space settings and links from private drafts to their submissions (ADR 0012).
-- **`billing/contributor-profile` v1 (`.bcp`).** One document in the contributor's private workspace holds their private legal entity and payment routing details, used to prefill new private drafts (ADR 0016).
+- **`billing/contributor-profile` v1 (`.bcp`).** One document in the contributor's private workspace holds their private legal entity, default currency and payment routing details, used to prefill new private drafts (ADR 0016).
 
 ### Organization trust anchor
 

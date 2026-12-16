@@ -17,6 +17,7 @@ const PROFILE = {
   },
   contactInfo: { tel: "+31 20 555 0100", email: "alice@example.com" },
   country: "NL",
+  currency: "EUR",
   paymentRouting: {
     bank: {
       name: "Example Bank",
@@ -48,7 +49,7 @@ const PROFILE = {
       },
     },
     wallet: {
-      rpc: "https://rpc.example",
+      rpc: "https://ethereum-rpc.publicnode.com",
       chainName: "Ethereum",
       chainId: "1",
       address: "0x1111111111111111111111111111111111111111",
@@ -155,11 +156,40 @@ describe("validateContributorProfile", () => {
       },
       "Enter a 0x wallet address.",
     ],
+    ["country", { country: "UnitedStates" }, "Choose a country."],
+    [
+      "addressCountry",
+      { address: { country: "United States" } },
+      "Choose a country.",
+    ],
+    ["currency", { currency: "BTC" }, "Choose a supported currency."],
+    [
+      "walletChainId",
+      {
+        paymentRouting: {
+          wallet: {
+            chainName: "Ethereum",
+            chainId: "1",
+            rpc: "https://rpc.example",
+          },
+        },
+      },
+      "Choose a supported chain.",
+    ],
     [
       "accountType",
       {
         paymentRouting: {
           bank: { accountType: "OTHER" },
+        },
+      },
+      "Choose a supported account type.",
+    ],
+    [
+      "accountType",
+      {
+        paymentRouting: {
+          bank: { accountType: "WALLET" },
         },
       },
       "Choose a supported account type.",
@@ -209,6 +239,7 @@ describe("validateContributorProfile", () => {
       },
       contactInfo: { tel: " ", email: "" },
       country: " ",
+      currency: " ",
       paymentRouting: {
         bank: {
           name: "",
@@ -243,6 +274,7 @@ describe("validateContributorProfile", () => {
         address: null,
         contactInfo: null,
         country: null,
+        currency: null,
         paymentRouting: null,
       },
     });
@@ -299,5 +331,6 @@ describe("isEmptyContributorProfile", () => {
     expect(isEmptyContributorProfile({ paymentRouting: { bank: null } })).toBe(
       false,
     );
+    expect(isEmptyContributorProfile({ currency: "USD" })).toBe(false);
   });
 });
