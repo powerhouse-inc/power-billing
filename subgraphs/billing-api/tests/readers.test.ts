@@ -473,9 +473,8 @@ describe("07e: the setup sweep", () => {
     }
     advance(RECHECK);
     expect((await t.api.sweep()).deferred).toBeGreaterThan(0);
-    // The first pass spends its one check on the app drive.
-    expect(t.readers(first.documentId)).toEqual([]);
-    await t.api.sweep();
+    // The app drive is outside the budget (23b L1): the one check goes to
+    // the first invoice.
     expect(t.readers(first.documentId)).toEqual(sorted(ALICE, REVIEWER, RITA2));
     expect(t.readers(second.documentId)).toEqual([]);
     await t.api.sweep();
@@ -1558,5 +1557,336 @@ describe("23: access changes that race, fail or clean up", () => {
     const report = await t.api.sweep();
     expect(report).toMatchObject({ legacy: 1, revoked: 2, errors: 0 });
     expect(t.documents.hostView(orphan)!.grants).toEqual([]);
+  });
+});
+
+// Ticket 23b: follow-ups from the security review of ADR 0014.
+describe("23b: the app drive stays empty, and app-drive READ races", () => {
+  const NEW_MEMBER = wallet(9);
+  const BOOTSTRAP = {
+    type: "bootstrap",
+    name: "Acme",
+    admin: { name: "Ada Admin", address: ADMIN },
+  } as const;
+
+  async function bareDrive(options: Parameters<typeof setup>[1] = {}) {
+    const errors: unknown[] = [];
+    const t = setup(undefined, {
+      onUnexpected: (e) => errors.push(e),
+      ...options,
+    });
+    t.host.initialReaders.set(DRIVE, new Set());
+    const k = (await testBillingSigner()).did.toLowerCase();
+    const managedOn = (documentId: string) =>
+      (t.documents.hostView(documentId)?.grants ?? [])
+        .filter((g) => g.grantedBy === k)
+        .map((g) => g.address)
+        .sort();
+    /** A document someone with WRITE put in the app drive (or took out). */
+    const note = t.documents.genericCreate({
+      owner: OPERATOR,
+      documentType: "bai/knowledge-note",
+    });
+    const putInDrive = () =>
+      t.documents.setHostRow(note, { extraParents: [DRIVE] });
+    const moveOut = () => t.documents.setHostRow(note, { extraParents: [] });
+    const notEmptyReports = () =>
+      errors.filter(
+        (e) =>
+          e instanceof Error && e.message.startsWith("APP_DRIVE_NOT_EMPTY"),
+      ).length;
+    return { ...t, k, managedOn, putInDrive, moveOut, notEmptyReports };
+  }
+
+  async function activeTeam(t: Awaited<ReturnType<typeof bareDrive>>) {
+    ok(await t.command(OPERATOR, BOOTSTRAP));
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART,
+          active: true,
+          revision: 1,
+        },
+      }),
+    );
+  }
+
+  const save = async (
+    t: Pick<Awaited<ReturnType<typeof bareDrive>>, "workspace" | "command">,
+    members: { address: string; name: string; roles: string[] }[],
+  ) => {
+    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+    return t.command(ADMIN, {
+      type: "saveDirectory",
+      directory: { name: "Acme", members, active: true, revision },
+    });
+  };
+
+  const message = (result: { ok: boolean; error?: { message: string } }) =>
+    result.ok ? "" : result.error!.message;
+
+  it("refuses to set up Billing on a drive that holds documents, and creates nothing (M1)", async () => {
+    const t = await bareDrive();
+    t.putInDrive();
+    const refused = await t.command(OPERATOR, BOOTSTRAP);
+    expect(code(refused)).toBe("INVALID_STATE");
+    expect(message(refused)).toMatch(
+      /holds documents.*Move the documents out of this drive/,
+    );
+    expect(await t.documents.candidates(DRIVE)).toMatchObject({
+      candidates: [],
+    });
+    expect(t.managedOn(DRIVE)).toEqual([]);
+    expect(t.documents.canHostRead(DRIVE, ADMIN)).toBe(false);
+
+    t.moveOut();
+    ok(await t.command(OPERATOR, BOOTSTRAP));
+    expect(t.managedOn(DRIVE)).toEqual([ADMIN]);
+  });
+
+  it("refuses to add a member while the drive holds documents; removal still revokes (M1)", async () => {
+    const t = await bareDrive();
+    await activeTeam(t);
+    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+    t.putInDrive();
+
+    const refused = await save(t, [
+      ...ROLES_APART,
+      { address: NEW_MEMBER, name: "New", roles: ["contributor"] },
+    ]);
+    expect(code(refused)).toBe("INVALID_STATE");
+    expect(message(refused)).toMatch(
+      /holds documents.*Ask the Switchboard operator to move the documents out of this drive/,
+    );
+    expect(ok(await t.workspace(ADMIN)).directory!.revision).toBe(revision);
+    expect(t.documents.canHostRead(DRIVE, NEW_MEMBER)).toBe(false);
+
+    ok(
+      await save(
+        t,
+        ROLES_APART.filter((m) => m.address !== PAYER),
+      ),
+    );
+    expect(t.documents.canHostRead(DRIVE, PAYER)).toBe(false);
+    expect(t.managedOn(DRIVE)).toEqual(
+      sorted(ADMIN, ALICE, BOB, REVIEWER, RITA2),
+    );
+
+    t.moveOut();
+    ok(
+      await save(t, [
+        ...ROLES_APART.filter((m) => m.address !== PAYER),
+        { address: NEW_MEMBER, name: "New", roles: ["contributor"] },
+      ]),
+    );
+    expect(t.documents.canHostRead(DRIVE, NEW_MEMBER)).toBe(true);
+  });
+
+  it("the sweep grants nothing on a drive that holds documents, still revokes, and reports it (M1)", async () => {
+    const t = await bareDrive();
+    await activeTeam(t);
+    // Drift: ALICE's row is gone, a stranger holds a billing row.
+    t.documents.setHostRow(DRIVE, {
+      grants: [ADMIN, BOB, REVIEWER, RITA2, PAYER, STRANGER].map((address) => ({
+        address,
+        permission: "READ" as const,
+        grantedBy: t.k,
+      })),
+    });
+    t.putInDrive();
+    advance(RECHECK);
+    expect(await t.api.sweep()).toMatchObject({
+      notEmpty: 1,
+      granted: 0,
+      revoked: 1,
+    });
+    expect(t.notEmptyReports()).toBe(1);
+    expect(t.managedOn(DRIVE)).toEqual(
+      sorted(ADMIN, BOB, REVIEWER, RITA2, PAYER),
+    );
+
+    // Within the recheck interval it is still checked, and still reported.
+    expect(await t.api.sweep()).toMatchObject({ notEmpty: 1, granted: 0 });
+
+    t.moveOut();
+    expect(await t.api.sweep()).toMatchObject({ notEmpty: 0, granted: 1 });
+    expect(t.managedOn(DRIVE)).toEqual(
+      sorted(ADMIN, ALICE, BOB, REVIEWER, RITA2, PAYER),
+    );
+  });
+
+  it("a drive the host cannot check is treated as not empty: no setup, no new member, no grant (M1)", async () => {
+    const t = await bareDrive();
+    const check = t.documents.hasChildren.bind(t.documents);
+    t.documents.hasChildren = () =>
+      Promise.reject(new Error("Injected: relationship index down."));
+    const refused = await t.command(OPERATOR, BOOTSTRAP);
+    expect(code(refused)).toBe("UNAVAILABLE");
+    expect(message(refused)).toBe(
+      "Billing cannot check this drive right now. Try again shortly.",
+    );
+    expect(await t.documents.candidates(DRIVE)).toMatchObject({
+      candidates: [],
+    });
+
+    t.documents.hasChildren = check;
+    await activeTeam(t);
+    t.documents.hasChildren = () =>
+      Promise.reject(new Error("Injected: relationship index down."));
+    expect(
+      code(
+        await save(t, [
+          ...ROLES_APART,
+          { address: NEW_MEMBER, name: "New", roles: ["contributor"] },
+        ]),
+      ),
+    ).toBe("UNAVAILABLE");
+    t.documents.setHostRow(DRIVE, {
+      grants: t.documents
+        .hostView(DRIVE)!
+        .grants.filter((g) => g.address !== ALICE),
+    });
+    advance(RECHECK);
+    const report = await t.api.sweep();
+    expect(report.errors).toBeGreaterThan(0);
+    expect(report.granted).toBe(0);
+    expect(t.documents.canHostRead(DRIVE, ALICE)).toBe(false);
+  });
+
+  it("a failed revocation on a drive that holds documents is counted as a removal error (M1)", async () => {
+    const t = await bareDrive();
+    await activeTeam(t);
+    t.documents.setHostRow(DRIVE, {
+      grants: [
+        ...t.documents.hostView(DRIVE)!.grants,
+        { address: STRANGER, permission: "READ", grantedBy: t.k },
+      ],
+    });
+    t.putInDrive();
+    t.documents.failPermissionWrites = DRIVE;
+    advance(RECHECK);
+    expect(await t.api.sweep()).toMatchObject({ notEmpty: 1, granted: 0 });
+    expect((await t.api.sweep()).errors).toBeGreaterThan(0);
+    t.documents.failPermissionWrites = null;
+    expect(await t.api.sweep()).toMatchObject({ revoked: 1, errors: 0 });
+    expect(t.documents.canHostRead(DRIVE, STRANGER)).toBe(false);
+  });
+
+  it("a document added while a member is being added means no grant (M1)", async () => {
+    const t = await bareDrive();
+    await activeTeam(t);
+    t.documents.beforeWorkspaceDispatch = (actions) => {
+      if (actions[0]?.type === "SAVE_DIRECTORY") t.putInDrive();
+      return Promise.resolve();
+    };
+    ok(
+      await save(t, [
+        ...ROLES_APART,
+        { address: NEW_MEMBER, name: "New", roles: ["contributor"] },
+      ]),
+    );
+    t.documents.beforeWorkspaceDispatch = undefined;
+    expect(t.documents.canHostRead(DRIVE, NEW_MEMBER)).toBe(false);
+    expect(t.notEmptyReports()).toBeGreaterThan(0);
+  });
+
+  it("a member removed on another replica during a sweep with no budget left still loses app-drive READ (L1)", async () => {
+    const t1 = await bareDrive({ sweepBudget: 1 });
+    await activeTeam(t1);
+    const t2 = setup(t1.db);
+    // Drift: BOB's row is missing, so replica 1's sweep plans to grant it.
+    t1.documents.setHostRow(DRIVE, {
+      grants: t1.documents
+        .hostView(DRIVE)!
+        .grants.filter((g) => g.address !== BOB),
+    });
+    advance(RECHECK);
+    // Replica 2 removes BOB after replica 1 read the workspace and the rows.
+    t1.documents.afterPermissionRead = async (documentId) => {
+      if (documentId !== DRIVE) return;
+      t1.documents.afterPermissionRead = undefined;
+      ok(
+        await save(
+          t2,
+          ROLES_APART.filter((m) => m.address !== BOB),
+        ),
+      );
+    };
+    await t1.api.sweep();
+    expect(t1.documents.afterPermissionRead).toBeUndefined();
+    expect(t1.managedOn(DRIVE)).not.toContain(BOB);
+    expect(t1.documents.canHostRead(DRIVE, BOB)).toBe(false);
+  });
+
+  it("a bootstrap the index has not confirmed grants nobody; the sweep grants the winner's administrator (L2)", async () => {
+    const t1 = await bareDrive();
+    const t2 = setup(t1.db);
+    t1.documents.indexLag = true;
+    ok(await t1.command(OPERATOR, BOOTSTRAP));
+    ok(
+      await t2.command(OPERATOR, {
+        type: "bootstrap",
+        name: "Other",
+        admin: { name: "Stranger", address: STRANGER },
+      }),
+    );
+    expect(t1.managedOn(DRIVE)).toEqual([]);
+
+    t1.documents.indexLag = false;
+    await t1.documents.flushIndex();
+    await t1.api.sweep();
+    expect(t1.managedOn(DRIVE)).toEqual([ADMIN]);
+    expect(t1.documents.canHostRead(DRIVE, STRANGER)).toBe(false);
+  });
+
+  it("a removal while the sweep holds the drive answers 'try again' at once and changes nothing (L4)", async () => {
+    const t = await bareDrive();
+    await activeTeam(t);
+    advance(RECHECK);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const inSweep = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    t.documents.afterPermissionRead = async (documentId) => {
+      if (documentId !== DRIVE) return;
+      t.documents.afterPermissionRead = undefined;
+      entered();
+      await held;
+    };
+    const sweep = t.api.sweep();
+    await inSweep;
+    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+    const removal = save(
+      t,
+      ROLES_APART.filter((m) => m.address !== PAYER),
+    );
+    const settled = await Promise.race([
+      removal,
+      new Promise<"waiting">((resolve) =>
+        setTimeout(() => resolve("waiting"), 500),
+      ),
+    ]);
+    expect(settled).not.toBe("waiting");
+    if (settled === "waiting") return;
+    expect(code(settled)).toBe("UNAVAILABLE");
+    expect(message(settled)).toMatch(/checking access.*Try again/);
+    expect(ok(await t.workspace(ADMIN)).directory!.revision).toBe(revision);
+    expect(t.documents.canHostRead(DRIVE, PAYER)).toBe(true);
+
+    release();
+    await sweep;
+    ok(
+      await save(
+        t,
+        ROLES_APART.filter((m) => m.address !== PAYER),
+      ),
+    );
+    expect(t.documents.canHostRead(DRIVE, PAYER)).toBe(false);
   });
 });

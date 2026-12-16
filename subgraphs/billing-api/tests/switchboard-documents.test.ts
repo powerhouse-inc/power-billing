@@ -857,6 +857,24 @@ describe("Switchboard adapter: readers (07e)", () => {
     ]);
   });
 
+  it("tells whether a drive holds anything from one page of its child edges (23b M1)", async () => {
+    const { port, calls } = adapter({
+      children: new Map([
+        ["full", [["doc-1"]]],
+        // The read gate withheld the first edge; the cursor shows more.
+        ["gated", [[], ["doc-2"]]],
+      ]),
+    });
+    expect(await port.hasChildren("empty")).toBe(false);
+    expect(await port.hasChildren("full")).toBe(true);
+    expect(await port.hasChildren("gated")).toBe(true);
+    expect(calls).toEqual([
+      "host.getOutgoingRelationshipEdges(empty, child, …, …)",
+      "host.getOutgoingRelationshipEdges(full, child, …, …)",
+      "host.getOutgoingRelationshipEdges(gated, child, …, …)",
+    ]);
+  });
+
   it("reads a workspace's directory operations page by page through the request's read client (07i)", async () => {
     const op = (index: number, type: string, extra = {}) => ({
       id: `op-${index}`,

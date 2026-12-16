@@ -463,6 +463,21 @@ const SIGNER_UNAVAILABLE =
 const INDEX_NOT_READY =
   "The billing workspace index is not ready yet. Try again shortly.";
 
+/**
+ * 23b M1: host READ is inherited down `child` edges, so every member reads
+ * whatever the app drive holds. Billing starts and adds members only while
+ * the drive is empty. INVALID_STATE (no new protocol code).
+ */
+const DRIVE_NOT_EMPTY_SETUP =
+  "This drive holds documents, and every Billing member could read them. Move the documents out of this drive, then start setup again.";
+const DRIVE_NOT_EMPTY_ADD =
+  "This drive holds documents, and every member could read them, so Billing cannot add anyone. Ask the Switchboard operator to move the documents out of this drive, then try again.";
+const DRIVE_UNCHECKED =
+  "Billing cannot check this drive right now. Try again shortly.";
+/** 23b L4: a command does not wait behind the reader sweep. */
+const SWEEP_RUNNING =
+  "Billing is checking access to this drive right now. Try again in a minute.";
+
 const isIndexNotReady = (error: unknown) =>
   error instanceof BillingFailure && error.message === INDEX_NOT_READY;
 
@@ -504,6 +519,8 @@ export function createBillingApi(
   const lockTimeoutMs = options.bootstrapLockTimeoutMs ?? 30_000;
   // A sweep must not restore a revoked drive grant between removal and SAVE_DIRECTORY.
   const driveLocks = new Map<string, Promise<void>>();
+  // Sweeps holding or waiting for each app drive's lock (23b L4).
+  const sweeping = new Map<string, number>();
   // One submit per record id at a time in this process; across replicas the
   // workspace reducers arbitrate (ATTACH_INVOICE keeps the first document).
   const submitLocks = new Map<string, Promise<void>>();
@@ -521,11 +538,40 @@ export function createBillingApi(
    */
   const sentJobs = new Map<string, string[]>();
 
-  function withDriveLock<T>(
+  /**
+   * One access change per app drive at a time in this process. A command
+   * that finds the sweep holding or waiting for the lock fails at once with
+   * "try again" (23b L4) instead of waiting out the sweep's pass; it has
+   * written nothing yet, so revoke-before-dispatch and restore-on-failure
+   * (ticket 23) are untouched.
+   */
+  async function withDriveLock<T>(
     appDriveId: string,
     run: () => Promise<T>,
+    holder: "command" | "sweep" = "command",
   ): Promise<T> {
-    return withLock(driveLocks, appDriveId, run);
+    if (holder === "command") {
+      if (sweeping.has(appDriveId)) fail("UNAVAILABLE", SWEEP_RUNNING);
+      return withLock(driveLocks, appDriveId, run);
+    }
+    sweeping.set(appDriveId, (sweeping.get(appDriveId) ?? 0) + 1);
+    try {
+      return await withLock(driveLocks, appDriveId, run);
+    } finally {
+      const left = (sweeping.get(appDriveId) ?? 1) - 1;
+      if (left > 0) sweeping.set(appDriveId, left);
+      else sweeping.delete(appDriveId);
+    }
+  }
+
+  /** Whether the app drive holds anything (23b M1); UNAVAILABLE when the host cannot say. */
+  async function driveHoldsDocuments(appDriveId: string): Promise<boolean> {
+    try {
+      return await documents.hasChildren(appDriveId);
+    } catch (error) {
+      options.onUnexpected?.(error);
+      return fail("UNAVAILABLE", DRIVE_UNCHECKED);
+    }
   }
 
   async function withLock<T>(
@@ -826,6 +872,8 @@ export function createBillingApi(
     ref: WorkspaceRef;
     state: WorkspaceState;
     revision: number;
+    /** Served from this process's write-through entry, not the index (23b L2). */
+    fromCache: boolean;
   } | null> {
     const appDriveId = caller.driveId;
     const lookup = await lookupWorkspaceRef(caller, request);
@@ -872,7 +920,7 @@ export function createBillingApi(
         fail("UNAVAILABLE", "Billing cannot verify the new workspace yet.");
       }
     }
-    return { ref, state, revision };
+    return { ref, state, revision, fromCache };
   }
 
   function viewerOf(caller: Caller, ws: WorkspaceState | null): Viewer {
@@ -1124,6 +1172,10 @@ export function createBillingApi(
       if (existing) {
         fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
       }
+      // 23b M1: the administrator's READ would cover what the drive holds.
+      if (await driveHoldsDocuments(caller.driveId)) {
+        fail("INVALID_STATE", DRIVE_NOT_EMPTY_SETUP);
+      }
       const created = await documents.createLedger(
         caller.driveId,
         command.name,
@@ -1187,7 +1239,13 @@ export function createBillingApi(
       if (loaded.ref.workspaceId !== created.workspaceId) {
         fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
       }
-      await syncAfter(loaded.ref, [], request, caller.driveId);
+      // 23b L2: while the index lags, `loaded` is this process's own entry,
+      // which cannot tell a losing bootstrap from the winner. Grant only
+      // once the index has chosen this workspace; otherwise the reader
+      // sweep grants the administrator from the winner.
+      if (!loaded.fromCache) {
+        await syncAfter(loaded.ref, [], request, caller.driveId);
+      }
       return {
         workspace: workspaceView(
           caller.driveId,
@@ -1269,6 +1327,14 @@ export function createBillingApi(
     const remaining = new Set(
       preview.members.map((m) => m.address.toLowerCase()),
     );
+    // 23b M1: a new member would be granted READ on what the drive holds.
+    const current = new Set(state.members.map((m) => m.address.toLowerCase()));
+    if (
+      [...remaining].some((address) => !current.has(address)) &&
+      (await driveHoldsDocuments(caller.driveId))
+    ) {
+      fail("INVALID_STATE", DRIVE_NOT_EMPTY_ADD);
+    }
     const removed = state.members
       .map((m) => m.address.toLowerCase())
       .filter((address) => !remaining.has(address));
@@ -2607,6 +2673,8 @@ export function createBillingApi(
     errors: number;
     /** Failures that may have left a READ row that should be gone (M3). */
     removalErrors: number;
+    /** App drives that hold documents: READ only revoked there, never granted (23b M1). */
+    notEmpty: number;
   };
 
   const noTotals = (): ReaderTotals => ({
@@ -2617,6 +2685,7 @@ export function createBillingApi(
     legacy: 0,
     errors: 0,
     removalErrors: 0,
+    notEmpty: 0,
   });
 
   /**
@@ -2713,9 +2782,10 @@ export function createBillingApi(
       documentId: string,
       readers: string[],
       key: string,
+      budgeted = true,
     ) => {
       if (pass && checkedRecently(documentId, key)) return;
-      if (!spend(pass)) return;
+      if (budgeted && !spend(pass)) return;
       try {
         const change = await documents.setReaders(documentId, readers, by);
         totals.documents += 1;
@@ -2734,6 +2804,8 @@ export function createBillingApi(
     // Only bootstrap, directory saves and the sweep manage the drive.
     // Grant before asking the host who can read invoices. Repeat on the
     // second read if a directory save on another replica raced this pass.
+    // The drive is outside the sweep's budget, so that repeat, which revokes
+    // a member removed meanwhile, always runs (23b L1).
     let driveKey: string | undefined;
     const syncDrive = async () => {
       if (!appDriveId) return;
@@ -2750,7 +2822,42 @@ export function createBillingApi(
       const key = members.join(",");
       if (key === driveKey) return;
       driveKey = key;
-      await applyRows(appDriveId, members, key);
+      if (await documents.hasChildren(appDriveId)) {
+        await revokeOnly(appDriveId, members);
+        return;
+      }
+      await applyRows(appDriveId, members, key, false);
+    };
+    /**
+     * 23b M1: READ on a drive that holds documents is READ on all of them,
+     * so grant nobody there; still revoke managed rows of non-members.
+     * Reported (once per sync) for the operator to move the documents out.
+     */
+    const revokeOnly = async (appDriveId: string, members: string[]) => {
+      verified.delete(appDriveId);
+      if (totals.notEmpty === 0) {
+        totals.notEmpty = 1;
+        options.onUnexpected?.(
+          new Error(
+            `APP_DRIVE_NOT_EMPTY: app drive ${appDriveId} holds documents. Billing grants no app-drive READ until they are moved out.`,
+          ),
+        );
+      }
+      try {
+        const gone = (await documents.managedReaders(appDriveId, by)).filter(
+          (address) => !members.includes(address),
+        );
+        if (gone.length === 0) return;
+        const change = await documents.revokeReaders(appDriveId, gone, by);
+        totals.documents += 1;
+        totals.revoked += change.revoked.length;
+        totals.foreign += change.foreign.length;
+        totals.legacy += change.legacy.length;
+      } catch (error) {
+        options.onUnexpected?.(error);
+        totals.errors += 1;
+        totals.removalErrors += 1;
+      }
     };
     let lacking: ReadonlySet<string>;
     try {
@@ -3177,6 +3284,7 @@ export function createBillingApi(
       foreign: 0,
       legacy: 0,
       errors: 0,
+      notEmpty: 0,
       deferred: 0,
     };
     const add = (totals: ReaderTotals) => {
@@ -3186,6 +3294,7 @@ export function createBillingApi(
       report.foreign += totals.foreign;
       report.legacy += totals.legacy;
       report.errors += totals.errors;
+      report.notEmpty += totals.notEmpty;
     };
     let by: ReaderGranter;
     let drives: string[];
@@ -3222,8 +3331,10 @@ export function createBillingApi(
         const ref = lookup.workspace;
         report.workspaces += 1;
         add(
-          await withDriveLock(appDriveId, () =>
-            syncReaders(ref, null, request, { pass, appDriveId }),
+          await withDriveLock(
+            appDriveId,
+            () => syncReaders(ref, null, request, { pass, appDriveId }),
+            "sweep",
           ),
         );
 

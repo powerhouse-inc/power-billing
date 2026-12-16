@@ -9,7 +9,7 @@ import type {
   WorkspaceAbility,
 } from "../../../billing/protocol.js";
 import { BillingCommandError } from "../lib/billingClient.js";
-import { AccessView } from "./AccessView.js";
+import { AccessView, BootstrapView } from "./AccessView.js";
 import { SettingsView } from "./SettingsView.js";
 import { mountReact } from "./testDom.js";
 import type { MountedTree } from "./testDom.js";
@@ -423,5 +423,54 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
       mounted.container.findAll((el) => el.getAttribute("role") === "switch"),
     ).toHaveLength(0);
     expect(findButton(mounted, "Manage policies")).toBeNull();
+  });
+});
+
+describe("BootstrapView: the app drive must be empty (23b M1)", () => {
+  let mounted: MountedTree | null = null;
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+  });
+
+  it("asks for an empty drive, and shows the server's refusal of a drive that holds documents", async () => {
+    const refusal =
+      "This drive holds documents, and every Billing member could read them. Move the documents out of this drive, then start setup again.";
+    const onBootstrap = vi.fn(() =>
+      Promise.reject(
+        new BillingCommandError({ code: "INVALID_STATE", message: refusal }),
+      ),
+    );
+    mounted = mountReact(
+      <BootstrapView
+        me={ALICE}
+        defaultAdminName="Alice Admin"
+        onBootstrap={onBootstrap}
+      />,
+    );
+    expect(mounted.container.textContent).toContain(
+      "Use an empty drive. Every member can read what the drive holds.",
+    );
+    const orgInput = mounted.container.findOne(
+      (el) =>
+        el.tagName === "INPUT" &&
+        el.getAttribute("placeholder") === "e.g. Powerhouse",
+    );
+    // A browser reads a missing type as "text"; the test DOM does not.
+    Object.assign(orgInput!, { type: "text" });
+    await act(async () => {
+      orgInput?.setInputValue("Powerhouse");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      findButton(mounted!, "Assign administrator")?.click();
+      await Promise.resolve();
+    });
+    expect(onBootstrap).toHaveBeenCalledTimes(1);
+    const alert = mounted.container.findOne(
+      (el) => el.getAttribute("role") === "alert",
+    );
+    expect(alert?.textContent).toBe(refusal);
   });
 });
