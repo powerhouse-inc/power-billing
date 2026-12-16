@@ -655,6 +655,75 @@ describe("A3: reviewers keep read on what they decided (ADR 0006)", () => {
   });
 });
 
+describe("ADR 0017: payment operators keep read on what they paid", () => {
+  it("lists paid invoices for their payer, with the payment time, until the role is gone", async () => {
+    const t = await submitted();
+    await withFiona(t);
+    expect(ok(await t.workspace(PAYER)).paid).toEqual([]);
+    const paymentId = await paymentSent(t, t.id);
+    const sentAt = nowIso();
+    advance(60_000);
+    ok(
+      await t.command(ALICE, {
+        type: "confirmReceipt",
+        submissionId: t.id,
+        paymentId,
+        amount: 5000,
+      }),
+    );
+    const paul = ok(await t.workspace(PAYER));
+    expect(paul.payments).toEqual([]);
+    expect(paul.paid?.map((s) => [s.id, s.status, s.can, s.paidAt])).toEqual([
+      [t.id, "PAYMENTRECEIVED", [], sentAt],
+    ]);
+    expect(
+      ok(await t.command(PAYER, { type: "getSubmission", submissionId: t.id }))
+        .submission?.status,
+    ).toBe("PAYMENTRECEIVED");
+    // Another payment operator who did not pay it sees nothing.
+    expect(ok(await t.workspace(FIONA)).paid).toEqual([]);
+    expect(
+      code(
+        await t.command(FIONA, { type: "getSubmission", submissionId: t.id }),
+      ),
+    ).toBe("NOT_FOUND");
+    // The owner and the reviewer get no paid list, only their own lists.
+    expect(ok(await t.workspace(ALICE)).paid).toEqual([]);
+    expect(ok(await t.workspace(ALICE)).mine[0].paidAt).toBe(sentAt);
+    expect(ok(await t.workspace(REVIEWER)).paid).toEqual([]);
+
+    await saveTeam(t, [
+      ...TEAM.map((m) =>
+        m.address === PAYER ? { ...m, roles: ["reviewer"] } : m,
+      ),
+      { address: FIONA, name: "Fiona Finance", roles: ["payments"] },
+    ]);
+    expect(ok(await t.workspace(PAYER)).paid).toEqual([]);
+    expect(
+      code(
+        await t.command(PAYER, { type: "getSubmission", submissionId: t.id }),
+      ),
+    ).toBe("NOT_FOUND");
+  });
+
+  it("paidAt is null until a payment is recorded", async () => {
+    const t = await submitted();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    ok(
+      await t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "wire-1",
+      }),
+    );
+    const paul = ok(await t.workspace(PAYER));
+    expect(paul.payments.map((s) => s.paidAt)).toEqual([null]);
+    expect(paul.paid?.map((s) => [s.id, s.status])).toEqual([
+      [t.id, "PAYMENTSCHEDULED"],
+    ]);
+  });
+});
+
 describe("A4: second review (ADR 0007)", () => {
   it.each([false, true])(
     "marks a REJECTED history entry final: %s, and no other entry (07k gap)",

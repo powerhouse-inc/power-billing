@@ -1,6 +1,6 @@
 /**
  * Who the host lets read each published invoice document (design 07 D4 as
- * amended by A2-A5; ADR 0006, 0007, 0008), and the plan that brings a
+ * amended by A2-A5; ADR 0006, 0007, 0008, 0017), and the plan that brings a
  * document's READ rows there without touching anyone else's rows.
  *
  * The readers of a record are exactly the addresses `canView` admits, so the
@@ -8,7 +8,8 @@
  * people billing-api shows it to: the owner, also as a former member;
  * reviewers while it is ISSUED, every version of a chain whose correction
  * waits for review, and what they decided while they keep the role; payment
- * operators in the payment queue and on PAYMENTCLOSED. The previous version
+ * operators in the payment queue, on PAYMENTCLOSED, and what they paid while
+ * they keep the role (ADR 0017). The previous version
  * of a correction is a record of its own, so its readers are exactly those
  * `readablePrevious` admits. A claim still PUBLISHING with evidence gets its
  * contributor alone, for the evidence check (D4, 07f). Administrators by

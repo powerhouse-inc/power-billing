@@ -10,6 +10,7 @@ import {
   Plus,
 } from "lucide-react";
 import { formatClosureReason } from "../lib/correctionComparison.js";
+import { paidMonthlyTotals } from "../lib/paidTotals.js";
 import { isDraftEntry } from "../lib/roleViewModel.js";
 import type {
   BillingEntry,
@@ -18,6 +19,7 @@ import type {
   SubmissionBillingEntry,
 } from "../types.js";
 import {
+  formatCurrencyTotals,
   formatDisplayDate,
   formatMoney,
   getStageMeta,
@@ -35,13 +37,17 @@ type SortKey =
   | "Lowest amount";
 
 export type ReviewTab = "Waiting for review" | "Decided by you";
-export type PaymentsTab = "Payment queue" | "Closed";
+export type PaymentsTab = "Payment queue" | "Closed" | "Paid";
 
 const REVIEW_TABS: readonly ReviewTab[] = [
   "Waiting for review",
   "Decided by you",
 ];
-const PAYMENTS_TABS: readonly PaymentsTab[] = ["Payment queue", "Closed"];
+const PAYMENTS_TABS: readonly PaymentsTab[] = [
+  "Payment queue",
+  "Closed",
+  "Paid",
+];
 
 const FINANCE_SORT_OPTIONS: readonly SortKey[] = [
   "Queue order",
@@ -90,7 +96,11 @@ function pageSubtitle(
         ? "Decided by you"
         : "Waiting for review";
     case "Payments":
-      return paymentsTab === "Closed" ? "Closed payments" : "Payment queue";
+      return paymentsTab === "Closed"
+        ? "Closed payments"
+        : paymentsTab === "Paid"
+          ? "Paid by you"
+          : "Payment queue";
     case "Drafts":
       return "To submit";
     case "Receipts":
@@ -107,7 +117,12 @@ function pageSubtitle(
 function getEntrySortDateIso(
   entry: BillingEntry,
   isReviewQueue: boolean,
+  isPaidList = false,
 ): string {
+  // The Paid list is dated by when the payment was sent (ADR 0017).
+  if (isPaidList && entry.kind === "submission" && entry.submission.paidAt) {
+    return entry.submission.paidAt;
+  }
   if (
     isReviewQueue &&
     entry.kind === "submission" &&
@@ -125,6 +140,7 @@ export function InvoiceRegister({
   pageEntries,
   decidedEntries = [],
   closedPaymentEntries = [],
+  paidEntries = [],
   reviewTab: controlledReviewTab,
   onReviewTabChange,
   paymentsTab: controlledPaymentsTab,
@@ -148,6 +164,8 @@ export function InvoiceRegister({
   pageEntries: readonly BillingEntry[];
   decidedEntries?: readonly SubmissionBillingEntry[];
   closedPaymentEntries?: readonly SubmissionBillingEntry[];
+  /** Invoices this payment operator paid (ADR 0017). */
+  paidEntries?: readonly SubmissionBillingEntry[];
   reviewTab?: ReviewTab;
   onReviewTabChange?: (tab: ReviewTab) => void;
   paymentsTab?: PaymentsTab;
@@ -214,14 +232,17 @@ export function InvoiceRegister({
       ? decidedEntries
       : page === "Payments" && paymentsTab === "Closed"
         ? closedPaymentEntries
-        : page === "Drafts"
-          ? pageEntries.filter(isDraftEntry)
-          : pageEntries;
+        : page === "Payments" && paymentsTab === "Paid"
+          ? paidEntries
+          : page === "Drafts"
+            ? pageEntries.filter(isDraftEntry)
+            : pageEntries;
 
   const isReviewQueue = page === "Review" && reviewTab === "Waiting for review";
   const isDecidedList = page === "Review" && reviewTab === "Decided by you";
   const isPaymentQueue = page === "Payments" && paymentsTab === "Payment queue";
   const isClosedList = page === "Payments" && paymentsTab === "Closed";
+  const isPaidList = page === "Payments" && paymentsTab === "Paid";
   const isActiveQueue = isReviewQueue || isPaymentQueue;
 
   const sortOptions = isActiveQueue
@@ -252,8 +273,10 @@ export function InvoiceRegister({
       : filtered.toSorted((a, b) => {
           if (sort === "Highest amount") return b.amount - a.amount;
           if (sort === "Lowest amount") return a.amount - b.amount;
-          const da = Date.parse(getEntrySortDateIso(a, isReviewQueue)) || 0;
-          const db = Date.parse(getEntrySortDateIso(b, isReviewQueue)) || 0;
+          const da =
+            Date.parse(getEntrySortDateIso(a, isReviewQueue, isPaidList)) || 0;
+          const db =
+            Date.parse(getEntrySortDateIso(b, isReviewQueue, isPaidList)) || 0;
           return sort === "Newest" ? db - da : da - db;
         });
 
@@ -319,10 +342,14 @@ export function InvoiceRegister({
           <span className="bl-note">
             {paymentsTab === "Closed"
               ? `${closedPaymentEntries.length} closed · Use Pay again to return a closed payment to Accepted`
-              : `${pageEntries.length} in queue · Oldest first`}
+              : paymentsTab === "Paid"
+                ? `${paidEntries.length} paid by you · Read-only while you hold the payments role`
+                : `${pageEntries.length} in queue · Oldest first`}
           </span>
         </div>
       ) : null}
+
+      {isPaidList ? <PaidTotals entries={paidEntries} /> : null}
 
       <div className="bl-toolbar">
         <h3
@@ -483,7 +510,7 @@ export function InvoiceRegister({
                   </td>
                   <td>
                     {formatDisplayDate(
-                      getEntrySortDateIso(item, isReviewQueue),
+                      getEntrySortDateIso(item, isReviewQueue, isPaidList),
                     )}
                   </td>
                   <td>
@@ -518,7 +545,9 @@ export function InvoiceRegister({
                   ? "No decided invoices yet"
                   : isClosedList
                     ? "No closed payments"
-                    : "Nothing here yet"}
+                    : isPaidList
+                      ? "No paid invoices yet"
+                      : "Nothing here yet"}
           </h3>
           {loading ? (
             <p className="bl-note">
@@ -537,11 +566,13 @@ export function InvoiceRegister({
                     ? "Invoices you accept, return for correction, or reject for good will appear here while you hold the reviewer role."
                     : isClosedList
                       ? "Payments closed as underpaid, overpaid, or cancelled appear here. A payment operator can return them to Accepted with Pay again."
-                      : page === "Review"
-                        ? "New submissions will appear here."
-                        : page === "Drafts"
-                          ? "Create a private draft invoice to get started. Drafts stay private until you submit a copy."
-                          : "Invoices will appear here as payments progress."}
+                      : isPaidList
+                        ? "Invoices you schedule or record a payment for will appear here while you hold the payments role."
+                        : page === "Review"
+                          ? "New submissions will appear here."
+                          : page === "Drafts"
+                            ? "Create a private draft invoice to get started. Drafts stay private until you submit a copy."
+                            : "Invoices will appear here as payments progress."}
               </p>
               {canCreateDraft &&
               !isFinancePage &&
@@ -622,5 +653,51 @@ export function InvoiceRegister({
         </section>
       ) : null}
     </>
+  );
+}
+
+/**
+ * What this payment operator paid, per month and currency (ADR 0017): this
+ * month first, then earlier months. Only sent payments count.
+ */
+function PaidTotals({
+  entries,
+}: {
+  entries: readonly SubmissionBillingEntry[];
+}) {
+  const months = paidMonthlyTotals(entries, new Date());
+  return (
+    <section aria-labelledby="bl-paid-totals-title">
+      <div className="bl-toolbar">
+        <h3 id="bl-paid-totals-title">Monthly totals</h3>
+        <span className="bl-note">
+          Sent payments only. Payments with a problem or closed are left out.
+        </span>
+      </div>
+      <dl className="bl-properties">
+        {months.map((month) => {
+          const count = month.totals.reduce((n, t) => n + t.count, 0);
+          return (
+            <div key={month.key}>
+              <dt>{month.label}</dt>
+              <dd>
+                {count === 0 ? (
+                  "Nothing paid yet"
+                ) : (
+                  <>
+                    <span className="bl-money">
+                      {formatCurrencyTotals(month.totals)}
+                    </span>
+                    <span className="bl-cell-sub">
+                      {count} {count === 1 ? "invoice" : "invoices"}
+                    </span>
+                  </>
+                )}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+    </section>
   );
 }

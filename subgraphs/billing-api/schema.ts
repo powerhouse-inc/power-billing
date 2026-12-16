@@ -614,6 +614,7 @@ const summaryFields = {
   chainStartedAt: ph.String(),
   returned: ph.ref(BillingApiReturned),
   closureReason: ph.ref(BillingApiClosureReason),
+  paidAt: ph.String(),
 };
 
 export const BillingApiSubmissionSummary = ph.object(
@@ -818,6 +819,7 @@ export const BillingApiWorkspace = ph.object("BillingApiWorkspace", {
     payments: summaries(true),
     closedPayments: summaries(false),
     decided: summaries(false),
+    paid: summaries(false),
     serverTime: ph.String({ required: true }),
     policies: ph.ref(BillingApiPolicies),
     policyRequest: ph.ref(BillingApiPolicyRequest),

@@ -63,6 +63,7 @@ const SUMMARY_FIELDS = `
   chainStartedAt
   returned { reason byYou }
   closureReason
+  paidAt
 `;
 
 const POSTAL_ADDRESS_FIELDS = `streetAddress extendedAddress city postalCode country stateProvince`;
@@ -153,6 +154,7 @@ const WORKSPACE_FRAGMENTS = /* GraphQL */ `
     payments { ...BillingApiSummaryFields }
     closedPayments { ...BillingApiSummaryFields }
     decided { ...BillingApiSummaryFields }
+    paid { ...BillingApiSummaryFields }
     serverTime
     policies { separateApproverAndPayer adminRoleChangesNeedAnotherAdmin }
     policyRequest {
@@ -490,6 +492,13 @@ export type Workspace = {
    * the queues above. Absent from older servers.
    */
   decided?: SubmissionSummary[];
+  /**
+   * Added 2026-12-16 (ADR 0017, "Paid"): submissions of other members whose
+   * payment the caller scheduled or recorded (payments role), most recently
+   * changed first, whatever their status now. Read-only: commands on them
+   * follow the queues above. Absent from older servers.
+   */
+  paid?: SubmissionSummary[];
   /** Server time, ISO 8601. */
   serverTime: string;
   /**
@@ -795,6 +804,12 @@ export type SubmissionSummary = {
    * PAYMENTCLOSED; `payAgain` clears it. Absent from older servers.
    */
   closureReason?: ClosureReason | null;
+  /**
+   * Added 2026-12-16 (ADR 0017): when the latest payment was recorded as
+   * sent; null before any is recorded. The Paid list groups its monthly
+   * totals by it. Absent from older servers.
+   */
+  paidAt?: string | null;
 };
 
 /** Added 2026-12-15 (ADR 0004). */
@@ -964,7 +979,8 @@ export type Command =
    * Any caller who may read the submission: the owner (also after leaving the
    * organization, ADR 0008); reviewers while it is ISSUED, on what they
    * decided (ADR 0006), and on every version of a chain whose correction is
-   * ISSUED (ADR 0007); payments in the payment queue or closed.
+   * ISSUED (ADR 0007); payments in the payment queue or closed, and on what
+   * they paid (ADR 0017).
    */
   | { type: "getSubmission"; submissionId: string }
   /** Reviewer, not the owner, status ISSUED. `payAfter` defaults to now. */
@@ -1236,6 +1252,7 @@ export const ABSENT_WHEN_NULL = [
   "former",
   "closedPayments",
   "decided",
+  "paid",
   "can",
   "problemActions",
   "round",

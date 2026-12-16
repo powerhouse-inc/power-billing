@@ -164,8 +164,8 @@ describe("07e: readers follow status, roles and membership", () => {
         amount: 5000,
       }),
     );
-    // Out of the payment queue: the payer's READ goes.
-    expect(t.readers(documentId)).toEqual(sorted(ALICE, RITA2));
+    // Out of the payment queue: the payer who paid keeps READ (ADR 0017).
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, RITA2, PAYER));
   });
 
   it("payers keep READ on a closed payment (ADR 0004)", async () => {
@@ -1888,5 +1888,140 @@ describe("23b: the app drive stays empty, and app-drive READ races", () => {
       ),
     );
     expect(t.documents.canHostRead(DRIVE, PAYER)).toBe(false);
+  });
+});
+
+describe("ADR 0017: payment operators keep read on what they paid", () => {
+  /** A second payment operator, who never pays INV-1. */
+  const PIA = wallet(10);
+  const WITH_PIA: Members = [
+    ...ROLES_APART,
+    { address: PIA, name: "Pia", roles: ["payments"] },
+  ];
+
+  async function paidTeam() {
+    const t = await team();
+    await t.saveTeam(WITH_PIA);
+    const { id, documentId } = await t.submit(ALICE, "INV-1");
+    ok(await accept(t, id));
+    return { ...t, id, documentId };
+  }
+
+  async function schedule(
+    t: Awaited<ReturnType<typeof paidTeam>>,
+    who = PAYER,
+  ) {
+    return ok(
+      await t.command(who, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "wire",
+      }),
+    ).submission!.payments.at(-1)!.id;
+  }
+
+  async function received(
+    t: Awaited<ReturnType<typeof paidTeam>>,
+    scheduler = PAYER,
+    recorder = PAYER,
+  ) {
+    const paymentId = await schedule(t, scheduler);
+    ok(
+      await t.command(recorder, {
+        type: "recordPayment",
+        submissionId: t.id,
+        paymentId,
+        txRef: "tx",
+      }),
+    );
+    ok(
+      await t.command(ALICE, {
+        type: "confirmReceipt",
+        submissionId: t.id,
+        paymentId,
+        amount: 5000,
+      }),
+    );
+  }
+
+  const opens = async (t: Awaited<ReturnType<typeof paidTeam>>, who: string) =>
+    (await t.command(who, { type: "getSubmission", submissionId: t.id })).ok;
+
+  it("the payer keeps READ after PAYMENTRECEIVED; a payer who did not pay loses it", async () => {
+    const t = await paidTeam();
+    expect(t.readers(t.documentId)).toEqual(sorted(ALICE, RITA2, PAYER, PIA));
+    await received(t);
+    expect(t.readers(t.documentId)).toEqual(sorted(ALICE, RITA2, PAYER));
+    expect(await opens(t, PAYER)).toBe(true);
+    expect(await opens(t, PIA)).toBe(false);
+    expect(t.documents.canHostRead(t.documentId, PIA)).toBe(false);
+  });
+
+  it("scheduling or recording the payment each count as paying it", async () => {
+    const t = await paidTeam();
+    await received(t, PAYER, PIA);
+    expect(t.readers(t.documentId)).toEqual(sorted(ALICE, RITA2, PAYER, PIA));
+  });
+
+  it("a payer who only reported an issue or closed it did not pay it", async () => {
+    const t = await paidTeam();
+    const paymentId = await schedule(t, PAYER);
+    ok(
+      await t.command(PIA, {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId,
+        issue: "Bounced",
+      }),
+    );
+    ok(
+      await t.command(PIA, {
+        type: "closePayment",
+        submissionId: t.id,
+        reason: "CANCELLED",
+      }),
+    );
+    ok(await t.command(PIA, { type: "payAgain", submissionId: t.id }));
+    // Back to ACCEPTED: everyone with the payments role reads the queue.
+    await received(t, PAYER, PAYER);
+    expect(t.readers(t.documentId)).toEqual(sorted(ALICE, RITA2, PAYER));
+  });
+
+  it("losing the payments role, or leaving, ends it before SAVE_DIRECTORY is dispatched", async () => {
+    const t = await paidTeam();
+    await received(t);
+    const seen: boolean[] = [];
+    t.documents.beforeWorkspaceDispatch = (actions) => {
+      if (actions[0]?.type === "SAVE_DIRECTORY") {
+        seen.push(t.documents.canHostRead(t.documentId, PAYER));
+      }
+      return Promise.resolve();
+    };
+    // PAYER becomes a reviewer only: the payment path ends with the role.
+    await t.saveTeam(
+      WITH_PIA.map((m) =>
+        m.address === PAYER ? { ...m, roles: ["reviewer"] } : m,
+      ),
+    );
+    expect(seen).toEqual([false]);
+    expect(t.readers(t.documentId)).toEqual(sorted(ALICE, RITA2));
+    expect(await opens(t, PAYER)).toBe(false);
+
+    // The role comes back: the payment is still theirs, and so is READ.
+    await t.saveTeam(WITH_PIA);
+    expect(t.readers(t.documentId)).toEqual(sorted(ALICE, RITA2, PAYER));
+
+    await t.saveTeam(WITH_PIA.filter((m) => m.address !== PAYER));
+    // Grants come after the write; removals before it (both saves: false).
+    expect(seen).toEqual([false, false, false]);
+    expect(t.readers(t.documentId)).toEqual(sorted(ALICE, RITA2));
+    expect(t.documents.canHostRead(t.documentId, PAYER)).toBe(false);
+  });
+
+  it("nobody else gains it: not an admin alone, not another contributor", async () => {
+    const t = await paidTeam();
+    await received(t);
+    expect(t.documents.canHostRead(t.documentId, ADMIN)).toBe(false);
+    expect(t.documents.canHostRead(t.documentId, BOB)).toBe(false);
   });
 });

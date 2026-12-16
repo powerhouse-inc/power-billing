@@ -35,7 +35,7 @@ The member who accepted a given invoice; the separation policy forbids that memb
 _Avoid_: Accepter
 
 **Payment operator**:
-A member role that schedules and records payments and resolves payment problems on other contributors' invoices; a payment operator cannot act on their own invoice or, under the separation policy, on an invoice they accepted.
+A member role that schedules and records payments and resolves payment problems on other contributors' invoices, and can read the invoices they paid; a payment operator cannot act on their own invoice or, under the separation policy, on an invoice they accepted.
 _Avoid_: Payer, payments role, finance user, finance administrator
 
 **Finance**:
@@ -164,6 +164,10 @@ _Avoid_: Re-review, re-review of return
 **Decided invoice**:
 A published invoice that a reviewer personally accepted, returned or rejected; that reviewer keeps read access to it while still a member with the reviewer role, listed as "Decided by you".
 _Avoid_: Past decision, decided item
+
+**Paid invoice**:
+A published invoice whose payment a payment operator scheduled or recorded; that payment operator keeps read access to it while still a member with the payments role, listed under "Paid" on Payments with monthly totals of sent payments.
+_Avoid_: Settled invoice, my payments
 
 ### Payments
 

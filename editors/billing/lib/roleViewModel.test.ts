@@ -36,6 +36,7 @@ function makeWorkspace(overrides: {
   decided?: SubmissionSummary[];
   payments?: SubmissionSummary[];
   closedPayments?: SubmissionSummary[];
+  paid?: SubmissionSummary[];
 }): Workspace {
   const phase = overrides.phase ?? "active";
   const roles = overrides.roles ?? [];
@@ -72,6 +73,7 @@ function makeWorkspace(overrides: {
     ...(overrides.closedPayments
       ? { closedPayments: overrides.closedPayments }
       : {}),
+    ...(overrides.paid ? { paid: overrides.paid } : {}),
     serverTime: "2026-12-15T20:00:00.000Z",
   };
 }
@@ -600,6 +602,7 @@ describe("buildWorkspaceCollections", () => {
       decided: [foreignSub],
       payments: [foreignSub],
       closedPayments: [foreignSub],
+      paid: [foreignSub],
     });
     const vm = deriveRoleViewModel(workspace);
     const collections = buildWorkspaceCollections({
@@ -620,6 +623,7 @@ describe("buildWorkspaceCollections", () => {
     expect(collections.decidedEntries).toEqual([]);
     expect(collections.paymentEntries).toEqual([]);
     expect(collections.closedPaymentEntries).toEqual([]);
+    expect(collections.paidEntries).toEqual([]);
     expect(collections.allVisibleEntries.map((e) => e.id)).toEqual(["sub-own"]);
   });
 
@@ -662,6 +666,47 @@ describe("buildWorkspaceCollections", () => {
       "sub-decided",
       "sub-closed",
     ]);
+  });
+
+  it("populates paidEntries only for payment operators (ADR 0017)", () => {
+    const paidSub = makeSubmission({
+      id: "sub-paid",
+      contributor: { address: JEROEN, name: "Jeroen" },
+      status: "PAYMENTRECEIVED",
+      paidAt: "2026-12-10T12:00:00.000Z",
+    });
+    const collectionsFor = (roles: Role[]) => {
+      const workspace = makeWorkspace({
+        phase: "active",
+        roles,
+        paid: [paidSub],
+      });
+      return buildWorkspaceCollections({
+        workspace,
+        viewModel: deriveRoleViewModel(workspace),
+        drafts: [],
+        locations: {},
+        draftLinks: new Map(),
+        address: ALICE,
+        displayName: "Alice",
+        sourceLabel: "This device",
+      });
+    };
+    const payer = collectionsFor(["payments"]);
+    expect(payer.paidEntries.map((e) => [e.id, e.scope])).toEqual([
+      ["sub-paid", "payments"],
+    ]);
+    expect(payer.allVisibleEntries.map((e) => e.id)).toEqual(["sub-paid"]);
+    // Contributors, reviewers and an admin alone get no Paid list.
+    for (const roles of [
+      ["contributor"],
+      ["reviewer"],
+      ["admin"],
+    ] as Role[][]) {
+      const other = collectionsFor(roles);
+      expect(other.paidEntries, roles.join()).toEqual([]);
+      expect(other.allVisibleEntries, roles.join()).toEqual([]);
+    }
   });
 
   it("excludes finally rejected and returned submissions from Drafts so sidebar count, Drafts page, and SummaryCards all agree (issues 4 & 7)", () => {
