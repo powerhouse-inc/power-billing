@@ -379,6 +379,7 @@ After it, one line for each workspace that had records due or repaired:
 | Setting                   | Default           | Scope      | Meaning                                                                                                                                              |
 | ------------------------- | ----------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `BILLING_READER_SWEEP_MS` | `300000` (5 min)  | Env var    | Interval between reader sweeps.                                                                                                                      |
+| `BILLING_REPAIR_STALE_MS` | unset (10 min)    | Env var    | Test harness only: replaces `staleAfterMs`. The e2e harness sets it with a short `BILLING_READER_SWEEP_MS`. Never set it in production.              |
 | `sweepBudget`             | `500`             | API option | Maximum host permission and drift reads per sweep, app drives excluded. Leftovers run first next sweep and are reported as `deferred`.               |
 | `sweepRecheckMs`          | `3600000` (1 h)   | API option | How long a document whose rows matched and whose readers did not change is skipped by the sweep.                                                     |
 | `repairsPerCommand`       | `5`               | API option | Maximum stale or drifting records repaired before one command, and per workspace in one sweep, oldest first.                                         |

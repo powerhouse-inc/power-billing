@@ -143,6 +143,10 @@ function startSwitchboard(port, dataDir) {
       cwd: ROOT,
       env: {
         ...process.env,
+        // A short sweep and staleness so tests can watch the background
+        // repair (ticket 30b). Only this test Switchboard gets them.
+        BILLING_READER_SWEEP_MS: process.env.BILLING_READER_SWEEP_MS ?? "12000",
+        BILLING_REPAIR_STALE_MS: process.env.BILLING_REPAIR_STALE_MS ?? "12000",
         // Generated administrator: a host operator of this temporary Switchboard only.
         ...(GENERATED_ADMIN ? { ADMINS: adminIdentity().address } : {}),
       },
@@ -335,6 +339,9 @@ try {
     origin,
     driveId,
     driveUrl: `${origin}/d/${driveId}`,
+    switchboardLog: sb.logFile,
+    sweepMs: Number(process.env.BILLING_READER_SWEEP_MS ?? 12000),
+    staleMs: Number(process.env.BILLING_REPAIR_STALE_MS ?? 12000),
     addresses: {
       admin: admin.address,
       ...Object.fromEntries(
@@ -354,12 +361,19 @@ try {
     await new Promise(() => {});
   }
 
-  const res = spawnSync("bunx", ["vitest", "run", "tests/e2e"], {
-    cwd: ROOT,
-    stdio: "inherit",
-    env: { ...process.env, BILLING_E2E: "1", BILLING_E2E_STATE: stateFile },
+  // Async, not spawnSync: the parent must keep copying the Switchboard's output
+  // into its log file while the tests run, because the idle-repair test reads
+  // that log (ticket 30b).
+  const status = await new Promise((resolve) => {
+    const tests = spawn("bunx", ["vitest", "run", "tests/e2e"], {
+      cwd: ROOT,
+      stdio: "inherit",
+      env: { ...process.env, BILLING_E2E: "1", BILLING_E2E_STATE: stateFile },
+    });
+    tests.on("exit", (code) => resolve(code));
+    tests.on("error", () => resolve(1));
   });
-  exitCode = res.status ?? 1;
+  exitCode = status ?? 1;
   log(`tests exited ${exitCode}`);
 } catch (error) {
   console.error(`[e2e] ${error instanceof Error ? error.message : error}`);
