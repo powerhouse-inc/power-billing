@@ -335,8 +335,12 @@ export interface BillingDocuments {
 }
 
 /**
- * App drives with a candidate signed by a key the index trusts now. Only a
- * list to sweep: each drive's workspace is still chosen by `findWorkspace`.
+ * App drives with a BOOTSTRAP or a re-anchor signed by a key the index
+ * trusts now. A re-anchored organization stays listed after its earlier key
+ * is dropped (security review 31b, M-B). Only a list to sweep: each drive's
+ * workspace is still chosen by `findWorkspace`, and the sweep changes
+ * nothing on a drive without one. Only a trusted key's signature adds a
+ * drive.
  */
 export async function indexedAppDrives(db: IRelationalDb): Promise<string[]> {
   const query = BillingIndex.query(BillingIndex.getNamespace(""), db);
@@ -350,11 +354,17 @@ export async function indexedAppDrives(db: IRelationalDb): Promise<string[]> {
     return [];
   }
   if (signers.length === 0) return [];
+  // `union` removes duplicates.
   const rows = await query
     .selectFrom("billing_candidates")
     .select("app_drive_id")
-    .distinct()
     .where("signer_did", "in", signers)
+    .union(
+      query
+        .selectFrom("billing_reanchors")
+        .select("app_drive_id")
+        .where("signer_did", "in", signers),
+    )
     .orderBy("app_drive_id")
     .execute();
   return rows.map((row) => row.app_drive_id);

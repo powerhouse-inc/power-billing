@@ -28,7 +28,10 @@ export type WorkspaceCandidate = {
   bootstrappedAt: string;
   /**
    * The BOOTSTRAP's ordinal in the host's operation index, assigned by the
-   * reactor when it stored the operation. Earliest wins (07c SM1).
+   * reactor when it stored the operation. Earliest wins (07c SM1). A
+   * workspace counted only through a re-anchor keeps it if a billing key
+   * anchored that BOOTSTRAP; otherwise it ranks at its earliest counted
+   * re-anchor (ADR 0019).
    */
   ordinal: number;
   retired: boolean;
@@ -76,6 +79,12 @@ type StoredTrust = {
   current: string;
   /** Whether `did`'s BOOTSTRAP or re-anchor at `ordinal` counts. */
   anchors(did: string, ordinal: number): boolean;
+  /**
+   * Whether `did` anchored `ordinal` by the rotation record, whether or not
+   * it is listed now: the current key, or an earlier key at or below its
+   * cutoff or inside a closed reinstatement. Never counts a row by itself.
+   */
+  anchoredByRecord(did: string, ordinal: number): boolean;
 };
 
 const NAMESPACE = "BillingIndex";
@@ -94,14 +103,22 @@ const MISSING_RELATION_CODES = new Set(["42P01", "3F000"]);
  * this document and branch, or null. The v2 preimage binds the document id,
  * so a signature copied onto another document fails here even before
  * admission refuses it. Whether the did is trusted is decided at query time.
+ *
+ * It never reads `operation.error`. The operation index stores no `error`,
+ * so a replay, a rebuild, a new processor's catch-up and the reactor's sweep
+ * of missed operations deliver a refused operation without it (security
+ * review 31b, H-A). The index counts a refused operation on every path, so
+ * it reaches the same rows live and after a replay, and the operator's audit
+ * queries see every row a lookup can count. A refused operation counts only
+ * as far as the same signature would if the reducer had accepted it at the
+ * same ordinal (ADR 0019). `deniedReason` is stored in the operation index,
+ * so a denial is skipped on every path.
  */
 export async function verifiedSignerOf(
   entry: OperationWithContext,
 ): Promise<string | null> {
   const { operation, context } = entry;
-  if (operation.error !== undefined || operation.deniedReason !== undefined) {
-    return null;
-  }
+  if (operation.deniedReason !== undefined) return null;
   // Stored actions are untyped data: don't trust the signer's shape.
   const action: Action = operation.action;
   const key: unknown = (
@@ -159,11 +176,14 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
       const { operation, context } = entry;
       const deleted = deletedDocumentId(entry);
       if (deleted !== undefined) {
-        // A refused deletion deleted nothing. The namespace is shared by
+        // A denied deletion deleted nothing; `deniedReason` survives a
+        // replay, `error` does not, so a deletion counts whatever its
+        // `error`. It forgets only the document whose stream holds it, as
+        // the reactor stores every deletion. The namespace is shared by
         // every drive, so a deletion never drops it.
         if (
-          operation.error === undefined &&
-          operation.deniedReason === undefined
+          operation.deniedReason === undefined &&
+          deleted === context.documentId
         ) {
           await this.forget(deleted);
         }
@@ -484,9 +504,9 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
 
   /**
    * Every workspace a billing key anchors for an app drive (ADR 0019): its
-   * BOOTSTRAP was signed, or a REANCHOR_WORKSPACE naming the same app drive
-   * and ledger was signed, by the current key, or by an earlier key at or
-   * below the cutoff the operator recorded for it. No option bypasses a
+   * BOOTSTRAP was signed, or a later REANCHOR_WORKSPACE naming the same app
+   * drive and ledger was signed, by the current key, or by an earlier key at
+   * or below the cutoff the operator recorded for it. No option bypasses a
    * cutoff. Retired ones and ones the reducer refused included, earliest
    * BOOTSTRAP ordinal first. billing-api decides against the documents.
    * Trusted server-side lookup: the caller checks its own access to the app
@@ -518,14 +538,19 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
       const vouching = (
         await query
           .selectFrom("billing_reanchors")
-          .select(["workspace_document_id", "ledger_drive_id", "signer_did"])
-          .select("ordinal")
+          .select([
+            "workspace_document_id as workspaceDocumentId",
+            "app_drive_id as appDriveId",
+            "ledger_drive_id as ledgerDriveId",
+            "signer_did as signerDid",
+            "ordinal",
+          ])
           .where("app_drive_id", "=", appDriveId)
           .where("signer_did", "in", signers)
           .execute()
-      ).filter((row) => anchors(row.signer_did, row.ordinal));
+      ).filter((row) => anchors(row.signerDid, row.ordinal));
       const vouchedIds = [
-        ...new Set(vouching.map((row) => row.workspace_document_id)),
+        ...new Set(vouching.map((row) => row.workspaceDocumentId)),
       ];
       const rows = (
         await query
@@ -546,20 +571,38 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
                   eb("workspace_document_id", "in", vouchedIds),
                 ]),
           )
-          .orderBy("ordinal")
-          .orderBy("workspace_document_id")
           .execute()
       )
-        .filter(
-          (row) =>
-            anchors(row.signerDid, row.ordinal) ||
-            vouching.some(
-              (reanchor) =>
-                reanchor.workspace_document_id === row.workspaceDocumentId &&
-                reanchor.ledger_drive_id === row.ledgerDriveId,
-            ),
-        )
-        .map(({ signerDid: _signer, ...row }) => row);
+        .flatMap(({ signerDid, ...row }) => {
+          const ordinal = Number(row.ordinal);
+          if (anchors(signerDid, ordinal)) return [{ ...row, ordinal }];
+          const reanchors = vouching
+            .filter((reanchor) => vouches(reanchor, { ...row, appDriveId }))
+            .map((reanchor) => Number(reanchor.ordinal));
+          if (reanchors.length === 0) return [];
+          // A re-anchor keeps the BOOTSTRAP's place only if a billing key
+          // anchored that BOOTSTRAP, listed now or not. Otherwise the
+          // workspace ranks where a billing key first vouched for it, so a
+          // workspace someone set up earlier with any key never outranks
+          // an organization that existed when a leaked key re-anchored it
+          // (security review 31b, H-A).
+          return [
+            {
+              ...row,
+              ordinal: trust.anchoredByRecord(signerDid, ordinal)
+                ? ordinal
+                : Math.min(...reanchors),
+            },
+          ];
+        })
+        // As billing-api orders them (selectWorkspace). Two rows of one
+        // document at the same rank were vouched by the same re-anchor, so
+        // they name the same ledger.
+        .sort(
+          (a, b) =>
+            a.ordinal - b.ordinal ||
+            (a.workspaceDocumentId < b.workspaceDocumentId ? -1 : 1),
+        );
       const retired = new Set(
         rows.length === 0
           ? []
@@ -584,7 +627,6 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
         seen.add(row.workspaceDocumentId);
         candidates.push({
           ...row,
-          ordinal: Number(row.ordinal),
           retired: retired.has(row.workspaceDocumentId),
         });
       }
@@ -617,12 +659,13 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
     if (signers.length === 0 || currentRows.length !== 1) return null;
     const current = currentRows[0].did;
     if (!signers.includes(current)) return null;
+    // Every key's record, listed now or not: a dropped key's record still
+    // says where a re-anchored workspace ranks.
     const cutoffs = new Map(
       (
         await query
           .selectFrom("billing_index_signer_cutoff")
           .select(["did", "cutoff_ordinal"])
-          .where("did", "in", signers)
           .execute()
       ).map((row) => [row.did, ordinalOrNull(row.cutoff_ordinal)] as const),
     );
@@ -630,7 +673,6 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
       await query
         .selectFrom("billing_index_signer_reinstated")
         .select(["did", "from_ordinal", "until_ordinal"])
-        .where("did", "in", signers)
         .execute()
     ).map((row) => ({
       did: row.did,
@@ -644,25 +686,26 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
           window.did === did && window.until === null && did === current,
       );
     if (cutoffs.has(current) && !open(current)) return null;
+    const anchored = (did: string, ordinal: number) => {
+      if (!Number.isSafeInteger(ordinal)) return false;
+      if (!cutoffs.has(did)) return did === current;
+      const cutoff = cutoffs.get(did);
+      if (cutoff !== null && cutoff !== undefined && ordinal <= cutoff) {
+        return true;
+      }
+      return windows.some(
+        (window) =>
+          window.did === did &&
+          ordinal > window.from &&
+          (window.until === null ? did === current : ordinal <= window.until),
+      );
+    };
     return {
       signers,
       current,
-      anchors(did, ordinal) {
-        if (!signers.includes(did) || !Number.isSafeInteger(ordinal)) {
-          return false;
-        }
-        if (!cutoffs.has(did)) return did === current;
-        const cutoff = cutoffs.get(did);
-        if (cutoff !== null && cutoff !== undefined && ordinal <= cutoff) {
-          return true;
-        }
-        return windows.some(
-          (window) =>
-            window.did === did &&
-            ordinal > window.from &&
-            (window.until === null ? did === current : ordinal <= window.until),
-        );
-      },
+      anchors: (did, ordinal) =>
+        signers.includes(did) && anchored(did, ordinal),
+      anchoredByRecord: anchored,
     };
   }
 
@@ -694,9 +737,9 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
   }
 
   /**
-   * Whether `did` signed this workspace's BOOTSTRAP, or a re-anchor naming
-   * its BOOTSTRAP's app drive and ledger (ADR 0019). False before the index
-   * is set up.
+   * Whether `did` signed this workspace's BOOTSTRAP, or a re-anchor that
+   * vouches for one of its BOOTSTRAP rows, as the lookup counts it (ADR
+   * 0019). False before the index is set up.
    */
   static async anchoredBy(
     db: IRelationalDb<any>,
@@ -707,22 +750,29 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
     try {
       const bootstraps = await query
         .selectFrom("billing_candidates")
-        .select(["signer_did", "app_drive_id", "ledger_drive_id"])
+        .select([
+          "workspace_document_id as workspaceDocumentId",
+          "app_drive_id as appDriveId",
+          "ledger_drive_id as ledgerDriveId",
+          "signer_did as signerDid",
+          "ordinal",
+        ])
         .where("workspace_document_id", "=", workspaceDocumentId)
         .execute();
-      if (bootstraps.some((row) => row.signer_did === did)) return true;
+      if (bootstraps.some((row) => row.signerDid === did)) return true;
       const reanchors = await query
         .selectFrom("billing_reanchors")
-        .select(["app_drive_id", "ledger_drive_id"])
+        .select([
+          "workspace_document_id as workspaceDocumentId",
+          "app_drive_id as appDriveId",
+          "ledger_drive_id as ledgerDriveId",
+          "ordinal",
+        ])
         .where("workspace_document_id", "=", workspaceDocumentId)
         .where("signer_did", "=", did)
         .execute();
       return reanchors.some((reanchor) =>
-        bootstraps.some(
-          (row) =>
-            row.app_drive_id === reanchor.app_drive_id &&
-            row.ledger_drive_id === reanchor.ledger_drive_id,
-        ),
+        bootstraps.some((row) => vouches(reanchor, row)),
       );
     } catch (error) {
       if (isMissingRelation(error)) return false;
@@ -757,6 +807,32 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
       throw error;
     }
   }
+}
+
+/** A recorded BOOTSTRAP or re-anchor, as `vouches` compares them. */
+type AnchorRow = {
+  workspaceDocumentId: string;
+  appDriveId: string;
+  ledgerDriveId: string;
+  ordinal: unknown;
+};
+
+/**
+ * Whether a recorded re-anchor vouches for a recorded BOOTSTRAP (ADR 0019):
+ * same document, app drive and ledger, and stored after it. The reducer
+ * accepts a re-anchor only once the workspace is set up, so a valid one
+ * always follows its BOOTSTRAP. One stored before the row vouches for
+ * nothing, whatever its `error`: otherwise a re-anchor an earlier key
+ * signed before its cutoff could vouch for a BOOTSTRAP anyone signed after
+ * it (security review 31b, H-A).
+ */
+function vouches(reanchor: AnchorRow, bootstrap: AnchorRow): boolean {
+  return (
+    reanchor.workspaceDocumentId === bootstrap.workspaceDocumentId &&
+    reanchor.appDriveId === bootstrap.appDriveId &&
+    reanchor.ledgerDriveId === bootstrap.ledgerDriveId &&
+    Number(reanchor.ordinal) > Number(bootstrap.ordinal)
+  );
 }
 
 function ordinalOrNull(value: unknown): number | null {

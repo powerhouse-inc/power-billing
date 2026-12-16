@@ -205,7 +205,7 @@ async function reanchor(
 function deletion(
   type: "DELETE_DOCUMENT" | "PURGE_DOCUMENT",
   id: string,
-  error?: string,
+  options: { error?: string; deniedReason?: string; names?: string } = {},
 ) {
   const entry = testOperation({
     documentId: id,
@@ -213,8 +213,14 @@ function deletion(
     type,
     scope: "document",
     index: 5,
+    ...(options.names !== undefined && {
+      input: { documentId: options.names },
+    }),
   });
-  if (error !== undefined) entry.operation.error = error;
+  if (options.error !== undefined) entry.operation.error = options.error;
+  if (options.deniedReason !== undefined) {
+    entry.operation.deniedReason = options.deniedReason;
+  }
   return entry;
 }
 
@@ -351,17 +357,15 @@ describe("BillingIndex trust rule (design 07 A12)", () => {
     expect(await lookup("app-1")).toEqual(found());
   });
 
-  it("skips a live operation that carries a reducer error", async () => {
+  it("keeps a refused BOOTSTRAP live exactly as replayed without its error: billing-api decides on the document", async () => {
+    // The operation index stores no `error`, so a replay can't tell (A12).
+    // The index never reads it, so live and replay agree (review 31b).
     const { processor, lookup } = await createIndex();
     await processor.onOperations([
       await bootstrap("ws-1", { error: "INVALID_INPUT: no name" }),
     ]);
-    expect(await lookup("app-1")).toEqual(found());
-  });
-
-  it("keeps a refused BOOTSTRAP replayed without its error: billing-api decides on the document", async () => {
-    // The operation index stores no `error`, so a replay can't tell (A12).
-    const { processor, lookup } = await createIndex();
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
+    await processor.clear();
     await processor.onOperations([await bootstrap("ws-1")]);
     expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
   });
@@ -638,10 +642,9 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
     await processor.onOperations([
       forged,
       delivered("ws-old", other.operation.action, { ordinal: 6 }),
-      // A live re-anchor the reducer refused.
-      await reanchor("ws-old", { ordinal: 7, error: "INVALID_STATE: retired" }),
-      // While still listed, the rotated-out key bootstraps and re-anchors a
-      // new workspace after its cutoff.
+      // (A re-anchor the reducer refused counts as if accepted: see
+      // review-31b.test.ts.) While still listed, the rotated-out key
+      // bootstraps and re-anchors a new workspace after its cutoff.
       await bootstrap("ws-late", { signer: OLD_K, ordinal: 8 }),
       await reanchor("ws-late", { signer: OLD_K, ordinal: 9 }),
     ]);
@@ -1300,11 +1303,14 @@ describe("BillingIndex delivery", () => {
     expect(await lookup("app-1")).toEqual(found());
   });
 
-  it("skips a refused deletion", async () => {
+  it("skips a denied deletion, and one stored on another document's stream", async () => {
     const { processor, lookup } = await createIndex();
     await processor.onOperations([await bootstrap("ws-1")]);
     await processor.onOperations([
-      deletion("DELETE_DOCUMENT", "ws-1", "FORBIDDEN"),
+      deletion("DELETE_DOCUMENT", "ws-1", { deniedReason: "FORBIDDEN" }),
+      // Stored in ws-2's stream, it can only delete ws-2 (review 31b).
+      deletion("DELETE_DOCUMENT", "ws-2", { names: "ws-1" }),
+      deletion("PURGE_DOCUMENT", "ws-2", { names: "ws-1", error: "refused" }),
     ]);
     expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
   });

@@ -141,7 +141,9 @@ Existing organizations come back only after you generate and install a new billi
 
 The old key keeps vouching only for what it anchored at or before its **cutoff**: the last ordinal of the reactor's operation index when the old key stopped signing. You read that number and record it; `BillingIndex` never computes, raises or deletes a cutoff (ADR 0019).
 
-**Precondition:** every Switchboard replica uses one reactor store, and no operation is still on its way from another reactor. Ordinals are per store: an operation that arrives by sync after you read the cutoff gets a higher ordinal, even if the old key signed it earlier. If replicas keep separate reactor stores, drain sync between them before step 3, and expect to re-check organizations as in step 7.
+**Read-model SQL.** `BillingIndex` keeps its tables in the read-model database, in the schema `hzhdbquwts`. Switchboard names a processor's schema by hashing its namespace, `BillingIndex` (`hashNamespace` in `@powerhousedao/shared/processors`). Every `BillingIndex` query in this runbook uses that schema. The reactor's own tables, such as `operation_index_operations`, are in the reactor store.
+
+**Precondition:** every Switchboard replica uses one reactor store, and no operation is still on its way from another reactor. Ordinals are per store: an operation that arrives by sync after you read the cutoff gets a higher ordinal, even if the old key signed it earlier. If replicas keep separate reactor stores, drain sync between them before step 3. Only then can a cutoff be too low; see [Correct a cutoff that is too low](#correct-a-cutoff-that-is-too-low-separate-reactor-stores-only).
 
 1. Record the current key's did. If `.env` holds the key, `node scripts/billing-signer-key.mjs` prints its did without changing the file.
 2. Generate a new key pair. Do not install it yet. If you use `node scripts/billing-signer-key.mjs` with `.env`, keep the old value somewhere safe, then clear `BILLING_SIGNER_PRIVATE_KEY` (empty its value or remove the line) before rerunning the script, because it refuses to overwrite an existing value.
@@ -153,10 +155,20 @@ The old key keeps vouching only for what it anchored at or before its **cutoff**
 
    `operation_index_operations.ordinal` is the number the reactor assigns as it stores each operation; `BillingIndex` sees the same number for every operation it indexes. It comes from the operation store, so it does not depend on how far `BillingIndex` has processed: an organization set up before the cutoff counts even if the index reaches it later.
 
+   In the same session, record the database's time as the **stop time**, and keep it with the cutoff. You need it only to [correct a cutoff](#correct-a-cutoff-that-is-too-low-separate-reactor-stores-only):
+
+   ```sql
+   select now() as stopped_at;
+   ```
+
 4. Install the new key in `BILLING_SIGNER_PRIVATE_KEY` (or your key file) and add the old key to `BILLING_SIGNER_PREVIOUS_DIDS` as `<old did>@<cutoff>`, for example `did:key:z6Mk…@48213`. Keep any earlier entries with their own cutoffs.
 5. Start every replica. New organizations bootstrap with the new key, and the reader sweep moves billing-managed `READ` rows from the old did to the new did. The old key never sets up a new organization: `BillingIndex` ignores any `BOOTSTRAP` or re-anchor it signs with an ordinal above its cutoff.
 6. [Re-anchor every organization](#re-anchor-an-organization) to the new key.
-7. Check that every organization still opens in Billing. If one an earlier key set up reads `unconfigured`, its `BOOTSTRAP` has an ordinal above the cutoff (see the SQL in [Respond to a billing key leak](#respond-to-a-billing-key-leak)). `BillingIndex` never raises a cutoff on its own. Only if you are sure the old key signed it before the rotation, raise the cutoff by hand in the read-model store (`update "BillingIndex".billing_index_signer_cutoff set cutoff_ordinal = <ordinal> where did = '<old did>'`) and in `BILLING_SIGNER_PREVIOUS_DIDS`, restart, and re-anchor it.
+7. Check that every organization still opens in Billing. If one an earlier key set up reads `unconfigured`, find its `BOOTSTRAP` ordinal (the SQL in [Respond to a billing key leak](#respond-to-a-billing-key-leak), step 3).
+   - With one reactor store and the cutoff read as in step 3, a `BOOTSTRAP` by the old key above its cutoff was stored after every replica stopped. So the old key's holder signed it after the rotation. Treat it as a forgery and follow [Respond to a billing key leak](#respond-to-a-billing-key-leak). **Never raise the cutoff for it.**
+   - A raise is global: the key then anchors everything it signed up to the new cutoff, on every app drive.
+   - The organization's name, admin and dates prove nothing, because the signer chose them. That includes `bootstrappedAt`. Do not raise a cutoff because someone asks you to.
+   - Only with separate reactor stores can such a `BOOTSTRAP` be genuine. Then follow [Correct a cutoff that is too low](#correct-a-cutoff-that-is-too-low-separate-reactor-stores-only).
 8. Remove the old key from `BILLING_SIGNER_PREVIOUS_DIDS` once both checks below pass, and restart every replica.
 
 **Restart every replica together.** If several Switchboard replicas share the read-model store, stop them all, give each the same `BILLING_SIGNER_PRIVATE_KEY` (or key file) and the same `BILLING_SIGNER_PREVIOUS_DIDS`, then start them. Do not roll the change one replica at a time. `BillingIndex` keeps one trusted-signer table and the current key in the shared store, written by the last replica that started with a valid configuration. A replica whose own trusted set or current key differs refuses every organization with `UNAVAILABLE` ("Billing needs its signing key on this Switchboard. Ask the operator.") until all replicas run the same key configuration. A replica that starts with a key already recorded as rotated out logs `[billing-index] SIGNER_ROTATED_OUT: <did>`, trusts nothing and changes nothing in the shared store: fix its configuration.
@@ -184,6 +196,48 @@ Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
 
 - **Workspace trust.** Keep the old did listed until you have re-anchored every organization that key set up. Removing it hides any organization you have not re-anchored (Billing answers `unconfigured`). An organization that is never re-anchored keeps working while the old did stays listed with its cutoff. To bring a hidden one back, list the did again with the same cutoff, restart, and re-anchor it.
 
+#### Correct a cutoff that is too low (separate reactor stores only)
+
+With one reactor store, never raise a cutoff (step 7). With separate stores, an operation the old key signed before the rotation can reach the store you read the cutoff from only later, by sync, with a higher ordinal. Raise a cutoff only for such an operation, and only like this:
+
+1. Stop every replica.
+2. Find the operation in every reactor store. In each store, read the time that store's database wrote it, never Billing's `bootstrappedAt` or the signed `at`:
+
+   ```sql
+   select ordinal, "opId", "writeTimestampUtcMs"
+   from operation_index_operations
+   where "documentId" = '<workspace id>'
+     and action->>'type' = 'BOOTSTRAP'
+   order by ordinal;
+   ```
+
+   Go on only if, in the store that wrote it first, `writeTimestampUtcMs` is before the stop time you recorded at the rotation (step 3). Otherwise it was signed after the rotation: treat it as a forgery. The database clocks must agree; if you are not sure, do not raise.
+
+3. A raise is global. The key then anchors every row it signed up to the new cutoff, on every app drive, also rows the reducer refused. So list every such row between the old and the new cutoff first:
+
+   ```sql
+   select 'bootstrap' as kind, workspace_document_id, app_drive_id, ordinal
+   from hzhdbquwts.billing_candidates
+   where signer_did = '<old did>' and ordinal > <old cutoff> and ordinal <= <new cutoff>
+   union all
+   select 're-anchor', workspace_document_id, app_drive_id, ordinal
+   from hzhdbquwts.billing_reanchors
+   where signer_did = '<old did>' and ordinal > <old cutoff> and ordinal <= <new cutoff>
+   order by ordinal;
+   ```
+
+   Run the check in step 2 for every row. If any row fails it, or is not an organization you know, do not raise.
+
+4. Raise the cutoff by hand in the read-model store, and set the same `<old did>@<new cutoff>` in `BILLING_SIGNER_PREVIOUS_DIDS` on every replica:
+
+   ```sql
+   update hzhdbquwts.billing_index_signer_cutoff
+   set cutoff_ordinal = <new cutoff>
+   where did = '<old did>' and cutoff_ordinal = <old cutoff>;
+   ```
+
+5. Start every replica together, then [re-anchor](#re-anchor-an-organization) the organization.
+
 #### Upgrade a deployment that already lists earlier keys
 
 Before this version, a did in `BILLING_SIGNER_PREVIOUS_DIDS` was trusted without limit (ADR 0011). After the upgrade, an entry without `@<cutoff>` counts for nothing, so record one for each listed did before you restart:
@@ -193,10 +247,10 @@ Before this version, a did in `BILLING_SIGNER_PREVIOUS_DIDS` was trusted without
 
    ```sql
    select 'bootstrap' as kind, workspace_document_id, app_drive_id, ordinal
-   from "BillingIndex".billing_candidates where signer_did = '<old did>'
+   from hzhdbquwts.billing_candidates where signer_did = '<old did>'
    union all
    select 're-anchor', workspace_document_id, app_drive_id, ordinal
-   from "BillingIndex".billing_reanchors where signer_did = '<old did>'
+   from hzhdbquwts.billing_reanchors where signer_did = '<old did>'
    order by ordinal;
    ```
 
@@ -229,14 +283,14 @@ Check the result in the read-model database before you drop the old did. Every o
 
 ```sql
 select workspace_document_id, app_drive_id, ordinal
-from "BillingIndex".billing_reanchors
+from hzhdbquwts.billing_reanchors
 where signer_did = '<new did>'
 order by ordinal;
 ```
 
 A workspace the new key bootstrapped needs no re-anchor and has no row here.
 
-**Never bootstrap a drive that had an organization.** If Billing shows **Bootstrap** for a drive whose organization was set up with an earlier key, do not bootstrap it: that key's cutoff is missing, too low, or the key is no longer listed. List the key again with its cutoff (step 7 above if the cutoff is too low), restart, and re-anchor.
+**Never bootstrap a drive that had an organization.** If Billing shows **Bootstrap** for a drive whose organization was set up with an earlier key, do not bootstrap it: that key's cutoff is missing, or the key is no longer listed. List the key again with its recorded cutoff, restart, and re-anchor. If its `BOOTSTRAP` is above that cutoff, follow step 7 of [Rotate the billing key](#rotate-the-billing-key): with one reactor store, it is a forgery.
 
 #### Reinstate a rotated-out key
 
@@ -248,25 +302,67 @@ Prefer rotating to a fresh key. Reinstate an earlier key only if it was never le
 
 `BillingIndex` refuses the reinstatement, logs `SIGNER_ROTATED_OUT` and trusts nothing if `BILLING_SIGNER_REINSTATE` names another key, if `<from>` is below an ordinal that key was already trusted up to, or if the index already holds a row that key signed above `<from>`. Keep `BILLING_SIGNER_REINSTATE` set while the key is current. When you rotate it out again, record its new cutoff as usual and re-anchor its organizations to the new key.
 
+#### Recover after a replica started with the wrong key
+
+`BillingIndex` cannot tell a wrong key from a new one. If one replica starts with a key the index has never recorded, for example a wrong key file or a regenerated secret, that key becomes current. The real current key is recorded as dropped (`SIGNER_DROPPED: <did>` in that replica's log) and anchors nothing. Every replica with the real key then refuses (`SIGNER_ROTATED_OUT`). Billing answers `UNAVAILABLE`, and the wrong replica shows its drives as unconfigured. Do not bootstrap any of them. If you meant to rotate to that key, you only forgot to list the old one: list it with its cutoff as in step 4 of [Rotate the billing key](#rotate-the-billing-key) and restart every replica; the index takes a cutoff for a key recorded without one. Otherwise, recover the real key:
+
+1. Stop every replica, and fix the wrong replica's key configuration.
+2. Read the operation index head as in step 3 of [Rotate the billing key](#rotate-the-billing-key). That number is `<head>`.
+3. Check that the real key has no cutoff, which is what the wrong start recorded:
+
+   ```sql
+   select did, cutoff_ordinal from hzhdbquwts.billing_index_signer_cutoff;
+   select did, from_ordinal, until_ordinal from hzhdbquwts.billing_index_signer_reinstated;
+   ```
+
+   Go on only if the real key's `cutoff_ordinal` is empty (null) and it has no reinstatement rows. Otherwise ask for help: this recovery does not fit.
+
+4. Give the real key back what it anchored as the current key, by hand:
+
+   ```sql
+   update hzhdbquwts.billing_index_signer_cutoff
+   set cutoff_ordinal = <head>
+   where did = '<real did>' and cutoff_ordinal is null;
+   ```
+
+   This is not a raise: the real key was current up to `<head>`, so it already anchored everything up to it.
+
+5. Start every replica together with the real key, the same `BILLING_SIGNER_PREVIOUS_DIDS` as before, and `BILLING_SIGNER_REINSTATE=<real did>@<head>`. Keep `BILLING_SIGNER_REINSTATE` set while this key is current. The wrong key is recorded as dropped and anchors nothing.
+6. Check that every organization opens again.
+
 ### Respond to a billing key leak
 
 1. Rotate the billing key at once and destroy every copy of the leaked key.
 2. Assess exposure while the leaked did stays in `BILLING_SIGNER_PREVIOUS_DIDS`:
-   - A holder of the leaked key **cannot** take over an organization that already has a Billing workspace. The earliest workspace wins by the reactor-assigned `ordinal`, not by any timestamp in the signed input, so a forgery always sorts later. They also cannot retire, edit, or read the real workspace, because that requires write access on an ownerless protected document and v2 signatures bind the document id.
+   - A holder of the leaked key **cannot** take over an organization that already has a Billing workspace. The earliest workspace wins by the reactor-assigned `ordinal`, not by any timestamp in the signed input. A forgery ranks where the leaked key signed for it (its `BOOTSTRAP`, or its re-anchor when someone else signed the `BOOTSTRAP`), so it always sorts after an organization that already existed then. They also cannot retire, edit, or read the real workspace, because that requires write access on an ownerless protected document and v2 signatures bind the document id.
    - Once rotated out, the leaked key **cannot** set up a new organization either: `BillingIndex` ignores every `BOOTSTRAP` and re-anchor it signs with an ordinal above its cutoff (ADR 0019).
-   - Before its cutoff, a holder of the leaked key **could** sign a `BOOTSTRAP` for an app drive that had no workspace yet. `billing-api` still refuses the candidate unless it is a protected, ownerless `billing/workspace` with zero grants whose only parent is a protected, ownerless, ungranted ledger drive with no parent. Treat any unexpected candidate as hostile.
-3. Inspect candidates signed by the leaked did in the read-model database (schema `BillingIndex`). Rows with an `ordinal` above the did's recorded cutoff (`select cutoff_ordinal from "BillingIndex".billing_index_signer_cutoff where did = '<leaked did>'`) count for nothing:
+   - Before its cutoff, a holder of the leaked key **could** sign a `BOOTSTRAP` for an app drive that had no workspace yet, or a re-anchor that vouches for a workspace whose `BOOTSTRAP` anyone signed before it. `billing-api` still refuses the candidate unless it is a protected, ownerless `billing/workspace` with zero grants whose only parent is a protected, ownerless, ungranted ledger drive with no parent. Treat any unexpected candidate as hostile.
+   - `BillingIndex` counts an operation the reducer refused like one it accepted, live and after a rebuild (ADR 0019). So the audit below also lists refused operations. Treat each row the same way.
+3. List every row the leaked did signed in the read-model database (schema `hzhdbquwts`), with the signer of the `BOOTSTRAP` each re-anchor vouches for. Rows with an `ordinal` above the did's recorded cutoff (`select cutoff_ordinal from hzhdbquwts.billing_index_signer_cutoff where did = '<leaked did>'`) count for nothing:
 
    ```sql
-   select workspace_document_id, app_drive_id, ordinal
-   from "BillingIndex".billing_candidates
-   where signer_did = '<leaked did>'
+   select 'bootstrap' as kind, c.workspace_document_id, c.app_drive_id,
+          c.ordinal, c.signer_did as bootstrap_signer
+   from hzhdbquwts.billing_candidates c
+   where c.signer_did = '<leaked did>'
+   union all
+   select 're-anchor', r.workspace_document_id, r.app_drive_id,
+          r.ordinal, b.signer_did
+   from hzhdbquwts.billing_reanchors r
+   left join hzhdbquwts.billing_candidates b
+     on b.workspace_document_id = r.workspace_document_id
+    and b.app_drive_id = r.app_drive_id
+    and b.ledger_drive_id = r.ledger_drive_id
+    and b.ordinal < r.ordinal
+   where r.signer_did = '<leaked did>'
    order by ordinal;
    ```
 
+   A re-anchor row without a `bootstrap_signer` vouches for nothing.
+
 4. Compare the rows with the organizations you bootstrapped. Delete any hostile workspace document as a host operator. Its rows leave `BillingIndex` when the deletion operation arrives.
-5. [Re-anchor every organization](#re-anchor-an-organization) you run to the new key. Confirm each workspace id against the organizations you know.
-6. **If the key leaked at an unknown earlier time,** lower its cutoff in `BILLING_SIGNER_PREVIOUS_DIDS` to the last ordinal you know was safe (below the first row you cannot match), and restart every replica together. `BillingIndex` lowers the recorded cutoff; it never raises it again. Organizations you re-anchored in step 5 keep working, because the new key anchors them.
+5. **If the key leaked at an unknown earlier time,** lower its cutoff in `BILLING_SIGNER_PREVIOUS_DIDS` to the last ordinal you know was safe (below the first row you cannot match), and restart every replica together. Do this before you re-anchor: a re-anchor keeps a workspace for good, also a forgery you did not spot. `BillingIndex` lowers the recorded cutoff; it never raises it again. An organization of yours that the leaked key set up above the new cutoff then reads as `unconfigured`. Do not bootstrap its drive again, and do not raise the cutoff for it.
+6. [Re-anchor every organization](#re-anchor-an-organization) you run to the new key. Confirm each workspace id against the organizations you know.
 7. Remove the leaked did from `BILLING_SIGNER_PREVIOUS_DIDS` and restart every replica. From then on the leaked key counts for nothing.
 
 ### Rebuild the billing index
@@ -382,12 +478,12 @@ Administrators see a read-only **Changes** list (**directory history**) built by
 
 ## Store and back up data
 
-| Data                                                                                                             | Store            | Default (PGlite)                                      | Postgres or object store                                                          |
-| ---------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Documents, operations, and document permissions (app drive, ledger drive, Billing workspace, published invoices) | Reactor store    | `.ph/reactor-storage`                                 | `PH_REACTOR_DATABASE_URL`                                                         |
-| Derived read models, `BillingIndex` tables (schema `BillingIndex`), and attachment metadata                      | Read-model store | `.ph/read-storage`                                    | `DATABASE_URL`                                                                    |
-| Attachment bytes (selected invoice evidence)                                                                     | Attachments      | `.ph/attachments/` (beside a PGlite read-model store) | S3 (`PH_ATTACHMENT_STORAGE=s3`). Required when `DATABASE_URL` points to Postgres. |
-| Switchboard host identity and keys                                                                               | `.ph/`           | `PH_USER_DATA_DIR` moves the `.ph` root               | Dedicated service identity (`PH_RENOWN_PRIVATE_KEY` or persistent `.ph/`)         |
+| Data                                                                                                                                | Store            | Default (PGlite)                                      | Postgres or object store                                                          |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Documents, operations, and document permissions (app drive, ledger drive, Billing workspace, published invoices)                    | Reactor store    | `.ph/reactor-storage`                                 | `PH_REACTOR_DATABASE_URL`                                                         |
+| Derived read models, `BillingIndex` tables (schema `hzhdbquwts`, the hash of the namespace `BillingIndex`), and attachment metadata | Read-model store | `.ph/read-storage`                                    | `DATABASE_URL`                                                                    |
+| Attachment bytes (selected invoice evidence)                                                                                        | Attachments      | `.ph/attachments/` (beside a PGlite read-model store) | S3 (`PH_ATTACHMENT_STORAGE=s3`). Required when `DATABASE_URL` points to Postgres. |
+| Switchboard host identity and keys                                                                                                  | `.ph/`           | `PH_USER_DATA_DIR` moves the `.ph` root               | Dedicated service identity (`PH_RENOWN_PRIVATE_KEY` or persistent `.ph/`)         |
 
 - **Back up the reactor store.** All primary Billing state lives in documents inside the reactor store, along with Switchboard's document permission and protection tables.
 - **Read-model resets do not lose billing state.** Clearing the read-model store (for example deleting `.ph/read-storage` or dropping read-model tables and rebuilding `BillingIndex`) does not lose the directory, policies, or published invoices. `BillingIndex` rebuilds from the reactor store, and `billing-api` reconciles app-drive and invoice `READ` grants on setup and during the reader sweep. After a key rotation the earlier keys' cutoffs come back from `BILLING_SIGNER_PREVIOUS_DIDS`; keys that left unlisted and reinstatements do not, so start every replica with the intended configuration (ADR 0019).
