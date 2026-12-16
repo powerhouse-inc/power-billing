@@ -10,14 +10,7 @@ const host = rawHost as unknown as {
   reactor: { drives: { icon: string }[] };
 };
 const connectHost = rawConnectHost as unknown as {
-  reactor: {
-    drives: {
-      slug: string;
-      name: string;
-      preferredEditor: string;
-      icon: string;
-    }[];
-  };
+  reactor: { drives: Record<string, unknown>[] };
 };
 
 describe("billing drive icon", () => {
@@ -48,10 +41,11 @@ describe("billing drive icon", () => {
     );
   });
 
-  it("gives the Connect host's default drive the same name, editor and icon", () => {
-    const drive = connectHost.reactor.drives[0];
-    expect(drive.name).toBe("Billing");
-    expect(drive.preferredEditor).toBe("billing");
-    expect(drive.icon).toBe(BILLING_DRIVE_ICON);
+  it("leaves Connect's own default drive a plain drive", () => {
+    // Billing opens from the Switchboard's Billing drive; Connect's local
+    // default drive is the one `ph init` declared, with no app or icon.
+    expect(connectHost.reactor.drives).toEqual([
+      { slug: "powerhouse", name: "billing" },
+    ]);
   });
 });
