@@ -1281,3 +1281,58 @@ describe("a personal Switchboard is never a host of any organization this device
     });
   });
 });
+
+describe("reconnecting a personal drive from a second device (B5)", () => {
+  it("lists the drafts a first device made once the second device connects the same drive, and never reads the first device's index", async () => {
+    // Device 1 connects the personal drive and makes a draft in it.
+    const first = aliceSetup();
+    await connectPersonalDrive({
+      account: first.account,
+      registry: first.registry,
+      port: first.reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      verified,
+      now: new Date("2026-12-15T12:00:00Z"),
+    });
+    first.reactor.drives.set("personal-drive", []);
+    const view1 = await first.load();
+    if (view1.kind !== "ready") throw new Error(view1.reason);
+    const draftId = await view1.create();
+
+    // Device 2 is a fresh reactor for the same account. Sync brings it the
+    // draft and device 1's index, which it must ignore.
+    const second = aliceSetup();
+    plantedDevice(second.reactor, "personal-drive", [
+      indexActions.connectPersonalDrive(PERSONAL),
+    ]);
+    second.reactor.drives.set("personal-drive", [
+      ...(second.reactor.drives.get("personal-drive") ?? []),
+      draftId,
+    ]);
+    const before = await second.load();
+    if (before.kind !== "ready") throw new Error(before.reason);
+    expect(before.record).toMatchObject({ destination: "device" });
+    expect(before.drafts).toEqual([]);
+
+    await connectPersonalDrive({
+      account: second.account,
+      registry: second.registry,
+      port: second.reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      verified,
+      now: new Date("2026-12-16T09:00:00Z"),
+    });
+    const after = await second.load();
+    if (after.kind !== "ready") throw new Error(after.reason);
+    expect(after.record).toMatchObject({
+      destination: "personal",
+      personal: { driveId: "personal-drive" },
+    });
+    expect(after.drafts.map((d) => [d.document.header.id, d.location])).toEqual(
+      [[draftId, "personal"]],
+    );
+    expect(second.reactor.remotes).toEqual([
+      { driveId: "personal-drive", url: "https://alice.example/graphql" },
+    ]);
+  });
+});
