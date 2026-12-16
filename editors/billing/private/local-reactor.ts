@@ -111,8 +111,10 @@ export function getVerifiedLocalSync<TSync = ConnectSyncManager>(
  *   `document-indexer` read model, bypassing the read gate) and
  *   `operationIndex.getCollectionsForDocuments` (`document_collections`).
  * - Connect worker mode: runs existence-only parameterized SQL via
- *   `inspector.queryReactorDb` against `"DocumentRelationship"` and
- *   `"document_collections"`.
+ *   `inspector.queryReactorDb` against `"reactor"."DocumentRelationship"`
+ *   and `"reactor"."document_collections"`. The reactor keeps its tables
+ *   in the `reactor` schema (REACTOR_SCHEMA) and the inspector runs SQL on
+ *   the raw store, so the schema must be named.
  * - Returns `undefined` when neither authoritative surface is available so
  *   callers fail closed.
  */
@@ -177,11 +179,11 @@ export function getVerifiedAuthoritativeParentCheck(
       const relRows =
         allowedParent === null
           ? await queryReactorDb(
-              'SELECT 1 FROM "DocumentRelationship" WHERE "targetId" = $1 LIMIT 1',
+              'SELECT 1 FROM "reactor"."DocumentRelationship" WHERE "targetId" = $1 LIMIT 1',
               [documentId],
             )
           : await queryReactorDb(
-              'SELECT 1 FROM "DocumentRelationship" WHERE "targetId" = $1 AND "sourceId" <> $2 LIMIT 1',
+              'SELECT 1 FROM "reactor"."DocumentRelationship" WHERE "targetId" = $1 AND "sourceId" <> $2 LIMIT 1',
               [documentId, allowedParent],
             );
       if (relRows.length > 0) return true;
@@ -192,11 +194,11 @@ export function getVerifiedAuthoritativeParentCheck(
       const colRows =
         allowedCollection === null
           ? await queryReactorDb(
-              'SELECT 1 FROM "document_collections" WHERE "documentId" = $1 AND "leftOrdinal" IS NULL LIMIT 1',
+              'SELECT 1 FROM "reactor"."document_collections" WHERE "documentId" = $1 AND "leftOrdinal" IS NULL LIMIT 1',
               [documentId],
             )
           : await queryReactorDb(
-              'SELECT 1 FROM "document_collections" WHERE "documentId" = $1 AND "leftOrdinal" IS NULL AND "collectionId" <> $2 LIMIT 1',
+              'SELECT 1 FROM "reactor"."document_collections" WHERE "documentId" = $1 AND "leftOrdinal" IS NULL AND "collectionId" <> $2 LIMIT 1',
               [documentId, allowedCollection],
             );
       return colRows.length > 0;

@@ -23,6 +23,9 @@ import {
 } from "@powerhousedao/reactor-browser";
 import { driveDocumentModelModule } from "@powerhousedao/shared/document-drive";
 import { initializeAuth } from "@powerhousedao/shared/document-model";
+import { PGlite } from "@electric-sql/pglite";
+import { CompiledQuery, Kysely } from "kysely";
+import { PGliteDialect } from "kysely-pglite-dialect";
 import { beforeAll, describe, expect, it } from "vitest";
 import { documentModels } from "../../../document-models/document-models.js";
 import {
@@ -32,6 +35,7 @@ import {
 import { ContributorProfile } from "./contributor-profile-model.js";
 import { deviceAnchorKey, storageDeviceAnchors } from "./device-anchor.js";
 import { documentInDriveReason } from "./isolation.js";
+import { getVerifiedAuthoritativeParentCheck } from "./local-reactor.js";
 import { NO_KNOWN_ORGANIZATION_HOSTS } from "./personal-endpoint.js";
 import { BillingPrivateIndex } from "./private-index-model.js";
 import { createIndexRegistry } from "./registry.js";
@@ -657,4 +661,53 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
     expect(reason).toMatch(/backup/i);
     expect(reason).toMatch(/relationship/i);
   });
+});
+
+describe("the worker-mode parent check on the reactor's real store", () => {
+  it("finds the relationship and collection tables in the reactor schema, and sees a parent once a drive links the document", async () => {
+    // Connect's worker runs inspector SQL on the raw store, not on the
+    // reactor's schema-scoped connection: unqualified table names fail there.
+    const db = new Kysely<unknown>({
+      dialect: new PGliteDialect(new PGlite()),
+    });
+    const mod = await new ReactorClientBuilder()
+      .withCreateSignaturePolicy("legacy")
+      .withReactorBuilder(
+        new ReactorBuilder()
+          .withKysely(db as never)
+          .withDocumentModelSources([
+            driveDocumentModelModule,
+            ...documentModels,
+          ] as never)
+          .withSync(new SyncBuilder().withChannelFactory(gqlWithoutNetwork)),
+      )
+      .buildModule();
+    const queryReactorDb = async (text: string, params: unknown[]) =>
+      (await db.executeQuery(CompiledQuery.raw(text, params))).rows;
+    const check = getVerifiedAuthoritativeParentCheck(mod.client, {
+      reactorClientModule: {
+        client: mod.client,
+        inspector: { queryReactorDb },
+      },
+    } as never);
+    expect(check).toBeDefined();
+
+    const loose = await mod.client.read.newDocument(
+      "billing/contributor-profile",
+      { name: "My profile" },
+    );
+    await (
+      await mod.write.create(loose)
+    ).readable;
+    const looseId = loose.header.id;
+    expect(await check!(looseId, null)).toBe(false);
+
+    const drive = await mod.write.drives.create({ global: { name: "Linked" } });
+    await drive.readable;
+    await (
+      await mod.write.addRelationship(drive.documentId, looseId, "child")
+    ).readable;
+    expect(await check!(looseId, null)).toBe(true);
+    expect(await check!(looseId, drive.documentId)).toBe(false);
+  }, 30_000);
 });
