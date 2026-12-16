@@ -50,7 +50,8 @@ describe("Billing route in the URL", () => {
   it("writes every Billing key, uses an opaque local handle for private drafts, and round-trips (L2)", () => {
     const route = readBillingRoute({
       page: "set-up",
-      draft: "d1",
+      // Not hex: a random hex handle can never contain it by chance.
+      draft: "draft-xyz",
       replaces: "s0",
     });
     const written = billingRouteSearch(route);
@@ -61,7 +62,7 @@ describe("Billing route in the URL", () => {
       invoice: undefined,
       replaces: "s0",
     });
-    expect(written.draft).not.toContain("d1");
+    expect(written.draft).not.toContain("draft-xyz");
     expect(readBillingRoute(written)).toEqual(route);
     // An unrecognized opaque handle never resolves to a raw draft id.
     expect(readBillingRoute({ draft: "h-unknownhandle" }).open).toBeNull();

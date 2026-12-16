@@ -589,3 +589,238 @@ describe("DraftEditor files (ticket 27, ADR 0020)", () => {
     );
   });
 });
+
+describe("DraftEditor styling contract and portalled panel scoping (ticket 39)", () => {
+  let mounted: MountedTree | null = null;
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+    mockDraftLocations.clear();
+    mockSpace.closed = null;
+  });
+
+  function bodyClasses(
+    el: { className: string } = (
+      globalThis as unknown as { document: { body: { className: string } } }
+    ).document.body,
+  ): string[] {
+    return el.className.split(/\s+/).filter(Boolean);
+  }
+
+  it("marks document.body with bp-draft-open only while an invoice draft is open, and removes it on unmount", () => {
+    const draft = makeInvoiceDraft("draft-body-1", "INV-39");
+    mockDraftLocations.set("draft-body-1", "device");
+    mockDocumentById.mockReturnValue([draft, vi.fn()]);
+
+    mounted = mountReact(
+      <DraftEditor
+        id="draft-body-1"
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    const bodyEl = (
+      globalThis as unknown as { document: { body: { className: string } } }
+    ).document.body;
+    expect(bodyClasses(bodyEl)).toContain("bp-draft-open");
+
+    mounted.unmount();
+    mounted = null;
+    expect(bodyClasses(bodyEl)).not.toContain("bp-draft-open");
+  });
+
+  it("keeps bp-draft-open until the last mounted draft unmounts, and omits it on notices", () => {
+    // Missing draft renders a Notice, not the invoice editor: no body class.
+    mockDraftLocations.clear();
+    mounted = mountReact(
+      <DraftEditor
+        id="missing-draft"
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    const missingBody = (
+      globalThis as unknown as { document: { body: { className: string } } }
+    ).document.body;
+    expect(bodyClasses(missingBody)).not.toContain("bp-draft-open");
+    mounted.unmount();
+    mounted = null;
+
+    // Two overlapping drafts: removing one keeps the class until the second unmounts.
+    const d1 = makeInvoiceDraft("draft-a", "INV-A");
+    const d2 = makeInvoiceDraft("draft-b", "INV-B");
+    mockDraftLocations.set("draft-a", "device");
+    mockDraftLocations.set("draft-b", "device");
+    mockDocumentById.mockImplementation((id) => [
+      id === "draft-a" ? d1 : d2,
+      vi.fn(),
+    ]);
+
+    mounted = mountReact(
+      <>
+        <DraftEditor
+          id="draft-a"
+          onBack={vi.fn()}
+          onSubmit={vi.fn(() => Promise.resolve())}
+        />
+        <DraftEditor
+          id="draft-b"
+          onBack={vi.fn()}
+          onSubmit={vi.fn(() => Promise.resolve())}
+        />
+      </>,
+    );
+    const bodyEl = (
+      globalThis as unknown as { document: { body: { className: string } } }
+    ).document.body;
+    expect(bodyClasses(bodyEl)).toContain("bp-draft-open");
+
+    mounted.rerender(
+      <DraftEditor
+        id="draft-b"
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    expect(bodyClasses(bodyEl)).toContain("bp-draft-open");
+
+    mounted.unmount();
+    mounted = null;
+    expect(bodyClasses(bodyEl)).not.toContain("bp-draft-open");
+  });
+
+  it("styles embedded invoice fields, triggers, date pickers and line-item table in both themes with ticket 33 tokens", () => {
+    const privateCss = readFileSync(
+      resolve(import.meta.dirname, "../../../design-system/private.css"),
+      "utf8",
+    );
+    const normalized = privateCss.replace(/\s+/g, " ");
+    const billingCss = readFileSync(
+      resolve(import.meta.dirname, "../../../design-system/billing.css"),
+      "utf8",
+    );
+
+    // .bp-draft exposes the --bp-* token bridge and dark color-scheme.
+    expect(normalized).toMatch(/\.bp-draft[,{].*--bp-surface:/);
+    expect(normalized).toMatch(/\.dark \.bp-draft[,{\s]/);
+
+    // Text inputs, textarea, select triggers and date picker input use ticket 33 tokens in both themes.
+    expect(normalized).toMatch(
+      /\.bp-draft \.invoice-editor input:not\([^)]*\)[^{]*\{[^}]*background:\s*var\(--bp-surface\)\s*!important/,
+    );
+    expect(normalized).toMatch(
+      /\.bp-draft \.invoice-editor textarea[^{]*\{[^}]*border:\s*1px solid var\(--bp-field\)\s*!important/,
+    );
+    expect(normalized).toMatch(
+      /\.bp-draft \.invoice-editor button\[role="combobox"\][^{]*\{[^}]*background:\s*var\(--bp-surface\)\s*!important/,
+    );
+    expect(normalized).toContain(
+      '.bp-draft .invoice-editor button[role="combobox"]:hover:not(:disabled)',
+    );
+    expect(normalized).toContain(
+      ".bp-draft .invoice-editor .base-picker__input",
+    );
+    expect(normalized).toMatch(
+      /\.bp-draft \.invoice-editor \.base-picker__input input[^{]*\{[^}]*background:\s*transparent\s*!important/,
+    );
+
+    // Labels, checkboxes, validation messages and line-item table are styled.
+    expect(normalized).toMatch(
+      /\.bp-draft \.invoice-editor label[^{]*\{[^}]*color:\s*var\(--bp-text\)\s*!important/,
+    );
+    expect(normalized).toContain(".bp-draft .invoice-editor table");
+    expect(normalized).toContain(".bp-draft .invoice-editor thead tr");
+    expect(normalized).toContain(".bp-draft .invoice-editor tbody tr:hover");
+    expect(normalized).toContain(
+      '.bp-draft .invoice-editor [data-type="warning"]',
+    );
+
+    // Old dark-only --bl-rail/--bl-line overrides in billing.css are removed so they don't beat private.css.
+    expect(billingCss).not.toContain("dark:bg-charcoal-900");
+  });
+
+  it("scopes portalled select and date-picker panels to body.bp-draft-open without leaking globally", () => {
+    const privateCss = readFileSync(
+      resolve(import.meta.dirname, "../../../design-system/private.css"),
+      "utf8",
+    );
+    const normalized = privateCss.replace(/\s+/g, " ");
+
+    const selectPanelSelector =
+      'body.bp-draft-open [data-radix-popper-content-wrapper] > [role="dialog"]:has(.select__content)';
+    const datePanelSelector = "body.bp-draft-open .base-picker__popover";
+
+    // The draft's select and country panels share every My profile panel
+    // rule (ticket 33), so both get the same values in both themes.
+    const rules = [
+      ...privateCss
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/\s+/g, " ")
+        .matchAll(/([^{}]+)\{([^}]*)\}/g),
+    ].map((m) => ({
+      selectors: m[1].split(/,(?![^(]*\))/).map((s) => s.trim()),
+      body: m[2],
+    }));
+    const profilePanelRules = rules.filter((r) =>
+      r.selectors.some((s) => /^(\.dark )?\.bp-select-panel\b/.test(s)),
+    );
+    expect(profilePanelRules.length).toBeGreaterThanOrEqual(10);
+    for (const r of profilePanelRules) {
+      const dark = r.selectors.some((s) => s.startsWith(".dark .bp-select"));
+      expect(
+        r.selectors.some((s) =>
+          s.startsWith(
+            dark ? `.dark ${selectPanelSelector}` : selectPanelSelector,
+          ),
+        ),
+        r.selectors.join(", "),
+      ).toBe(true);
+    }
+    const panel = rules.find((r) => r.selectors.includes(selectPanelSelector));
+    expect(panel?.body).toContain(
+      "background: var(--popover, #ffffff) !important",
+    );
+    expect(panel?.selectors).toContain(".bp-select-panel");
+    for (const part of [
+      ".select__list",
+      ".select__search",
+      "[cmdk-empty]",
+      ":is(.select__list-item, .select__list-item-favorite)",
+    ]) {
+      expect(normalized).toContain(`${selectPanelSelector} ${part}`);
+    }
+
+    // Date picker popover rules (light + dark fallback + calendar parts).
+    const dateAt = normalized.indexOf(`${datePanelSelector} {`);
+    expect(dateAt).toBeGreaterThan(-1);
+    const dateRule = normalized.slice(dateAt, normalized.indexOf("}", dateAt));
+    expect(dateRule).toContain("var(--popover");
+    expect(dateRule).toContain("var(--popover-foreground");
+    expect(dateRule).toContain("var(--border");
+    expect(dateRule).toContain("!important");
+    expect(normalized).toContain(`.dark ${datePanelSelector}`);
+    expect(normalized).toContain(`${datePanelSelector} .date-picker__calendar`);
+    expect(normalized).toContain(
+      `${datePanelSelector} .date-picker__day-button`,
+    );
+    expect(normalized).toContain(
+      `${datePanelSelector} .date-picker__date-footer`,
+    );
+
+    // No selector in private.css may target portalled panels without .bp-select-panel, .bp-draft, or body.bp-draft-open.
+    for (const { selectors } of rules) {
+      for (const selector of selectors) {
+        if (
+          /select__content|select__list|select__search|base-picker__popover|date-picker__|data-radix-popper-content-wrapper/.test(
+            selector,
+          )
+        ) {
+          expect(selector).toMatch(
+            /^(?:\.dark\s+)?(?:\.bp-select-panel|\.bp-draft\b|body\.bp-draft-open\b)/,
+          );
+        }
+      }
+    }
+  });
+});

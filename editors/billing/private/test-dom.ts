@@ -427,6 +427,26 @@ export class FakeElement extends FakeNode {
     this.setAttribute("class", value);
   }
 
+  /** The part of DOMTokenList that Billing uses. */
+  get classList() {
+    const tokens = () => this.className.split(/\s+/).filter(Boolean);
+    return {
+      contains: (token: string) => tokens().includes(token),
+      toggle: (token: string, force?: boolean) => {
+        const has = tokens().includes(token);
+        const next = force ?? !has;
+        if (next !== has) {
+          this.className = next
+            ? [...tokens(), token].join(" ")
+            : tokens()
+                .filter((t) => t !== token)
+                .join(" ");
+        }
+        return next;
+      },
+    };
+  }
+
   get type(): string {
     return this.attributes.get("type") ?? "";
   }
