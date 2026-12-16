@@ -59,6 +59,31 @@ export interface DraftEditorProps {
 
 const InvoiceEditor = Invoice.Component;
 
+/** On <body> while an invoice draft is open (see useDraftBodyClass). */
+const DRAFT_OPEN_BODY_CLASS = "bp-draft-open";
+const openDrafts = new WeakMap<HTMLElement, number>();
+
+/**
+ * The invoice package's select, country and date panels are portalled to
+ * <body>, outside `.bp-draft`, and take no class from Billing. While an
+ * invoice draft is open, <body> carries `bp-draft-open`, so private.css can
+ * theme those panels like My profile's; the last draft to close removes it,
+ * so Connect and other editors never see the rules.
+ */
+function useDraftBodyClass(active: boolean) {
+  useLayoutEffect(() => {
+    if (!active) return;
+    const { body } = globalThis.document;
+    openDrafts.set(body, (openDrafts.get(body) ?? 0) + 1);
+    body.classList.toggle(DRAFT_OPEN_BODY_CLASS, true);
+    return () => {
+      const left = (openDrafts.get(body) ?? 1) - 1;
+      openDrafts.set(body, left);
+      if (left <= 0) body.classList.toggle(DRAFT_OPEN_BODY_CLASS, false);
+    };
+  }, [active]);
+}
+
 export function DraftEditor({
   id,
   embedded = false,
@@ -123,6 +148,7 @@ function GuardedDraft({
   attachments: AttachmentService | null;
 }) {
   const [document, dispatch] = useDocumentById(id);
+  useDraftBodyClass(isInvoiceDocument(document));
   // The editor's file buttons use this draft's private store while it is
   // open; a layout effect, so it is in place before the editor's handlers.
   useLayoutEffect(

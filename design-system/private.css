@@ -16,6 +16,7 @@
    ============================================================================= */
 
 .bp-private,
+.bp-draft,
 .bp-draft-bar,
 .bp-draft-warning,
 .bp-draft-files,
@@ -46,11 +47,19 @@
   --bp-fast: var(--bl-fast);
   color: var(--bp-text);
   font-family: var(--bl-font, inherit);
+}
+
+.bp-private,
+.bp-draft-bar,
+.bp-draft-warning,
+.bp-draft-files,
+.bp-notice {
   font-size: var(--bl-body);
   line-height: 1.5;
 }
 
 .dark .bp-private,
+.dark .bp-draft,
 .dark .bp-draft-bar,
 .dark .bp-draft-warning,
 .dark .bp-draft-files,
@@ -320,7 +329,14 @@
    arbitrary classes are never generated; its light utilities (bg-white,
    border-gray-300, ...) are. In the package stylesheet these rules sit in the
    external-packages layer, below Connect's utilities, so every property that
-   fights a library utility is !important (important reverses layer order). */
+   fights a library utility is !important (important reverses layer order).
+   My profile passes `bp-select-panel` to its pickers. The invoice editor in a
+   draft takes no panel class, so its panels are matched by structure (Radix
+   popper wrapper > dialog holding document-engineering's .select__content),
+   only while <body> carries `bp-draft-open` (DraftEditor.tsx). */
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content),
 .bp-select-panel {
   padding: 0 !important;
   overflow: hidden;
@@ -331,46 +347,114 @@
   box-shadow: var(--bl-shadow, 0 12px 32px #18264a1f) !important;
 }
 
+.dark
+  body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content),
 .dark .bp-select-panel {
   border-color: var(--border, #343b46) !important;
   background: var(--popover, #1a1d22) !important;
   color: var(--popover-foreground, #f3f5f7) !important;
+  color-scheme: dark;
 }
 
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  .select__list,
 .bp-select-panel .select__list {
   max-height: 300px;
   overflow-y: auto;
 }
 
+/* The search row's light hover fill and gray-300 underline. */
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  div:has(> .select__search),
 .bp-select-panel div:has(> .select__search) {
   background: transparent !important;
+  border-bottom-color: var(--border, #e3e7ed) !important;
 }
 
+.dark
+  body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  div:has(> .select__search),
+.dark .bp-select-panel div:has(> .select__search) {
+  border-bottom-color: var(--border, #343b46) !important;
+}
+
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  .select__search,
 .bp-select-panel .select__search {
   background: transparent !important;
   color: inherit !important;
 }
 
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  .select__search::placeholder,
 .bp-select-panel .select__search::placeholder {
   color: var(--muted-foreground, #5f6b7a) !important;
 }
 
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  div:has(> .select__search)
+  svg,
+.bp-select-panel div:has(> .select__search) svg {
+  color: var(--muted-foreground, #5f6b7a) !important;
+}
+
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  [cmdk-empty],
 .bp-select-panel [cmdk-empty] {
   color: var(--muted-foreground, #5f6b7a) !important;
 }
 
-.bp-select-panel .select__list-item {
+/* Rows; favourites (country picker) carry .select__list-item-favorite. */
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  :is(.select__list-item, .select__list-item-favorite),
+.bp-select-panel .select__list-item,
+.bp-select-panel .select__list-item-favorite {
   border-color: transparent !important;
   color: inherit !important;
 }
 
-.bp-select-panel .select__list-item * {
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  :is(.select__list-item, .select__list-item-favorite)
+  *,
+.bp-select-panel .select__list-item *,
+.bp-select-panel .select__list-item-favorite * {
   color: inherit !important;
 }
 
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  :is(.select__list-item, .select__list-item-favorite):is(
+    [data-selected="true"],
+    [aria-selected="true"],
+    :hover
+  ),
 .bp-select-panel .select__list-item[data-selected="true"],
 .bp-select-panel .select__list-item[aria-selected="true"],
-.bp-select-panel .select__list-item:hover {
+.bp-select-panel .select__list-item:hover,
+.bp-select-panel .select__list-item-favorite[data-selected="true"],
+.bp-select-panel .select__list-item-favorite[aria-selected="true"],
+.bp-select-panel .select__list-item-favorite:hover {
   background: color-mix(
     in oklab,
     var(--popover-foreground, currentColor) 10%,
@@ -378,19 +462,42 @@
   ) !important;
 }
 
-.bp-select-panel .select__list-item [class*="bg-gray-900"] {
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  :is(.select__list-item, .select__list-item-favorite)
+  [class*="bg-gray-900"],
+.bp-select-panel .select__list-item [class*="bg-gray-900"],
+.bp-select-panel .select__list-item-favorite [class*="bg-gray-900"] {
   background: var(--primary, currentColor) !important;
   color: var(--primary-foreground, #ffffff) !important;
 }
 
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  :is(.select__list-item, .select__list-item-favorite)
+  :is(
+    [class*="border-gray-700"],
+    [class*="border-gray-800"],
+    [class*="border-gray-900"]
+  ),
 .bp-select-panel .select__list-item [class*="border-gray-700"],
-.bp-select-panel .select__list-item [class*="border-gray-800"] {
+.bp-select-panel .select__list-item [class*="border-gray-800"],
+.bp-select-panel .select__list-item [class*="border-gray-900"] {
   border-color: var(--border, currentColor) !important;
 }
 
 /* A flag that fails to load keeps its box, so the row does not shift. */
+body.bp-draft-open
+  [data-radix-popper-content-wrapper]
+  > [role="dialog"]:has(.select__content)
+  :is(.select__list-item, .select__list-item-favorite)
+  img,
 .bp-select-panel .select__list-item img,
-.bp-private .bp-field button[role="combobox"] img {
+.bp-select-panel .select__list-item-favorite img,
+.bp-private .bp-field button[role="combobox"] img,
+.bp-draft .invoice-editor button[role="combobox"] img {
   width: 16px;
   height: 16px;
   flex: none;
@@ -917,4 +1024,535 @@ span.bp-spin {
 
 .bp-snapshot[inert] {
   cursor: default;
+}
+
+/* =============================================================================
+   The @powerhousedao/invoice editor inside a private draft (ticket 39)
+   Same tokens and values as My profile (ticket 33) in both themes. Properties
+   that fight a library light utility (bg-white, border-gray-300, text-gray-900,
+   focus:bg-gray-50, hover:bg-gray-100, ...) are !important so they still win
+   when the package stylesheet wraps this file in @layer external-packages.
+   Its select and country panels share the `.bp-select-panel` rules above; its
+   date panel is below. Both are portalled to <body> and matched only while
+   <body> carries `bp-draft-open`, which DraftEditor sets while a draft is open.
+   ============================================================================= */
+
+.bp-draft .invoice-editor label {
+  color: var(--bp-text) !important;
+  font-size: var(--bl-small);
+  font-weight: 600;
+}
+
+.bp-draft .invoice-editor label[class*="cursor-not-allowed"] {
+  color: var(--bp-muted) !important;
+}
+
+.bp-draft .invoice-editor label:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  cursor: pointer;
+  font-size: var(--bl-body);
+  font-weight: 550;
+}
+
+.bp-draft .invoice-editor input[type="checkbox"] {
+  margin: 0;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--bp-primary);
+  flex: none;
+}
+
+/* Text, numeric and textarea fields */
+.bp-draft
+  .invoice-editor
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(
+    .input-field
+  ) {
+  box-sizing: border-box;
+  min-height: var(--bp-control);
+  height: auto !important;
+  padding: 8px 12px;
+  border: 1px solid var(--bp-field) !important;
+  border-radius: var(--bp-radius) !important;
+  background: var(--bp-surface) !important;
+  color: var(--bp-text) !important;
+  font-size: var(--bl-body);
+  line-height: 1.4;
+  box-shadow: none !important;
+  --tw-ring-offset-color: transparent;
+}
+
+.bp-draft .invoice-editor textarea {
+  box-sizing: border-box;
+  padding: 8px 12px !important;
+  border: 1px solid var(--bp-field) !important;
+  border-radius: var(--bp-radius) !important;
+  background: var(--bp-surface) !important;
+  color: var(--bp-text) !important;
+  font-size: var(--bl-body);
+  line-height: 1.4;
+  box-shadow: none !important;
+  --tw-ring-offset-color: transparent;
+}
+
+.bp-draft
+  .invoice-editor
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(
+    .input-field
+  ):focus,
+.bp-draft .invoice-editor textarea:focus {
+  background: var(--bp-surface) !important;
+  box-shadow: none !important;
+}
+
+.bp-draft
+  .invoice-editor
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(
+    .input-field
+  ):focus-visible,
+.bp-draft .invoice-editor textarea:focus-visible {
+  outline: 3px solid var(--bp-ring) !important;
+  outline-offset: 2px;
+}
+
+.bp-draft
+  .invoice-editor
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(
+    .input-field
+  )::placeholder,
+.bp-draft .invoice-editor textarea::placeholder {
+  color: var(--bp-muted) !important;
+  opacity: 1;
+}
+
+.bp-draft
+  .invoice-editor
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(
+    .input-field
+  )[aria-invalid="true"],
+.bp-draft .invoice-editor textarea[aria-invalid="true"] {
+  border-color: var(--bp-red) !important;
+}
+
+.bp-draft
+  .invoice-editor
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(
+    .input-field
+  ):disabled,
+.bp-draft .invoice-editor textarea:disabled,
+.bp-draft .invoice-editor button[role="combobox"]:disabled,
+.bp-draft .invoice-editor select:disabled,
+.bp-draft .invoice-editor .base-picker__input:has(input:disabled) {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Select and country picker triggers (Currency, Country, State/Province, Account Type, Chain, Tags) */
+.bp-draft .invoice-editor button[role="combobox"],
+.bp-draft .invoice-editor select {
+  box-sizing: border-box;
+  min-height: var(--bp-control);
+  height: auto !important;
+  padding: 8px 12px;
+  border: 1px solid var(--bp-field) !important;
+  border-radius: var(--bp-radius) !important;
+  background: var(--bp-surface) !important;
+  color: var(--bp-text) !important;
+  font-size: var(--bl-body);
+  line-height: 1.4;
+  text-align: left;
+  box-shadow: none !important;
+  --tw-ring-offset-color: transparent;
+}
+
+.bp-draft .invoice-editor button[role="combobox"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.bp-draft .invoice-editor button[role="combobox"]:hover:not(:disabled) {
+  background: var(--bp-soft) !important;
+  border-color: var(--bp-field) !important;
+}
+
+.bp-draft .invoice-editor button[role="combobox"]:focus-visible,
+.bp-draft .invoice-editor select:focus-visible {
+  outline: 3px solid var(--bp-ring) !important;
+  outline-offset: 2px;
+}
+
+.bp-draft .invoice-editor button[role="combobox"] > *,
+.bp-draft .invoice-editor button[role="combobox"] span,
+.bp-draft .invoice-editor button[role="combobox"] [class*="text-gray"],
+.bp-draft .invoice-editor button[role="combobox"] .select__list-item--selected,
+.bp-draft
+  .invoice-editor
+  button[role="combobox"]
+  .select__list-item--selected
+  > div {
+  color: inherit !important;
+}
+
+.bp-draft .invoice-editor button[role="combobox"] [class*="text-gray-600"],
+.bp-draft .invoice-editor button[role="combobox"] [class*="text-gray-500"] {
+  color: var(--bp-muted) !important;
+}
+
+.bp-draft .invoice-editor button[role="combobox"] svg {
+  flex: none;
+  color: var(--bp-muted) !important;
+}
+
+.bp-draft .invoice-editor button[role="combobox"][aria-invalid="true"],
+.bp-draft .invoice-editor select[aria-invalid="true"] {
+  border-color: var(--bp-red) !important;
+}
+
+/* Date picker input (Issue Date, Delivery Date, Due Date, Accounting Period) */
+.bp-draft .invoice-editor .base-picker__input {
+  box-sizing: border-box;
+  min-height: var(--bp-control);
+  align-items: center;
+  border: 1px solid var(--bp-field) !important;
+  border-radius: var(--bp-radius) !important;
+  background: var(--bp-surface) !important;
+  color: var(--bp-text) !important;
+  box-shadow: none !important;
+  --tw-ring-offset-color: transparent;
+}
+
+/* One ring around the whole field, on keyboard focus only (as My profile). */
+.bp-draft .invoice-editor .base-picker__input:has(:focus-visible) {
+  outline: 3px solid var(--bp-ring) !important;
+  outline-offset: 2px;
+}
+
+.bp-draft .invoice-editor .base-picker__input input,
+.bp-draft .invoice-editor .base-picker__input input:focus,
+.bp-draft .invoice-editor .base-picker__input input:focus-visible {
+  background: transparent !important;
+  border: 0 !important;
+  color: var(--bp-text) !important;
+  box-shadow: none !important;
+  outline: none !important;
+  font-size: var(--bl-body);
+}
+
+.bp-draft .invoice-editor .base-picker__input input::placeholder {
+  color: var(--bp-muted) !important;
+  opacity: 1;
+}
+
+.bp-draft .invoice-editor .base-picker__input button {
+  background: transparent !important;
+  color: var(--bp-muted) !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+.bp-draft .invoice-editor .base-picker__input svg {
+  color: var(--bp-muted) !important;
+}
+
+/* Validation messages & interactive button focus */
+.bp-draft .invoice-editor [data-type="error"],
+.bp-draft .invoice-editor [class*="text-orange"],
+.bp-draft .invoice-editor [class*="text-red"] {
+  color: var(--bp-red) !important;
+}
+
+.bp-draft .invoice-editor [data-type="warning"],
+.bp-draft .invoice-editor [class*="text-yellow-900"] {
+  color: var(--bp-amber) !important;
+}
+
+.bp-draft .invoice-editor button:focus-visible {
+  outline: 3px solid var(--bp-ring);
+  outline-offset: 2px;
+}
+
+/* Line-item and tag assignment tables */
+.bp-draft .invoice-editor div:has(> table) {
+  border-color: var(--bp-line) !important;
+  border-radius: var(--bp-radius) !important;
+  background: var(--bp-surface) !important;
+}
+
+.bp-draft .invoice-editor table {
+  background: var(--bp-surface) !important;
+  color: var(--bp-text) !important;
+}
+
+.bp-draft .invoice-editor thead tr {
+  background: var(--bp-soft) !important;
+}
+
+.bp-draft .invoice-editor th {
+  color: var(--bp-muted) !important;
+  border-color: var(--bp-line) !important;
+  font-size: var(--bl-small);
+  font-weight: 600;
+}
+
+.bp-draft .invoice-editor td {
+  color: var(--bp-text) !important;
+  border-color: var(--bp-line) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.bp-draft .invoice-editor tbody tr:hover {
+  background: var(--bp-soft) !important;
+}
+
+.bp-draft
+  .invoice-editor
+  td
+  input:not([type="checkbox"]):not([type="radio"]):not(.input-field) {
+  padding: 8px 10px;
+}
+
+/* Portalled date picker calendar panel opened from inside a draft */
+body.bp-draft-open .base-picker__popover {
+  width: auto !important;
+  min-width: 275px;
+  padding: 14px 16px !important;
+  border: 1px solid var(--border, #e3e7ed) !important;
+  border-radius: var(--bl-radius, 10px) !important;
+  background: var(--popover, #ffffff) !important;
+  color: var(--popover-foreground, #1c2128) !important;
+  box-shadow: var(--bl-shadow, 0 12px 32px #18264a1f) !important;
+}
+
+.dark body.bp-draft-open .base-picker__popover {
+  border-color: var(--border, #343b46) !important;
+  background: var(--popover, #1a1d22) !important;
+  color: var(--popover-foreground, #f3f5f7) !important;
+  color-scheme: dark;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__calendar {
+  background: transparent !important;
+  border: 0 !important;
+  color: inherit !important;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__caption-label,
+body.bp-draft-open .base-picker__popover .date-picker__caption-label button,
+body.bp-draft-open .base-picker__popover .date-picker__caption-label span,
+body.bp-draft-open .base-picker__popover .date-picker__caption-label svg {
+  color: var(--popover-foreground, #1c2128) !important;
+  background: transparent !important;
+}
+
+.dark body.bp-draft-open .base-picker__popover .date-picker__caption-label,
+.dark
+  body.bp-draft-open
+  .base-picker__popover
+  .date-picker__caption-label
+  button,
+.dark body.bp-draft-open .base-picker__popover .date-picker__caption-label span,
+.dark body.bp-draft-open .base-picker__popover .date-picker__caption-label svg {
+  color: var(--popover-foreground, #f3f5f7) !important;
+}
+
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__caption-label
+  button:hover {
+  background: color-mix(
+    in oklab,
+    var(--popover-foreground, currentColor) 10%,
+    transparent
+  ) !important;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__button-previous,
+body.bp-draft-open .base-picker__popover .date-picker__button-next {
+  z-index: 50;
+  border-color: var(--border, #e3e7ed) !important;
+  background: transparent !important;
+  color: var(--popover-foreground, currentColor) !important;
+}
+
+.dark body.bp-draft-open .base-picker__popover .date-picker__button-previous,
+.dark body.bp-draft-open .base-picker__popover .date-picker__button-next {
+  border-color: var(--border, #343b46) !important;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__button-previous:hover,
+body.bp-draft-open .base-picker__popover .date-picker__button-next:hover {
+  background: color-mix(
+    in oklab,
+    var(--popover-foreground, currentColor) 10%,
+    transparent
+  ) !important;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__button-previous svg,
+body.bp-draft-open .base-picker__popover .date-picker__button-next svg {
+  color: inherit !important;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__weekday {
+  color: var(--muted-foreground, #5f6b7a) !important;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__day-button {
+  color: var(--popover-foreground, currentColor) !important;
+  background: transparent !important;
+}
+
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__day-button:hover:not([disabled]):not([aria-selected="true"]) {
+  background: color-mix(
+    in oklab,
+    var(--popover-foreground, currentColor) 12%,
+    transparent
+  ) !important;
+  color: var(--popover-foreground, currentColor) !important;
+}
+
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__today:not(.date-picker__selected),
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__today:not(.date-picker__selected)
+  > button {
+  background: transparent !important;
+}
+
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__today:not(.date-picker__selected)
+  > button {
+  border: 2px solid var(--primary, #32373b) !important;
+  border-radius: 9999px !important;
+  color: var(--popover-foreground, currentColor) !important;
+  font-weight: 600;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__selected,
+body.bp-draft-open .base-picker__popover .date-picker__selected > button,
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__day-button[aria-selected="true"] {
+  background: var(--primary, #32373b) !important;
+  color: var(--primary-foreground, #ffffff) !important;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__outside > button,
+body.bp-draft-open .base-picker__popover .date-picker__disabled > button {
+  color: var(--muted-foreground, #5f6b7a) !important;
+  opacity: 0.55;
+}
+
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__month-grid--view
+  > div:first-child
+  button,
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__year-grid--view
+  > div:first-child
+  button {
+  color: var(--popover-foreground, currentColor) !important;
+  background: transparent !important;
+  padding-block: 6px;
+}
+
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__month-grid--view
+  > div:first-child
+  button:hover,
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__year-grid--view
+  > div:first-child
+  button:hover {
+  background: color-mix(
+    in oklab,
+    var(--popover-foreground, currentColor) 12%,
+    transparent
+  ) !important;
+  color: var(--popover-foreground, currentColor) !important;
+}
+
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__year-grid--view
+  > div:first-child
+  button[class*="text-accent-foreground"] {
+  background: color-mix(
+    in oklab,
+    var(--primary, currentColor) 20%,
+    transparent
+  ) !important;
+  color: var(--popover-foreground, currentColor) !important;
+}
+
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__month-grid--view
+  > div:first-child
+  button[class*="bg-gray-900"],
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__year-grid--view
+  > div:first-child
+  button[class*="bg-gray-900"] {
+  background: var(--primary, #32373b) !important;
+  color: var(--primary-foreground, #ffffff) !important;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__date-footer {
+  gap: 16px;
+  margin-top: 4px;
+  padding: 8px 6px 4px;
+}
+
+body.bp-draft-open .base-picker__popover .date-picker__date-footer button {
+  color: var(--popover-foreground, currentColor) !important;
+  padding: 8px 16px;
+  border-color: var(--border, #e3e7ed) !important;
+  background: transparent !important;
+}
+
+.dark
+  body.bp-draft-open
+  .base-picker__popover
+  .date-picker__date-footer
+  button {
+  border-color: var(--border, #343b46) !important;
+}
+
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__date-footer
+  button:hover {
+  background: color-mix(
+    in oklab,
+    var(--popover-foreground, currentColor) 12%,
+    transparent
+  ) !important;
+}
+
+body.bp-draft-open
+  .base-picker__popover
+  .date-picker__date-footer
+  button[class*="bg-gray-100"] {
+  background: color-mix(
+    in oklab,
+    var(--primary, currentColor) 20%,
+    transparent
+  ) !important;
 }
