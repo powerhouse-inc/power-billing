@@ -1,5 +1,5 @@
 {
-  "name": "billing",
+  "name": "@powerhousedao/billing",
   "description": "Contributor billing for Powerhouse: private invoice drafts, submission for payment, and finance review in one Connect Drive App.",
   "category": "Finance",
   "publisher": {
