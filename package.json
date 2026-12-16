@@ -1,6 +1,6 @@
 {
   "name": "@powerhousedao/billing",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "license": "AGPL-3.0-only",
   "publishConfig": {
     "access": "public"
@@ -81,14 +81,16 @@
     "check-circular-imports": "npx dpdm -T ./index.ts",
     "generate": "ph-cli generate",
     "connect": "ph-cli run connect",
-    "build": "ph-cli build",
+    "build": "ph-cli build && node scripts/check-browser-imports.mjs",
     "vetra": "ph-cli run vetra",
     "mcp": "ph-cli mcp",
     "design": "node design-system/build.mjs"
   },
   "dependencies": {
+    "@powerhousedao/document-engineering": "1.40.5",
     "@powerhousedao/invoice": "2.0.1",
     "@react-pdf/renderer": "4.9.2",
+    "countries-list": "3.4.1",
     "graphql-ws": "6.0.7",
     "lucide-react": "1.92.0"
   },
@@ -100,7 +102,6 @@
     "@powerhousedao/connect-core": "6.3.0-dev.24",
     "@powerhousedao/design-system": "6.3.0-dev.24",
     "@powerhousedao/desktop": "6.3.0-dev.24",
-    "@powerhousedao/document-engineering": "1.40.5",
     "@powerhousedao/host-core": "6.3.0-dev.24",
     "@powerhousedao/ph-cli": "6.3.0-dev.24",
     "@powerhousedao/reactor": "6.3.0-dev.24",

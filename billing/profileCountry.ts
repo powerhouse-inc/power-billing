@@ -2,9 +2,17 @@
  * Country-code mapping and checks for the profile form. The mapping follows
  * the Invoice editor's `getCountryCodeFromName` (from @powerhousedao/invoice
  * 2.0.1, editor-COYd7gGs.js //#region editors/invoice-editor/utils/utils.ts),
- * using the country list shipped by @powerhousedao/document-engineering.
+ * using `countries-list`, the data behind document-engineering's country list
+ * and CountryCodePicker. Imported directly: Connect shares only
+ * document-engineering's top-level entries, so its deep
+ * `scalars/lib/countries.js` path does not resolve in an installed package.
  */
-import { countries } from "@powerhousedao/document-engineering/scalars/lib/countries.js";
+import { countries as countryData } from "countries-list";
+
+const countries = Object.entries(countryData).map(([cca2, country]) => ({
+  cca2,
+  name: country.name,
+}));
 
 /** ISO 3166-1 alpha-2 codes offered by CountryCodeField (excluding AQ). */
 const COUNTRY_CODES = new Set(
