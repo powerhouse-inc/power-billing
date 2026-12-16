@@ -1,5 +1,5 @@
 /**
- * Ticket 07f: a submission enters review only when every selected evidence
+ * A submission enters review only when every selected evidence
  * file is on the organization Switchboard and readable through the
  * published invoice (design 07 D6 step 4). Observed through the resolvers,
  * the fake's evidence map and its host view.
@@ -8,20 +8,19 @@ import { describe, expect, it } from "vitest";
 import type { BillingApiOptions } from "../api.js";
 import { testBillingSigner } from "./billing-signer.js";
 import {
-  ADMIN,
   ALICE,
   BOB,
   DRIVE,
   PAYER,
   REF,
   REVIEWER,
-  TEAM,
   activeTeam,
   advance,
   code,
   ok,
   submitCommand,
 } from "./harness.js";
+import { saveTeam, teamWith } from "./invoice-fixtures.js";
 
 const STALE = 11 * 60_000;
 const DAY = 24 * 3_600_000;
@@ -82,8 +81,20 @@ const sorted = (...addresses: string[]) => [...addresses].sort();
 /** Alice's two evidence files in `submitCommand`. */
 const FILES = [REF(1), REF(2)];
 
-describe("07f: evidence must be on the Switchboard before review", () => {
-  it("bytes present: ISSUED; each ref was checked as the contributor through the new invoice", async () => {
+/** Alice's claim left PUBLISHING: REF(2) is still pending. */
+async function pendingClaim(options: Omit<BillingApiOptions, "now"> = {}) {
+  const t = await team(options);
+  t.documents.evidence.set(REF(2), "pending");
+  expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
+    "EVIDENCE_PENDING",
+  );
+  const [record] = t.records();
+  const phase = () => t.records().find((r) => r.id === record.id)?.phase;
+  return { t, record, phase };
+}
+
+describe("evidence must be on the Switchboard before review", () => {
+  it("issues at once when the bytes are present, each ref checked as the contributor through the new invoice", async () => {
     const t = await team();
     const out = ok(await t.command(ALICE, submitCommand("k1")));
     const { id, documentId } = out.submission!;
@@ -103,7 +114,7 @@ describe("07f: evidence must be on the Switchboard before review", () => {
     expect(await t.reviewQueue(REVIEWER)).toEqual(["INV-005"]);
   });
 
-  it("bytes pending: EVIDENCE_PENDING, kept PUBLISHING and out of review; after the upload the same key → ISSUED", async () => {
+  it("answers EVIDENCE_PENDING while bytes are pending, keeping the claim PUBLISHING and out of review; the same key issues it after the upload", async () => {
     const t = await team();
     t.documents.evidence.set(REF(2), "pending");
     const pending = await t.command(ALICE, submitCommand("k1"));
@@ -118,7 +129,7 @@ describe("07f: evidence must be on the Switchboard before review", () => {
     expect(await t.reviewQueue(REVIEWER)).toEqual([]);
     expect(await t.reviewQueue(PAYER)).toEqual([]);
     expect(ok(await t.workspace(ALICE)).mine).toEqual([]);
-    // While PUBLISHING only the contributor reads it, for the check (D4).
+    // While PUBLISHING only the contributor reads it, for the check.
     expect(t.readers(record.documentId!)).toEqual([ALICE]);
 
     t.documents.evidence.delete(REF(2));
@@ -137,7 +148,7 @@ describe("07f: evidence must be on the Switchboard before review", () => {
     expect(t.documents.documentsOfType("powerhouse/invoice")).toHaveLength(1);
   });
 
-  it("a file that was never uploaded is EVIDENCE_PENDING too", async () => {
+  it("answers EVIDENCE_PENDING for a file that was never uploaded", async () => {
     const t = await team();
     t.documents.evidence.set(REF(1), "missing");
     expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
@@ -146,7 +157,7 @@ describe("07f: evidence must be on the Switchboard before review", () => {
     expect(t.records()[0].phase).toBe("PUBLISHING");
   });
 
-  it("a reference index that catches up within the window publishes on the first call (V4)", async () => {
+  it("publishes on the first call when the reference index catches up within the window", async () => {
     const t = await team();
     t.documents.referenceLag.set(REF(1), 2);
     const out = ok(await t.command(ALICE, submitCommand("k1")));
@@ -154,7 +165,7 @@ describe("07f: evidence must be on the Switchboard before review", () => {
     expect(t.sleeps).toEqual([250, 250]);
   });
 
-  it("bytes that arrive during the window publish on the first call", async () => {
+  it("publishes on the first call when the bytes arrive during the window", async () => {
     const t = await team();
     t.documents.evidence.set(REF(1), "pending");
     t.afterSleep(() => t.documents.evidence.delete(REF(1)));
@@ -163,11 +174,21 @@ describe("07f: evidence must be on the Switchboard before review", () => {
     ).toBe("ISSUED");
   });
 
-  for (const failure of [
-    "AttachmentAccessUnavailable",
-    "AttachmentAccessFailed",
-  ] as const) {
-    it(`${failure}: UNAVAILABLE at once, never published, and the same key finishes later`, async () => {
+  // Regression for finding L3 (review).
+  it("ends the window after a bounded number of passes even when the clock does not move", async () => {
+    const t = await team({ sleep: () => Promise.resolve() });
+    t.documents.evidence.set(REF(2), "pending");
+    expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
+      "EVIDENCE_PENDING",
+    );
+    // ceil(2000 / 250) + 1 passes over the one file still waiting.
+    const pending = t.documents.statCalls.filter((c) => c.includes(REF(2)));
+    expect(pending).toHaveLength(9);
+  });
+
+  it.each(["AttachmentAccessUnavailable", "AttachmentAccessFailed"] as const)(
+    "answers UNAVAILABLE at once on %s, never publishes, and the same key finishes later",
+    async (failure) => {
       const t = await team();
       t.documents.evidence.set(REF(1), failure);
       expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
@@ -187,10 +208,10 @@ describe("07f: evidence must be on the Switchboard before review", () => {
       expect(
         ok(await t.command(ALICE, submitCommand("k1"))).submission!.status,
       ).toBe("ISSUED");
-    });
-  }
+    },
+  );
 
-  it("no evidence: unaffected, no check and no READ row before publish", async () => {
+  it("checks nothing when there is no evidence", async () => {
     const t = await team();
     t.documents.evidence.set(REF(1), "AttachmentAccessUnavailable");
     const out = ok(
@@ -201,83 +222,137 @@ describe("07f: evidence must be on the Switchboard before review", () => {
     expect(t.sleeps).toEqual([]);
   });
 
-  it("a stale pending record is not published by another member's command while its bytes are missing", async () => {
+  it("refuses an evidence ref of any version but v1", async () => {
     const t = await team();
-    t.documents.evidence.set(REF(2), "pending");
-    expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
-      "EVIDENCE_PENDING",
-    );
-    const [record] = t.records();
+    for (const version of ["v0", "v2", "v10"]) {
+      const out = await t.command(
+        ALICE,
+        submitCommand(
+          `k-${version}`,
+          { invoiceNo: `INV-${version}` },
+          {
+            evidence: [
+              {
+                ref: `attachment://${version}:${"a".repeat(64)}`,
+                kind: "baseInvoice",
+                label: "Invoice.pdf",
+              },
+            ],
+          },
+        ),
+      );
+      expect(code(out), version).toBe("INVALID_INPUT");
+      expect(!out.ok && out.error.field, version).toBe("evidence.0.ref");
+    }
+    expect(t.records()).toEqual([]);
+  });
+});
+
+describe("repair of a claim left PUBLISHING", () => {
+  // Regression for findings L2 and M2 (review): repair checks the
+  // contributor's files as the contributor, through forSubject.
+  it("does not publish a stale claim on another member's command while its bytes are missing; once they arrive, repair checks them as the contributor and publishes", async () => {
+    const { t, record, phase } = await pendingClaim();
+    // The submit checked through the caller's own request, not forSubject.
+    expect(t.documents.subjectCalls).toEqual([]);
     advance(STALE);
     ok(await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" })));
-    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
-      "PUBLISHING",
-    );
+    expect(phase()).toBe("PUBLISHING");
     expect(await t.reviewQueue(REVIEWER)).toEqual(["B-1"]);
 
     // Once the bytes are there, the next command's repair publishes it.
     t.documents.evidence.delete(REF(2));
     advance(STALE);
     const before = t.documents.statCalls.length;
+    const beforeSubject = t.documents.subjectCalls.length;
     ok(await t.command(BOB, submitCommand("b2", { invoiceNo: "B-2" })));
-    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
-      "PUBLISHED",
-    );
-    // Repair checked Alice's files as Alice, never as Bob (review L2).
+    expect(phase()).toBe("PUBLISHED");
+    // Repair checked Alice's files as Alice, never as Bob.
     const repairCalls = t.documents.statCalls
       .slice(before)
       .filter((call) => call.endsWith(`@${record.documentId}`));
     expect(repairCalls).toEqual(
       FILES.map((ref) => `${ALICE} ${ref}@${record.documentId}`),
     );
+    expect(t.documents.subjectCalls.slice(beforeSubject)).toEqual(
+      FILES.map((ref) => `${ALICE} ${ref}@${record.documentId}`),
+    );
+    expect(
+      t.documents.subjectCalls.every((call) => call.startsWith(`${ALICE} `)),
+    ).toBe(true);
     expect(t.readers(record.documentId!)).toEqual(
       sorted(ALICE, REVIEWER, PAYER),
     );
   });
 
-  it("ABANDON removes the contributor's PUBLISHING row", async () => {
-    const t = await team();
-    t.documents.evidence.set(REF(2), "pending");
-    await t.command(ALICE, submitCommand("k1"));
-    const [record] = t.records();
+  // Regression for finding B10.
+  it("abandons a claim stale past the reservation, removing the contributor's row before ABANDON_SUBMISSION, and the sweep does not grant it back", async () => {
+    const { t, record, phase } = await pendingClaim();
     expect(t.readers(record.documentId!)).toEqual([ALICE]);
     advance(STALE);
     advance(DAY);
+    const seen: boolean[] = [];
+    t.documents.beforeWorkspaceDispatch = (actions) => {
+      if (actions[0]?.type === "ABANDON_SUBMISSION") {
+        seen.push(t.documents.canHostRead(record.documentId!, ALICE));
+      }
+      return Promise.resolve();
+    };
     ok(await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" })));
-    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
-      "ABANDONED",
-    );
+    expect(seen).toEqual([false]);
+    expect(phase()).toBe("ABANDONED");
     expect(t.readers(record.documentId!)).toEqual([]);
     expect(await t.canFetch(ALICE, record.documentId!, REF(1))).toBe(
       "AttachmentNotFound",
     );
-    // The sweep does not grant it back.
     await t.api.sweep();
     expect(t.readers(record.documentId!)).toEqual([]);
   });
 
-  it("a contributor who loses the role while PUBLISHING loses the row", async () => {
-    const t = await team();
-    t.documents.evidence.set(REF(2), "pending");
-    await t.command(ALICE, submitCommand("k1"));
-    const [record] = t.records();
-    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
-    ok(
-      await t.command(ADMIN, {
-        type: "saveDirectory",
-        directory: {
-          name: "Acme",
-          members: TEAM.map((m) =>
-            m.address === ALICE ? { ...m, roles: ["reviewer"] } : m,
-          ),
-          active: true,
-          revision,
-        },
-      }),
-    );
+  // Regression for finding B10.
+  it("keeps the claim PUBLISHING while the row cannot be revoked; a later command abandons it", async () => {
+    const { t, record, phase } = await pendingClaim();
+    advance(STALE);
+    advance(DAY);
+    t.documents.failPermissionWrites = record.documentId!;
+    await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" }));
+    expect(phase()).toBe("PUBLISHING");
+    t.documents.failPermissionWrites = null;
+    advance(DAY);
+    ok(await t.command(BOB, submitCommand("b2", { invoiceNo: "B-2" })));
+    expect(phase()).toBe("ABANDONED");
     expect(t.readers(record.documentId!)).toEqual([]);
   });
-  it("a repair the host cannot decide (unavailable) abandons after the reservation lifetime (review M1)", async () => {
+
+  // Regression for finding L2 (review).
+  it("drops the row of a contributor who loses the role, never publishes their claim by repair, and abandons it after 24 h", async () => {
+    const { t, phase, record } = await pendingClaim();
+    await saveTeam(t, teamWith(ALICE, ["reviewer"]));
+    expect(t.readers(record.documentId!)).toEqual([]);
+    // The bytes are there, but Alice may no longer read the invoice.
+    t.documents.evidence.delete(REF(2));
+    advance(STALE);
+    ok(await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" })));
+    expect(phase()).toBe("PUBLISHING");
+    advance(DAY);
+    ok(await t.command(BOB, submitCommand("b2", { invoiceNo: "B-2" })));
+    expect(phase()).toBe("ABANDONED");
+  });
+
+  // Regression for finding B11.
+  it("drops the PUBLISHING row when the contributor's app-drive READ is revoked", async () => {
+    const { t, record } = await pendingClaim();
+    expect(t.readers(record.documentId!)).toEqual([ALICE]);
+    t.host.revokeDriveRead(ALICE);
+    await t.api.sweep();
+    expect(t.readers(record.documentId!)).toEqual([]);
+    expect(await t.canFetch(ALICE, record.documentId!, REF(1))).toBe(
+      "AttachmentNotFound",
+    );
+  });
+
+  // Regression for finding M1 (review).
+  it("abandons after the reservation lifetime a repair the host cannot decide", async () => {
     const t = await team();
     t.documents.evidence.set(REF(1), "AttachmentAccessUnavailable");
     expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
@@ -306,7 +381,8 @@ describe("07f: evidence must be on the Switchboard before review", () => {
     ).toBe(false);
   });
 
-  it("a stuck repair backs off, so it cannot take every command's repair budget (review M1)", async () => {
+  // Regression for finding M1 (review).
+  it("backs off a stuck repair, so it cannot take every command's repair budget", async () => {
     const t = await team({ repairsPerCommand: 1 });
     // The oldest claim: the host cannot decide on its evidence.
     t.documents.evidence.set(REF(1), "AttachmentAccessUnavailable");
@@ -337,151 +413,5 @@ describe("07f: evidence must be on the Switchboard before review", () => {
     ok(await t.command(BOB, submitCommand("b2", { invoiceNo: "B-2" })));
     expect(phase(stuck.id)).toBe("PUBLISHING");
     expect(phase(waiting.id)).toBe("PUBLISHED");
-  });
-
-  it("a contributor who lost the role is never published by repair; the claim is abandoned after 24 h (review L2)", async () => {
-    const t = await team();
-    t.documents.evidence.set(REF(2), "pending");
-    await t.command(ALICE, submitCommand("k1"));
-    const [record] = t.records();
-    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
-    ok(
-      await t.command(ADMIN, {
-        type: "saveDirectory",
-        directory: {
-          name: "Acme",
-          members: TEAM.map((m) =>
-            m.address === ALICE ? { ...m, roles: ["reviewer"] } : m,
-          ),
-          active: true,
-          revision,
-        },
-      }),
-    );
-    // The bytes are there, but Alice may no longer read the invoice.
-    t.documents.evidence.delete(REF(2));
-    advance(STALE);
-    ok(await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" })));
-    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
-      "PUBLISHING",
-    );
-    advance(DAY);
-    ok(await t.command(BOB, submitCommand("b2", { invoiceNo: "B-2" })));
-    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
-      "ABANDONED",
-    );
-  });
-
-  it("the window ends after a bounded number of passes even when the clock does not move (review L3)", async () => {
-    const t = await team({ sleep: () => Promise.resolve() });
-    t.documents.evidence.set(REF(2), "pending");
-    expect(code(await t.command(ALICE, submitCommand("k1")))).toBe(
-      "EVIDENCE_PENDING",
-    );
-    // ceil(2000 / 250) + 1 passes over the one file still waiting.
-    const pending = t.documents.statCalls.filter((c) => c.includes(REF(2)));
-    expect(pending).toHaveLength(9);
-  });
-
-  it("the repair checks as the contributor through forSubject, never through a made-up request (review M2)", async () => {
-    const t = await team();
-    t.documents.evidence.set(REF(2), "pending");
-    await t.command(ALICE, submitCommand("k1"));
-    const [record] = t.records();
-    t.documents.evidence.delete(REF(2));
-    advance(STALE);
-    ok(await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" })));
-    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
-      "PUBLISHED",
-    );
-    expect(t.documents.subjectCalls).toEqual(
-      FILES.map((ref) => `${ALICE} ${ref}@${record.documentId}`),
-    );
-  });
-});
-
-// Ticket 23: the audit rows B10, B11 and B6 (billing-api hardening).
-describe("23: the contributor's PUBLISHING row and evidence refs", () => {
-  /** Alice's claim left PUBLISHING with her evidence row, then stale past the reservation. */
-  async function staleClaim() {
-    const t = await team();
-    t.documents.evidence.set(REF(2), "pending");
-    await t.command(ALICE, submitCommand("k1"));
-    const [record] = t.records();
-    expect(t.readers(record.documentId!)).toEqual([ALICE]);
-    advance(STALE);
-    advance(DAY);
-    return { t, record };
-  }
-
-  it("the row is gone before ABANDON_SUBMISSION is dispatched (B10)", async () => {
-    const { t, record } = await staleClaim();
-    const seen: boolean[] = [];
-    t.documents.beforeWorkspaceDispatch = (actions) => {
-      if (actions[0]?.type === "ABANDON_SUBMISSION") {
-        seen.push(t.documents.canHostRead(record.documentId!, ALICE));
-      }
-      return Promise.resolve();
-    };
-    ok(await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" })));
-    expect(seen).toEqual([false]);
-    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
-      "ABANDONED",
-    );
-  });
-
-  it("a row that cannot be revoked keeps the claim PUBLISHING; a later command abandons it (B10)", async () => {
-    const { t, record } = await staleClaim();
-    t.documents.failPermissionWrites = record.documentId!;
-    await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" }));
-    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
-      "PUBLISHING",
-    );
-    t.documents.failPermissionWrites = null;
-    advance(DAY);
-    ok(await t.command(BOB, submitCommand("b2", { invoiceNo: "B-2" })));
-    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
-      "ABANDONED",
-    );
-    expect(t.readers(record.documentId!)).toEqual([]);
-  });
-
-  it("revoking the contributor's app-drive READ drops the PUBLISHING row (B11)", async () => {
-    const t = await team();
-    t.documents.evidence.set(REF(2), "pending");
-    await t.command(ALICE, submitCommand("k1"));
-    const [record] = t.records();
-    expect(t.readers(record.documentId!)).toEqual([ALICE]);
-    t.host.revokeDriveRead(ALICE);
-    await t.api.sweep();
-    expect(t.readers(record.documentId!)).toEqual([]);
-    expect(await t.canFetch(ALICE, record.documentId!, REF(1))).toBe(
-      "AttachmentNotFound",
-    );
-  });
-
-  it("refuses an evidence ref of any version but v1 (B6)", async () => {
-    const t = await team();
-    for (const version of ["v0", "v2", "v10"]) {
-      const out = await t.command(
-        ALICE,
-        submitCommand(
-          `k-${version}`,
-          { invoiceNo: `INV-${version}` },
-          {
-            evidence: [
-              {
-                ref: `attachment://${version}:${"a".repeat(64)}`,
-                kind: "baseInvoice",
-                label: "Invoice.pdf",
-              },
-            ],
-          },
-        ),
-      );
-      expect(code(out), version).toBe("INVALID_INPUT");
-      expect(!out.ok && out.error.field, version).toBe("evidence.0.ref");
-    }
-    expect(t.records()).toEqual([]);
   });
 });
