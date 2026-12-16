@@ -6,14 +6,17 @@
  * the editor's add-on requests (PDF extraction, Request Finance, Safe) are
  * blocked, and the editor's file buttons keep files in the draft's private
  * store (this browser or the personal Switchboard, ADR 0020), never on the
- * organization's host. Right before each write, the draft's drive is checked
- * against the sync remotes as they are then: once it syncs somewhere it must
- * not (a device-only drive with any remote, the personal drive with another
- * host), nothing more is written and the editor closes with the reason. The
- * shell owns the submission confirmation.
+ * organization's host. Right before each write, the draft is checked against
+ * the sync remotes and its parents as they are then: once it could sync
+ * somewhere it must not (a device-only draft added to any drive, the personal
+ * drive syncing with another host), nothing more is written and the editor
+ * closes with the reason. The shell owns the submission confirmation.
  */
 import { isInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
-import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
+import type {
+  InvoiceDocument,
+  InvoiceState,
+} from "@powerhousedao/invoice/document-models/invoice";
 import { Invoice } from "@powerhousedao/invoice/editors";
 import {
   ToolbarRedoButton,
@@ -40,9 +43,10 @@ import {
   DownloadDraftButton,
   DownloadErrorCallout,
 } from "./DownloadDraftButton.js";
+import { resolveLocalReactor } from "./connect-port.js";
 import { useDraftAccess } from "./draft-index.js";
 import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
-import { guardDraftDispatch } from "./guards.js";
+import { createGuardedDraftQueue } from "./guards.js";
 import type { DraftLocation } from "./workspace.js";
 
 export interface DraftEditorProps {
@@ -115,7 +119,7 @@ function GuardedDraft({
 }: DraftEditorProps & {
   embedded: boolean;
   location: DraftLocation;
-  checkWrite: () => string | null;
+  checkWrite: () => Promise<string | null>;
   attachments: AttachmentService | null;
 }) {
   const [document, dispatch] = useDocumentById(id);
@@ -128,10 +132,30 @@ function GuardedDraft({
         : undefined,
     [id, location, attachments],
   );
-  const guarded = useMemo(
-    () => guardDraftDispatch(dispatch, checkWrite),
+  const guardedQueue = useMemo(
+    () => createGuardedDraftQueue(dispatch, checkWrite),
     [dispatch, checkWrite],
   );
+  const guarded = guardedQueue.dispatch;
+  const runHistory = (
+    kind: "undo" | "redo",
+    onError: (message: string) => void,
+  ) => {
+    guardedQueue.run(
+      async () => {
+        const local = resolveLocalReactor();
+        if (local.kind !== "local") {
+          throw new Error(local.reason);
+        }
+        const handle =
+          kind === "undo"
+            ? await local.client.write.undo(id, "global")
+            : await local.client.write.redo(id, "global");
+        await handle.readable;
+      },
+      (error) => onError(error.message),
+    );
+  };
   if (!isInvoiceDocument(document)) {
     return (
       <Notice
@@ -147,12 +171,15 @@ function GuardedDraft({
     <EditorDocumentProvider document={document} dispatch={guarded}>
       <DraftBar
         id={id}
+        document={document}
         embedded={embedded}
         title={title}
         location={location}
         state={state}
         onBack={onBack}
         onSubmit={onSubmit}
+        onUndo={(onError) => runHistory("undo", onError)}
+        onRedo={(onError) => runHistory("redo", onError)}
       />
       {/* Scrolls sideways on narrow screens below the toolbar, so the
           toolbar's sticky position still follows the page scroll (C14). */}
@@ -176,20 +203,26 @@ function GuardedDraft({
 
 function DraftBar({
   id,
+  document,
   embedded,
   title,
   location,
   state,
   onBack,
   onSubmit,
+  onUndo,
+  onRedo,
 }: {
   id: string;
+  document: InvoiceDocument;
   embedded: boolean;
   title: string;
   location: DraftLocation;
   state: InvoiceState;
   onBack: () => void;
   onSubmit: (state: InvoiceState) => Promise<void>;
+  onUndo: (onError: (message: string) => void) => void;
+  onRedo: (onError: (message: string) => void) => void;
 }) {
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -243,8 +276,20 @@ function DraftBar({
         </span>
       </div>
       <div className="bp-actions">
-        <ToolbarUndoButton />
-        <ToolbarRedoButton />
+        <ToolbarUndoButton
+          document={document}
+          onClick={() => {
+            setProblem(null);
+            onUndo(setProblem);
+          }}
+        />
+        <ToolbarRedoButton
+          document={document}
+          onClick={() => {
+            setProblem(null);
+            onRedo(setProblem);
+          }}
+        />
         <DownloadDraftButton id={id} onError={setDownloadError} />
         {!embedded ? (
           <button

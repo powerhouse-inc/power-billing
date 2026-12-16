@@ -90,8 +90,11 @@ function parseJson(raw: string): unknown {
   }
 }
 
+/** The oldest settings, with the device-only drive they named. */
+export type LegacyRecord = WorkspaceRecord & { localDriveId: string | null };
+
 /** The old settings, or null when absent or unreadable (unreadable ones are dropped). */
-export function readLegacyRecord(raw: string | null): WorkspaceRecord | null {
+export function readLegacyRecord(raw: string | null): LegacyRecord | null {
   if (raw === null) return null;
   const parsed = RecordSchema.safeParse(parseJson(raw));
   return parsed.success ? parsed.data : null;
@@ -169,9 +172,8 @@ async function migrate({
     throw new PrivateSpaceRefusal(current.reason, current.recovery);
   }
   if (current.kind === "empty" && (record !== null || links.length > 0)) {
-    await registry.ensureDeviceDrive(account, {
-      preferDriveId: record?.localDriveId ?? null,
-    });
+    // A loose index (ADR 0021); old device drives are not adopted or migrated.
+    await registry.ensureIndex(account);
   }
 
   const settingsUnset =

@@ -348,6 +348,7 @@ export class BillingApiClient {
         },
         body: JSON.stringify(requestBody),
         credentials: "same-origin",
+        referrerPolicy: "no-referrer",
         redirect: "error",
         signal: controller.signal,
       });

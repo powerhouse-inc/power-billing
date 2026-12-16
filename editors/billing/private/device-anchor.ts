@@ -1,45 +1,81 @@
 /**
- * Which private index documents this device created, per account: the trust
- * anchor of the private space (ticket 10 fix).
+ * Which private index documents, loose documents, personal drives and
+ * organization drives this device created or confirmed: the trust anchor of the
+ * private space (ADR 0012, ADR 0021).
  *
- * A Billing Private Index is a document, and a document can arrive by sync
- * with any field values its writer chose. So Billing never decides from a
- * document's own fields which index holds this device's settings. It trusts
- * only the indexes whose ids it wrote here, in this browser's storage, right
- * after creating them on this device. Sync cannot write browser storage, so a
- * planted index is never read, whatever it claims.
- *
- * Only ids are kept here: the settings and links themselves live in the
- * documents (ADR 0012). Settings > Reset retires the account's anchors: they
- * are no longer read, so the next draft starts a new device-only drafts
- * drive, but Billing keeps checking that a retired drive never syncs with the
- * organization's host. Nothing is deleted.
- *
- * The same storage also keeps, for the whole device, the id and host of every
- * organization drive Billing was opened on (M2): a personal Switchboard must
- * never be one of them, whichever organization is open. Only ids and origins
- * are kept, they are never forgotten (not by Reset either), and sync cannot
- * write them.
+ * A Billing Private Index is a document, and a document can arrive by sync or
+ * be modified by another local reactor caller. So Billing never decides trust
+ * or ownership from a document's own fields alone:
+ * - Indexes: only ids written here on creation are read (`v2` loose indexes;
+ *   `v1` anchors from before ADR 0021 are still recognized so opening Billing
+ *   on an old device drive refuses cleanly, though old device drives are not
+ *   migrated).
+ * - Loose drafts and profiles: independently bound per creating account under
+ *   `ph-billing:private-docs:v1:<account>`. Cross-account ownership conflicts
+ *   are rejected before listing, prefill or mutation.
+ * - Confirmed personal drives: remembered device-wide under
+ *   `ph-billing:personal-drives:v1` (drive ids only, no owner details), kept
+ *   through Reset so another account opening that drive refuses instead of
+ *   misclassifying it as an organization drive.
+ * - Organization hosts: remembered device-wide under
+ *   `ph-billing:organization-hosts:v1`, never recording known device or
+ *   personal drives, with provenance-based repair for entries misclassified
+ *   before this guard existed.
  */
 import { z } from "zod";
 import { comparableOrigin } from "./personal-endpoint.js";
 import type { KnownOrganizationHosts } from "./personal-endpoint.js";
 import type { AccountKey } from "./registry.js";
 
+export type OwnedDocumentKind = "draft" | "profile";
+
 export interface DeviceAnchor {
   documentId: string;
-  driveId: string;
+  /**
+   * The device-only drafts drive the index was made in (before ADR 0021);
+   * null for a loose index.
+   */
+  driveId: string | null;
 }
 
 export interface DeviceAnchors {
   /** The indexes this device created for the account and still uses, oldest first. */
   list(account: AccountKey): DeviceAnchor[];
-  /** Active and retired device drives across all accounts are local only. */
+  /** Active and retired device drives (including legacy pre-index drives) across all accounts. */
   isDeviceDrive(driveId: string): boolean;
+  /** Confirmed personal Switchboard drives across all accounts (ids only). */
+  isPersonalDrive(driveId: string): boolean;
+  /** Remembers a confirmed personal drive id device-wide, kept through Reset. */
+  rememberPersonalDrive(driveId: string): void;
+  /**
+   * Repairs a personal drive previously misclassified as an organization drive,
+   * given verified provenance from the account's trusted index. Never removes
+   * the currently active organization drive or its live origins.
+   */
+  repairPersonalDrive(input: {
+    driveId: string;
+    origin?: string | null;
+    activeOrganizationDriveId?: string;
+    activeOrganizationOrigins?: readonly string[];
+  }): void;
   /** The indexes Reset retired: never read again, but their drives stay watched. */
   listRetired(account: AccountKey): DeviceAnchor[];
-  /** Remembers an index this device just created and initialized. */
+  /** Remembers an index this device just created and initialized (v2 key). */
   add(account: AccountKey, anchor: DeviceAnchor): void;
+  /** True when another account's anchors on this device also name `documentId`. */
+  hasConflictingIndex(account: AccountKey, documentId: string): boolean;
+  /** Binds a loose draft or profile created by `account`. Rejects cross-account conflicts. */
+  bindDocument(
+    account: AccountKey,
+    documentId: string,
+    kind: OwnedDocumentKind,
+  ): void;
+  /** True only when `documentId` is bound to `account` (and to no other account). */
+  isOwnedDocument(
+    account: AccountKey,
+    documentId: string,
+    kind: OwnedDocumentKind,
+  ): boolean;
   /** Retires every index the account still uses on this device. */
   retire(account: AccountKey): void;
   /** Every organization drive this device opened Billing on, and its hosts. */
@@ -57,17 +93,54 @@ export type AnchorStorage = Pick<
 >;
 
 const DEVICE_PREFIX = "ph-billing:device-index:v1:";
+const LOOSE_PREFIX = "ph-billing:private-index:v2:";
+const OWNED_DOCS_PREFIX = "ph-billing:private-docs:v1:";
+const LEGACY_WORKSPACE_PREFIX = "ph-billing:private-workspace:v1:";
 
+/** The anchors of indexes made in a device-only drafts drive (before ADR 0021). */
 export function deviceAnchorKey(account: AccountKey): string {
   return DEVICE_PREFIX + account;
+}
+
+/** The anchors of indexes made since ADR 0021: loose documents. */
+export function looseAnchorKey(account: AccountKey): string {
+  return LOOSE_PREFIX + account;
+}
+
+/** Independent per-account ownership bindings for loose drafts and profiles. */
+export function ownedDocumentsKey(account: AccountKey): string {
+  return OWNED_DOCS_PREFIX + account;
 }
 
 /** Device-wide, not per account: a host one account opened is an organization host for all. */
 export const ORGANIZATION_HOSTS_KEY = "ph-billing:organization-hosts:v1";
 
+/** Per-drive origin provenance used to repair misclassified personal drives (M4). */
+const ORGANIZATION_DRIVE_ORIGINS_KEY =
+  "ph-billing:organization-drive-origins:v1";
+
+/** Device-wide confirmed personal drive ids (no owner metadata), kept across Reset. */
+export const PERSONAL_DRIVES_KEY = "ph-billing:personal-drives:v1";
+
 const OrganizationHostsSchema = z.object({
   driveIds: z.array(z.string().min(1)),
   origins: z.array(z.string().min(1)),
+});
+
+const OrganizationDriveOriginsSchema = z.record(
+  z.string().min(1),
+  z.array(z.string().min(1)),
+);
+
+const PersonalDrivesSchema = z.array(z.string().min(1));
+
+const OwnedDocumentsSchema = z.object({
+  drafts: z.array(z.string().min(1)),
+  profiles: z.array(z.string().min(1)),
+});
+
+const LegacyLocalDriveSchema = z.object({
+  localDriveId: z.string().min(1),
 });
 
 function parseOrganizationHosts(raw: string | null): KnownOrganizationHosts {
@@ -80,7 +153,43 @@ function parseOrganizationHosts(raw: string | null): KnownOrganizationHosts {
   }
 }
 
-const AnchorsSchema = z.array(
+function parseDriveOrigins(raw: string | null): Record<string, string[]> {
+  if (raw === null) return {};
+  try {
+    const parsed = OrganizationDriveOriginsSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : {};
+  } catch {
+    return {};
+  }
+}
+
+function parsePersonalDrives(raw: string | null): string[] {
+  if (raw === null) return [];
+  try {
+    const parsed = PersonalDrivesSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
+interface StoredOwnedDocuments {
+  drafts: string[];
+  profiles: string[];
+}
+
+function parseOwnedDocuments(raw: string | null): StoredOwnedDocuments {
+  if (raw === null) return { drafts: [], profiles: [] };
+  try {
+    const parsed = OwnedDocumentsSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : { drafts: [], profiles: [] };
+  } catch {
+    return { drafts: [], profiles: [] };
+  }
+}
+
+/** v1: every index was made in a drive. */
+const DriveAnchorsSchema = z.array(
   z.object({
     documentId: z.string().min(1),
     driveId: z.string().min(1),
@@ -88,12 +197,28 @@ const AnchorsSchema = z.array(
   }),
 );
 
-type StoredAnchor = z.infer<typeof AnchorsSchema>[number];
+/** v2: a loose index (legacy entries may carry an optional driveId). */
+const LooseAnchorsSchema = z.array(
+  z.object({
+    documentId: z.string().min(1),
+    driveId: z.string().min(1).optional(),
+    retired: z.literal(true).optional(),
+  }),
+);
 
-function parse(raw: string | null): StoredAnchor[] {
+interface StoredAnchor {
+  documentId: string;
+  driveId?: string;
+  retired?: true;
+}
+
+function parse(
+  schema: typeof DriveAnchorsSchema | typeof LooseAnchorsSchema,
+  raw: string | null,
+): StoredAnchor[] {
   if (raw === null) return [];
   try {
-    const parsed = AnchorsSchema.safeParse(JSON.parse(raw));
+    const parsed = schema.safeParse(JSON.parse(raw));
     return parsed.success ? parsed.data : [];
   } catch {
     return [];
@@ -101,24 +226,194 @@ function parse(raw: string | null): StoredAnchor[] {
 }
 
 function anchorOf({ documentId, driveId }: StoredAnchor): DeviceAnchor {
-  return { documentId, driveId };
+  return { documentId, driveId: driveId ?? null };
+}
+
+function stored({ documentId, driveId }: DeviceAnchor): StoredAnchor {
+  return driveId === null ? { documentId } : { documentId, driveId };
 }
 
 export function storageDeviceAnchors(storage: AnchorStorage): DeviceAnchors {
-  const read = (account: AccountKey) =>
-    parse(storage.getItem(deviceAnchorKey(account)));
-  return {
-    isDeviceDrive(driveId) {
-      for (let i = 0; i < storage.length; i++) {
-        const key = storage.key(i);
+  const readDrive = (account: AccountKey) =>
+    parse(DriveAnchorsSchema, storage.getItem(deviceAnchorKey(account)));
+  const readLoose = (account: AccountKey) =>
+    parse(LooseAnchorsSchema, storage.getItem(looseAnchorKey(account)));
+  /** v1 first: those indexes are older. */
+  const read = (account: AccountKey) => [
+    ...readDrive(account),
+    ...readLoose(account),
+  ];
+  const readOwned = (account: AccountKey) =>
+    parseOwnedDocuments(storage.getItem(ownedDocumentsKey(account)));
+
+  const retireKey = (key: string, known: StoredAnchor[]) => {
+    if (known.every((entry) => entry.retired)) return;
+    storage.setItem(
+      key,
+      JSON.stringify(
+        known.map((entry) => ({ ...stored(anchorOf(entry)), retired: true })),
+      ),
+    );
+  };
+
+  function isDeviceDrive(driveId: string): boolean {
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (!key) continue;
+      if (key.startsWith(DEVICE_PREFIX)) {
         if (
-          key?.startsWith(DEVICE_PREFIX) &&
-          parse(storage.getItem(key)).some((a) => a.driveId === driveId)
-        )
+          parse(DriveAnchorsSchema, storage.getItem(key)).some(
+            (a) => a.driveId === driveId,
+          )
+        ) {
           return true;
+        }
+      } else if (key.startsWith(LOOSE_PREFIX)) {
+        if (
+          parse(LooseAnchorsSchema, storage.getItem(key)).some(
+            (a) => a.driveId === driveId,
+          )
+        ) {
+          return true;
+        }
+      } else if (key.startsWith(LEGACY_WORKSPACE_PREFIX)) {
+        const raw = storage.getItem(key);
+        if (raw !== null) {
+          try {
+            const parsed = LegacyLocalDriveSchema.safeParse(JSON.parse(raw));
+            if (parsed.success && parsed.data.localDriveId === driveId) {
+              return true;
+            }
+          } catch {
+            // Ignore damaged legacy entries.
+          }
+        }
       }
-      return false;
+    }
+    return false;
+  }
+
+  function isPersonalDrive(driveId: string): boolean {
+    return parsePersonalDrives(storage.getItem(PERSONAL_DRIVES_KEY)).includes(
+      driveId,
+    );
+  }
+
+  function rememberPersonalDrive(driveId: string): void {
+    if (!driveId) return;
+    const known = parsePersonalDrives(storage.getItem(PERSONAL_DRIVES_KEY));
+    if (known.includes(driveId)) return;
+    storage.setItem(PERSONAL_DRIVES_KEY, JSON.stringify([...known, driveId]));
+  }
+
+  function hasConflictingIndex(
+    account: AccountKey,
+    documentId: string,
+  ): boolean {
+    const ownDeviceKey = deviceAnchorKey(account);
+    const ownLooseKey = looseAnchorKey(account);
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (!key || key === ownDeviceKey || key === ownLooseKey) continue;
+      const schema = key.startsWith(DEVICE_PREFIX)
+        ? DriveAnchorsSchema
+        : key.startsWith(LOOSE_PREFIX)
+          ? LooseAnchorsSchema
+          : null;
+      if (
+        schema &&
+        parse(schema, storage.getItem(key)).some(
+          (entry) => entry.documentId === documentId,
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function ownedByOtherAccount(
+    account: AccountKey,
+    documentId: string,
+  ): boolean {
+    const ownKey = ownedDocumentsKey(account);
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith(OWNED_DOCS_PREFIX) || key === ownKey) {
+        continue;
+      }
+      const other = parseOwnedDocuments(storage.getItem(key));
+      if (
+        other.drafts.includes(documentId) ||
+        other.profiles.includes(documentId)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  return {
+    isDeviceDrive,
+    isPersonalDrive,
+    rememberPersonalDrive,
+
+    repairPersonalDrive({
+      driveId,
+      origin = null,
+      activeOrganizationDriveId,
+      activeOrganizationOrigins = [],
+    }) {
+      if (!driveId || driveId === activeOrganizationDriveId) return;
+      rememberPersonalDrive(driveId);
+      const raw = storage.getItem(ORGANIZATION_HOSTS_KEY);
+      if (raw === null) return;
+      const storedHosts = parseOrganizationHosts(raw);
+      const provenance = parseDriveOrigins(
+        storage.getItem(ORGANIZATION_DRIVE_ORIGINS_KEY),
+      );
+      const hadDrive =
+        storedHosts.driveIds.includes(driveId) || driveId in provenance;
+      if (!hadDrive) return;
+
+      const protectedOrigins = new Set(
+        activeOrganizationOrigins
+          .map((url) => comparableOrigin(url))
+          .filter((o): o is string => o !== null),
+      );
+      const removedOrigins = provenance[driveId] ?? [];
+      delete provenance[driveId];
+      const nextDriveIds = storedHosts.driveIds.filter((id) => id !== driveId);
+      const comparablePersonalOrigin = origin ? comparableOrigin(origin) : null;
+      const remainingProvenanceOrigins = new Set<string>(protectedOrigins);
+      for (const list of Object.values(provenance)) {
+        for (const o of list) remainingProvenanceOrigins.add(o);
+      }
+      const nextOrigins = storedHosts.origins.filter((knownOrigin) => {
+        if (remainingProvenanceOrigins.has(knownOrigin)) return true;
+        if (
+          removedOrigins.includes(knownOrigin) ||
+          knownOrigin === comparablePersonalOrigin
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      storage.setItem(
+        ORGANIZATION_HOSTS_KEY,
+        JSON.stringify({ driveIds: nextDriveIds, origins: nextOrigins }),
+      );
+      if (Object.keys(provenance).length > 0) {
+        storage.setItem(
+          ORGANIZATION_DRIVE_ORIGINS_KEY,
+          JSON.stringify(provenance),
+        );
+      } else {
+        storage.removeItem(ORGANIZATION_DRIVE_ORIGINS_KEY);
+      }
     },
+
     list: (account) =>
       read(account)
         .filter((entry) => !entry.retired)
@@ -127,39 +422,94 @@ export function storageDeviceAnchors(storage: AnchorStorage): DeviceAnchors {
       read(account)
         .filter((entry) => entry.retired)
         .map(anchorOf),
+    hasConflictingIndex,
+
     add(account, anchor) {
-      const known = read(account);
-      if (known.some((entry) => entry.documentId === anchor.documentId)) {
+      if (hasConflictingIndex(account, anchor.documentId)) {
+        throw new Error(
+          "This private index is already anchored to another account on this device.",
+        );
+      }
+      if (read(account).some((entry) => entry.documentId === anchor.documentId))
+        return;
+      storage.setItem(
+        looseAnchorKey(account),
+        JSON.stringify([...readLoose(account), stored(anchor)]),
+      );
+    },
+
+    bindDocument(account, documentId, kind) {
+      if (!documentId) return;
+      if (ownedByOtherAccount(account, documentId)) {
+        throw new Error(
+          "This document belongs to another account on this device.",
+        );
+      }
+      const owned = readOwned(account);
+      const list = kind === "draft" ? owned.drafts : owned.profiles;
+      if (list.includes(documentId)) return;
+      const next: StoredOwnedDocuments =
+        kind === "draft"
+          ? { drafts: [...owned.drafts, documentId], profiles: owned.profiles }
+          : { drafts: owned.drafts, profiles: [...owned.profiles, documentId] };
+      storage.setItem(ownedDocumentsKey(account), JSON.stringify(next));
+    },
+
+    isOwnedDocument(account, documentId, kind) {
+      if (!documentId || ownedByOtherAccount(account, documentId)) return false;
+      const owned = readOwned(account);
+      return kind === "draft"
+        ? owned.drafts.includes(documentId)
+        : owned.profiles.includes(documentId);
+    },
+
+    retire(account) {
+      retireKey(deviceAnchorKey(account), readDrive(account));
+      retireKey(looseAnchorKey(account), readLoose(account));
+    },
+
+    organizationHosts() {
+      const { driveIds, origins } = parseOrganizationHosts(
+        storage.getItem(ORGANIZATION_HOSTS_KEY),
+      );
+      return { driveIds, origins };
+    },
+
+    rememberOrganizationDrive({ driveId, origins }) {
+      if (driveId && (isDeviceDrive(driveId) || isPersonalDrive(driveId))) {
         return;
       }
-      storage.setItem(
-        deviceAnchorKey(account),
-        JSON.stringify([...known, anchorOf(anchor)]),
-      );
-    },
-    retire(account) {
-      const known = read(account);
-      if (known.every((entry) => entry.retired)) return;
-      storage.setItem(
-        deviceAnchorKey(account),
-        JSON.stringify(
-          known.map((entry) => ({ ...anchorOf(entry), retired: true })),
-        ),
-      );
-    },
-    organizationHosts: () =>
-      parseOrganizationHosts(storage.getItem(ORGANIZATION_HOSTS_KEY)),
-    rememberOrganizationDrive({ driveId, origins }) {
       const known = parseOrganizationHosts(
         storage.getItem(ORGANIZATION_HOSTS_KEY),
       );
       const driveIds = new Set(known.driveIds);
       const hosts = new Set(known.origins);
-      const before = driveIds.size + hosts.size;
-      if (driveId) driveIds.add(driveId);
+      const normalizedOrigins: string[] = [];
       for (const url of origins) {
         const origin = comparableOrigin(url);
-        if (origin) hosts.add(origin);
+        if (origin) {
+          hosts.add(origin);
+          if (!normalizedOrigins.includes(origin)) {
+            normalizedOrigins.push(origin);
+          }
+        }
+      }
+      const before = driveIds.size + hosts.size;
+      if (driveId) driveIds.add(driveId);
+      if (driveId) {
+        const provenance = parseDriveOrigins(
+          storage.getItem(ORGANIZATION_DRIVE_ORIGINS_KEY),
+        );
+        const existing = new Set(provenance[driveId] ?? []);
+        const prevLen = existing.size;
+        for (const origin of normalizedOrigins) existing.add(origin);
+        if (!(driveId in provenance) || existing.size !== prevLen) {
+          provenance[driveId] = [...existing];
+          storage.setItem(
+            ORGANIZATION_DRIVE_ORIGINS_KEY,
+            JSON.stringify(provenance),
+          );
+        }
       }
       if (driveIds.size + hosts.size === before) return;
       storage.setItem(

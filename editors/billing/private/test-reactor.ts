@@ -1,13 +1,18 @@
 /**
- * Test double of Connect's local reactor for the private space: drives, their
- * invoices, Billing Private Index documents reduced with the real model, and
- * sync remotes, plus this browser's device anchors. Every write is logged in
- * `writes`, by drive. `real-reactor.test.ts` runs the same flows on a real
- * reactor.
+ * Test double of Connect's local reactor for the private space: drives (the
+ * personal drive, old device drives), loose documents in no drive (ADR 0021),
+ * invoices, Billing Private Index and Contributor Profile documents reduced
+ * with the real models, relationships, and sync remotes, plus this browser's
+ * device anchors. Every write is logged in `writes`. `real-reactor.test.ts`
+ * runs the same flows on a real reactor.
  */
-import { createInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
+import {
+  createInvoiceDocument,
+  reducer as invoiceReducer,
+} from "@powerhousedao/invoice/document-models/invoice";
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
-import { storageDeviceAnchors } from "./device-anchor.js";
+import type { Action } from "document-model";
+import { deviceAnchorKey, storageDeviceAnchors } from "./device-anchor.js";
 import {
   ContributorProfile,
   ContributorProfileRefusedError,
@@ -20,10 +25,7 @@ import {
   BillingPrivateIndex,
   PrivateIndexRefusedError,
 } from "./private-index-model.js";
-import type {
-  PrivateIndexAction,
-  PrivateIndexEntry,
-} from "./private-index-model.js";
+import type { PrivateIndexAction } from "./private-index-model.js";
 import { accountKeyFor } from "./registry.js";
 import type { AccountKey } from "./registry.js";
 import type { PrivateStoragePort } from "./workspace.js";
@@ -45,39 +47,59 @@ type ProfileDocument = ReturnType<
   typeof ContributorProfile.utils.createDocument
 >;
 
+/** A stored document: `driveId` is the drive whose "child" link it has, or null. */
+interface Stored<TDoc> {
+  driveId: string | null;
+  doc: TDoc;
+}
+
 export function memoryReactor() {
-  const drives = new Map<string, string[]>([[ORG_DRIVE, []]]);
-  const indexes = new Map<string, { driveId: string; doc: IndexDocument }>();
-  const invoices = new Map<string, { driveId: string; doc: InvoiceDocument }>();
-  const profiles = new Map<string, { driveId: string; doc: ProfileDocument }>();
+  const drives = new Map<string, { extra?: unknown[] }>([[ORG_DRIVE, {}]]);
+  const indexes = new Map<string, Stored<IndexDocument>>();
+  const invoices = new Map<string, Stored<InvoiceDocument>>();
+  const profiles = new Map<string, Stored<ProfileDocument>>();
   const remotes: { driveId: string; url: string | null }[] = [];
   const writes: string[] = [];
   /** Extra parents of a document, beyond the drive it was created in. */
   const extraParents = new Map<string, string[]>();
+  /** Hidden parents (not returned by visible `listParents`, caught by authoritative check). */
+  const hiddenParents = new Map<string, string[]>();
+  /** Documents with a recorded sync status. */
+  const syncingDocuments = new Set<string>();
   let next = 0;
   /** Makes the index write number `call` (from 1) fail, as a rejected job would. */
-  const failures = { executeIndexCall: null as number | null, calls: 0 };
+  const failures = {
+    executeIndexCall: null as number | null,
+    calls: 0,
+  };
+
+  const where = (driveId: string | null) => driveId ?? "loose";
+  const stored = (id: string) =>
+    indexes.get(id) ?? invoices.get(id) ?? profiles.get(id);
+  const inDrive = <T>(map: Map<string, Stored<T>>, driveId: string) =>
+    [...map.entries()].filter(
+      ([, entry]) => entry.driveId === driveId && drives.has(driveId),
+    );
+
+  const visibleParents = (documentId: string): string[] => {
+    const own = stored(documentId)?.driveId;
+    return [...(own ? [own] : []), ...(extraParents.get(documentId) ?? [])];
+  };
+
+  const allParents = (documentId: string): string[] => [
+    ...visibleParents(documentId),
+    ...(hiddenParents.get(documentId) ?? []),
+  ];
 
   const port: PrivateStoragePort = {
     listRemotes: () => remotes,
     driveExists: (driveId) => Promise.resolve(drives.has(driveId)),
-    listParents: (documentId) => {
-      const own =
-        indexes.get(documentId)?.driveId ??
-        invoices.get(documentId)?.driveId ??
-        profiles.get(documentId)?.driveId ??
-        [...drives.entries()].find(([, ids]) => ids.includes(documentId))?.[0];
-      return Promise.resolve([
-        ...(own ? [own] : []),
-        ...(extraParents.get(documentId) ?? []),
-      ]);
-    },
-    createLocalDrive: () => {
-      const id = `local-${++next}`;
-      drives.set(id, []);
-      writes.push(`drive:${id}`);
-      return Promise.resolve(id);
-    },
+    listParents: (documentId) => Promise.resolve(visibleParents(documentId)),
+    hasUnexpectedParent: (documentId, allowedParent) =>
+      Promise.resolve(
+        allParents(documentId).some((parent) => parent !== allowedParent),
+      ),
+    hasSyncStatus: (documentId) => syncingDocuments.has(documentId),
     addRemote: ({ driveId, graphqlEndpoint }) => {
       remotes.push({ driveId, url: graphqlEndpoint });
       return Promise.resolve();
@@ -93,59 +115,57 @@ export function memoryReactor() {
       return Promise.resolve();
     },
     listInvoices: (driveId) =>
+      Promise.resolve(inDrive(invoices, driveId).map(([, { doc }]) => doc)),
+    readInvoices: (ids) =>
       Promise.resolve(
-        (drives.get(driveId) ?? []).map(
-          (id) =>
-            invoices.get(id)?.doc ??
-            ({ header: { id } } as unknown as InvoiceDocument),
-        ),
+        ids.flatMap((id) => {
+          const entry = invoices.get(id);
+          return entry ? [entry.doc] : [];
+        }),
       ),
-    createInvoice: ({ driveId, name, issuer, currency }) => {
-      const driveInvoices = drives.get(driveId);
-      if (!driveInvoices)
-        return Promise.reject(new Error(`no drive ${driveId}`));
-      const base = createInvoiceDocument(
-        issuer || currency
-          ? {
-              global: {
-                ...(issuer ? { issuer } : {}),
-                ...(currency ? { currency } : {}),
-              },
-            }
-          : undefined,
-      );
+    createInvoice: async ({ driveId, name, beforeStore }) => {
+      if (driveId !== null && !drives.has(driveId))
+        throw new Error(`no drive ${driveId}`);
+      const base = createInvoiceDocument();
       const doc: InvoiceDocument = {
         ...base,
         header: { ...base.header, name },
       };
       const id = doc.header.id;
+      if (driveId === null) await beforeStore?.(id);
       invoices.set(id, { driveId, doc });
-      driveInvoices.push(id);
-      writes.push(`invoice:${driveId}`);
-      return Promise.resolve(id);
+      writes.push(`invoice:${where(driveId)}`);
+      return id;
     },
-    listPrivateIndexes: (inDrive) =>
-      Promise.resolve(
-        [...indexes.entries()]
-          .filter(
-            ([, { driveId }]) => driveId === inDrive && drives.has(driveId),
-          )
-          .map(([documentId, { driveId, doc }]): PrivateIndexEntry => ({
-            driveId,
-            documentId,
-            state: doc.state.global,
-          })),
-      ),
-    createPrivateIndex: (driveId) => {
-      if (!drives.has(driveId)) {
-        return Promise.reject(new Error(`no drive ${driveId}`));
+    executeInvoice: (
+      documentId,
+      actions: readonly Action[],
+      allowedParent = null,
+    ) => {
+      const entry = invoices.get(documentId);
+      if (!entry) return Promise.reject(new Error(`no invoice ${documentId}`));
+      if (allParents(documentId).some((parent) => parent !== allowedParent)) {
+        return Promise.reject(new Error("Draft has an unexpected parent."));
       }
+      for (const action of actions) {
+        entry.doc = invoiceReducer(entry.doc, action);
+      }
+      writes.push(`invoice-ops:${where(entry.driveId)}`);
+      return Promise.resolve();
+    },
+    readPrivateIndex: (documentId) => {
+      const entry = indexes.get(documentId);
+      return Promise.resolve(
+        entry ? { documentId, state: entry.doc.state.global } : null,
+      );
+    },
+    createPrivateIndex: () => {
       const id = `index-${++next}`;
       indexes.set(id, {
-        driveId,
+        driveId: null,
         doc: BillingPrivateIndex.utils.createDocument(),
       });
-      writes.push(`index:${driveId}`);
+      writes.push("index:loose");
       return Promise.resolve(id);
     },
     executePrivateIndex: (documentId, actions) => {
@@ -160,39 +180,51 @@ export function memoryReactor() {
         const error = entry.doc.operations.global.at(-1)?.error;
         if (error) return Promise.reject(new PrivateIndexRefusedError(error));
       }
-      writes.push(`index-ops:${entry.driveId}`);
+      writes.push(`index-ops:${where(entry.driveId)}`);
       return Promise.resolve();
     },
-    listProfiles: (inDrive) =>
+    listProfiles: (driveId) =>
       Promise.resolve(
-        [...profiles.entries()]
-          .filter(
-            ([, { driveId }]) => driveId === inDrive && drives.has(driveId),
-          )
-          .map(([documentId, { driveId, doc }]): ContributorProfileEntry => ({
+        inDrive(profiles, driveId).map(
+          ([documentId, { doc }]): ContributorProfileEntry => ({
             driveId,
             documentId,
             state: doc.state.global,
-          })),
+          }),
+        ),
       ),
-    createProfile: (driveId) => {
-      if (!drives.has(driveId)) {
-        return Promise.reject(new Error(`no drive ${driveId}`));
+    readProfiles: (ids) =>
+      Promise.resolve(
+        ids.flatMap((documentId): ContributorProfileEntry[] => {
+          const entry = profiles.get(documentId);
+          return entry
+            ? [{ driveId: null, documentId, state: entry.doc.state.global }]
+            : [];
+        }),
+      ),
+    createProfile: async ({ driveId, beforeStore }) => {
+      if (driveId !== null && !drives.has(driveId)) {
+        throw new Error(`no drive ${driveId}`);
       }
       const id = `profile-${++next}`;
+      if (driveId === null) await beforeStore?.(id);
       profiles.set(id, {
         driveId,
         doc: ContributorProfile.utils.createDocument(),
       });
-      writes.push(`profile:${driveId}`);
-      return Promise.resolve(id);
+      writes.push(`profile:${where(driveId)}`);
+      return id;
     },
     executeProfile: (
       documentId,
       actions: readonly ContributorProfileAction[],
+      allowedParent = null,
     ) => {
       const entry = profiles.get(documentId);
       if (!entry) return Promise.reject(new Error(`no profile ${documentId}`));
+      if (allParents(documentId).some((parent) => parent !== allowedParent)) {
+        return Promise.reject(new Error("Profile has an unexpected parent."));
+      }
       for (const action of actions) {
         entry.doc = ContributorProfile.reducer(entry.doc, action);
         const error = entry.doc.operations.global.at(-1)?.error;
@@ -200,16 +232,18 @@ export function memoryReactor() {
           return Promise.reject(new ContributorProfileRefusedError(error));
         }
       }
-      writes.push(`profile-ops:${entry.driveId}`);
+      writes.push(`profile-ops:${where(entry.driveId)}`);
       return Promise.resolve();
     },
   };
 
   function plantProfile(
-    driveId: string,
+    driveId: string | null,
     actions: ContributorProfileAction[],
   ): string {
-    if (!drives.has(driveId)) drives.set(driveId, []);
+    if (driveId !== null && !drives.has(driveId)) {
+      drives.set(driveId, {});
+    }
     const id = `planted-profile-${++next}`;
     let doc = ContributorProfile.utils.createDocument();
     for (const action of actions) {
@@ -219,9 +253,25 @@ export function memoryReactor() {
     return id;
   }
 
-  /** Puts an index straight into a drive, as another device or host might. */
-  function plantIndex(driveId: string, actions: PrivateIndexAction[]): string {
-    if (!drives.has(driveId)) drives.set(driveId, []);
+  /** Puts an invoice straight into a drive (or loose), as old code or sync might. */
+  function plantInvoice(driveId: string | null, name = "Planted"): string {
+    if (driveId !== null && !drives.has(driveId)) {
+      drives.set(driveId, {});
+    }
+    const base = createInvoiceDocument();
+    const doc: InvoiceDocument = { ...base, header: { ...base.header, name } };
+    invoices.set(doc.header.id, { driveId, doc });
+    return doc.header.id;
+  }
+
+  /** Puts an index straight into a drive (or loose), as another device or host might. */
+  function plantIndex(
+    driveId: string | null,
+    actions: PrivateIndexAction[],
+  ): string {
+    if (driveId !== null && !drives.has(driveId)) {
+      drives.set(driveId, {});
+    }
     const id = `planted-${++next}`;
     let doc = BillingPrivateIndex.utils.createDocument();
     for (const action of actions)
@@ -232,10 +282,11 @@ export function memoryReactor() {
 
   /**
    * An index this device created earlier: initialized for `account`, then
-   * `then`, and anchored in this browser's storage.
+   * `then`, and anchored in this browser's storage. Also binds any loose
+   * drafts/profiles recorded in `then` to `account`.
    */
   function ownIndex(
-    driveId: string,
+    driveId: string | null,
     account: AccountKey,
     then: PrivateIndexAction[] = [],
     at = "2026-12-15T12:00:00.000Z",
@@ -244,8 +295,59 @@ export function memoryReactor() {
       BillingPrivateIndex.actions.initializeIndex({ account, at }),
       ...then,
     ]);
-    anchors.add(account, { documentId: id, driveId });
+    if (driveId === null) {
+      anchors.add(account, { documentId: id, driveId: null });
+      const state = indexes.get(id)?.doc.state.global;
+      for (const draftId of state?.draftIds ?? []) {
+        anchors.bindDocument(account, draftId, "draft");
+      }
+      for (const profileId of state?.profileIds ?? []) {
+        anchors.bindDocument(account, profileId, "profile");
+      }
+    } else {
+      const key = deviceAnchorKey(account);
+      const known = JSON.parse(storage.getItem(key) ?? "[]") as unknown[];
+      storage.setItem(
+        key,
+        JSON.stringify([...known, { documentId: id, driveId }]),
+      );
+    }
     return id;
+  }
+
+  /**
+   * A legacy device-only drafts drive from before ADR 0021: its anchored
+   * index, `drafts` invoices and, when asked, a profile.
+   */
+  function oldDeviceDrive(
+    account: AccountKey,
+    {
+      driveId = `old-drive-${++next}`,
+      drafts = 1,
+      profile = false,
+      then = [],
+    }: {
+      driveId?: string;
+      drafts?: number;
+      profile?: boolean;
+      then?: PrivateIndexAction[];
+    } = {},
+  ) {
+    drives.set(driveId, {});
+    const indexId = ownIndex(driveId, account, then);
+    const draftIds = Array.from({ length: drafts }, (_, i) =>
+      plantInvoice(driveId, `Old draft ${i + 1}`),
+    );
+    const profileId = profile
+      ? plantProfile(driveId, [
+          ContributorProfile.actions.saveProfile({
+            name: "Old Alice",
+            currency: "EUR",
+            at: "2026-12-15T12:00:00.000Z",
+          }),
+        ])
+      : null;
+    return { driveId, indexId, draftIds, profileId };
   }
 
   function indexState(documentId: string) {
@@ -266,6 +368,25 @@ export function memoryReactor() {
     ]);
   }
 
+  /** Adds a hidden parent invisible to `listParents` (caught by `hasUnexpectedParent`). */
+  function addHiddenParent(documentId: string, driveId: string): void {
+    hiddenParents.set(documentId, [
+      ...(hiddenParents.get(documentId) ?? []),
+      driveId,
+    ]);
+  }
+
+  function removeParent(documentId: string, driveId: string): void {
+    extraParents.set(
+      documentId,
+      (extraParents.get(documentId) ?? []).filter((id) => id !== driveId),
+    );
+    hiddenParents.set(
+      documentId,
+      (hiddenParents.get(documentId) ?? []).filter((id) => id !== driveId),
+    );
+  }
+
   /** Removes a sync remote outside Billing (Connect's drive settings). */
   function dropRemotes(driveId: string): void {
     remotes.splice(
@@ -275,13 +396,22 @@ export function memoryReactor() {
     );
   }
 
+  /** Every drive this reactor holds, the organization drive included. */
+  function driveIds(): string[] {
+    return [...drives.keys()];
+  }
+
   return {
     port,
     anchors,
     storage,
     dropRemotes,
     addParent,
+    addHiddenParent,
+    removeParent,
+    syncingDocuments,
     drives,
+    driveIds,
     indexes,
     invoices,
     profiles,
@@ -289,7 +419,9 @@ export function memoryReactor() {
     writes,
     failures,
     plantIndex,
+    plantInvoice,
     ownIndex,
+    oldDeviceDrive,
     indexState,
     plantProfile,
   };

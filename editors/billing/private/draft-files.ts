@@ -198,21 +198,110 @@ export function createDeviceAttachmentService(
   };
 }
 
-/** Runs `checkWrite` before every call; a problem refuses the call. */
+function abortedError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) return reason;
+  if (typeof reason === "string" && reason.trim()) return new Error(reason);
+  return new Error("Private draft file transfer was cancelled.");
+}
+
+function combineSignals(
+  a?: AbortSignal,
+  b?: AbortSignal,
+): { signal?: AbortSignal; cleanup: () => void } {
+  if (!a) return { signal: b, cleanup: () => undefined };
+  if (!b) return { signal: a, cleanup: () => undefined };
+  const controller = new AbortController();
+  const forwardA = () => controller.abort(abortedError(a));
+  const forwardB = () => controller.abort(abortedError(b));
+  if (a.aborted) {
+    forwardA();
+    return { signal: controller.signal, cleanup: () => undefined };
+  }
+  if (b.aborted) {
+    forwardB();
+    return { signal: controller.signal, cleanup: () => undefined };
+  }
+  a.addEventListener("abort", forwardA, { once: true });
+  b.addEventListener("abort", forwardB, { once: true });
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      a.removeEventListener("abort", forwardA);
+      b.removeEventListener("abort", forwardB);
+    },
+  };
+}
+
+/**
+ * Runs `checkWrite` before every call AND immediately before committing bytes
+ * in a reserved upload's `send`. When `options.signal` aborts (access closed
+ * or session ended), pending calls and in-flight sends are cancelled (M7).
+ */
 export function withWriteCheck(
   service: AttachmentService,
-  checkWrite: () => string | null,
+  checkWrite: () => string | null | Promise<string | null>,
+  options?: { signal?: AbortSignal },
 ): AttachmentService {
-  const checked = <T>(run: () => Promise<T>): Promise<T> => {
-    const problem = checkWrite();
-    return problem === null ? run() : Promise.reject(new Error(problem));
+  const accessSignal = options?.signal;
+  const ensureAllowed = async (callSignal?: AbortSignal): Promise<void> => {
+    if (accessSignal?.aborted) throw abortedError(accessSignal);
+    if (callSignal?.aborted) throw abortedError(callSignal);
+    const problem = await checkWrite();
+    if (problem !== null) throw new Error(problem);
+    if (accessSignal?.aborted) throw abortedError(accessSignal);
+    if (callSignal?.aborted) throw abortedError(callSignal);
+  };
+  const checked = async <T>(
+    run: (signal?: AbortSignal) => Promise<T>,
+    callSignal?: AbortSignal,
+  ): Promise<T> => {
+    await ensureAllowed(callSignal);
+    const { signal, cleanup } = combineSignals(accessSignal, callSignal);
+    try {
+      return await run(signal);
+    } finally {
+      cleanup();
+    }
   };
   return {
-    reserve: (options) => checked(() => service.reserve(options)),
-    stat: (ref, options) => checked(() => service.stat(ref, options)),
-    get: (ref, options) => checked(() => service.get(ref, options)),
-    getDownloadTarget: (ref, options) =>
-      checked(() => service.getDownloadTarget(ref, options)),
+    async reserve(reserveOptions) {
+      const upload = await checked(() => service.reserve(reserveOptions));
+      return {
+        ...upload,
+        send: (data, sendOptions) =>
+          checked(
+            (signal) =>
+              upload.send(
+                data,
+                signal ? { ...sendOptions, signal } : sendOptions,
+              ),
+            sendOptions?.signal,
+          ),
+      };
+    },
+    stat: (ref, statOptions) => checked(() => service.stat(ref, statOptions)),
+    get: (ref, getOptions) => {
+      const callSignal =
+        getOptions instanceof AbortSignal ? getOptions : getOptions?.signal;
+      return checked((signal) => {
+        if (!signal) return service.get(ref, getOptions);
+        const nextOptions =
+          getOptions instanceof AbortSignal
+            ? signal
+            : { ...getOptions, signal };
+        return service.get(ref, nextOptions);
+      }, callSignal);
+    },
+    getDownloadTarget: (ref, targetOptions) =>
+      checked(
+        (signal) =>
+          service.getDownloadTarget(
+            ref,
+            signal ? { ...targetOptions, signal } : targetOptions,
+          ),
+        targetOptions.signal,
+      ),
   };
 }
 
@@ -223,7 +312,8 @@ export function withWriteCheck(
 export function createPersonalAttachmentService(input: {
   origin: string;
   getToken: TokenProvider;
-  checkWrite: () => string | null;
+  checkWrite: () => string | null | Promise<string | null>;
+  signal?: AbortSignal;
   fetchImpl?: OrgAttachmentFetch;
 }): AttachmentService {
   return withWriteCheck(
@@ -233,6 +323,7 @@ export function createPersonalAttachmentService(input: {
       ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
     }),
     input.checkWrite,
+    { signal: input.signal },
   );
 }
 

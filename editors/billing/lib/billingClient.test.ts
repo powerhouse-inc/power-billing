@@ -476,4 +476,21 @@ describe("BillingApiClient", () => {
       expect(shouldClearWorkspaceOnError(code, source)).toBe(clears);
     },
   );
+
+  it("sets no-referrer on Billing API requests so URL query params never leak in Referer headers (L2)", async () => {
+    const calls: RequestInit[] = [];
+    const client = new BillingApiClient({
+      endpoint: "https://org.example/graphql/billing-api",
+      getToken: () => Promise.resolve("tok"),
+      fetchImpl: (_url, init) => {
+        calls.push(init);
+        return Promise.resolve(
+          jsonResponse({ data: { billingWorkspace: null } }),
+        );
+      },
+    });
+    await client.fetchWorkspace("drive-1");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.referrerPolicy).toBe("no-referrer");
+  });
 });

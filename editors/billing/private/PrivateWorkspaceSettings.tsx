@@ -76,7 +76,7 @@ export function PrivateWorkspaceSettings({ model }: { model: SettingsModel }) {
         <LockKeyhole className="bp-icon" aria-hidden />
         <span>
           Only submission copies go to finance. Your organization stays
-          connected separately and is never given your private drive's address.
+          connected separately and never receives your private space.
         </span>
       </p>
       <p className="bp-muted">{SHARED_COMPUTER_NOTE}</p>
@@ -125,9 +125,8 @@ function RefusedPanel({
           <p className="bp-muted">
             Only a change in Connect ends this, as the message above says.
             Billing checks again whenever a sync changes, and on reload.
-            Resetting is turned off while a drive syncs with the organization's
-            host, because it would hide this warning while that drive keeps
-            syncing.
+            Resetting is turned off here, because it would hide this warning
+            while your private documents can still sync.
           </p>
           {view.account !== null && (
             <div className="bp-row">
@@ -145,10 +144,10 @@ function RefusedPanel({
               ? "Disconnecting stops syncing your personal drive on this device. "
               : null}
             Resetting forgets this device's private-draft settings for your
-            account. If Billing cannot use your device-only drafts drive, the
-            next draft starts a new one: drafts in the old drive stay in
-            Connect, but Billing no longer lists them or their submission links.
-            Nothing is deleted.
+            account. The next draft starts a new private space on this device.
+            Older drafts stay on this device until you clear site data, but
+            Billing no longer lists them or their submission links. Nothing is
+            deleted.
           </p>
           <div className="bp-row">
             {canDisconnect && (
@@ -337,10 +336,10 @@ function ResetSection({ model }: { model: SettingsModel }) {
       </h3>
       <p className="bp-muted">
         Reset forgets this device's private-draft settings for your account and
-        starts a fresh device-only space. Drafts in the old space stay in
-        Connect, but Billing no longer lists them or their submission links.
-        Nothing is deleted. Download any draft as .phd first if you want a
-        backup.
+        starts a fresh device-only space. Drafts in the old space stay on this
+        device until you clear site data, but Billing no longer lists them or
+        their submission links. Nothing is deleted. Download any draft as .phd
+        first if you want a backup.
       </p>
       {confirming ? (
         <div className="bp-row" role="group" aria-label="Confirm reset">

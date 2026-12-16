@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   browserDeviceAnchors,
   deviceAnchorKey,
+  looseAnchorKey,
   ORGANIZATION_HOSTS_KEY,
   storageDeviceAnchors,
 } from "./device-anchor.js";
@@ -23,9 +24,10 @@ describe("device anchors", () => {
       { documentId: "i1", driveId: "d1" },
       { documentId: "i2", driveId: "d2" },
     ]);
-    expect(storage.items.get(deviceAnchorKey(alice))).toBe(
+    expect(storage.items.get(looseAnchorKey(alice))).toBe(
       JSON.stringify(anchors.list(alice)),
     );
+    expect(storage.items.has(deviceAnchorKey(alice))).toBe(false);
     anchors.retire(alice);
     expect(anchors.list(alice)).toEqual([]);
     expect(anchors.listRetired(alice)).toEqual([
@@ -36,13 +38,59 @@ describe("device anchors", () => {
     expect(anchors.listRetired(bob)).toEqual([]);
     // A retired index is never anchored again, and a second Reset changes nothing.
     anchors.add(alice, { documentId: "i1", driveId: "d1" });
-    const before = storage.items.get(deviceAnchorKey(alice));
+    const before = storage.items.get(looseAnchorKey(alice));
     anchors.retire(alice);
-    expect(storage.items.get(deviceAnchorKey(alice))).toBe(before);
+    expect(storage.items.get(looseAnchorKey(alice))).toBe(before);
     expect(anchors.list(alice)).toEqual([]);
     anchors.add(alice, { documentId: "i3", driveId: "d3" });
     expect(anchors.list(alice)).toEqual([{ documentId: "i3", driveId: "d3" }]);
     expect(anchors.listRetired(alice)).toHaveLength(2);
+  });
+
+  it("reads the old drive anchors first, keeps new loose anchors under their own key, and an old tab's rewrite never drops them (ADR 0021)", () => {
+    const storage = memoryStorage({
+      [deviceAnchorKey(alice)]: JSON.stringify([
+        { documentId: "old", driveId: "old-drive" },
+      ]),
+    });
+    const anchors = storageDeviceAnchors(storage);
+    anchors.add(alice, { documentId: "new", driveId: null });
+    anchors.add(alice, { documentId: "old", driveId: null });
+    expect(anchors.list(alice)).toEqual([
+      { documentId: "old", driveId: "old-drive" },
+      { documentId: "new", driveId: null },
+    ]);
+    // An old tab writes the v1 key the way old code did.
+    storage.setItem(
+      deviceAnchorKey(alice),
+      JSON.stringify([
+        { documentId: "old", driveId: "old-drive" },
+        { documentId: "old-tab", driveId: "tab-drive" },
+      ]),
+    );
+    expect(anchors.list(alice).map((a) => a.documentId)).toEqual([
+      "old",
+      "old-tab",
+      "new",
+    ]);
+    expect(anchors.isDeviceDrive("tab-drive")).toBe(true);
+    expect(anchors.isDeviceDrive("old-drive")).toBe(true);
+    expect(anchors.isDeviceDrive("other")).toBe(false);
+    anchors.retire(alice);
+    expect(anchors.list(alice)).toEqual([]);
+    expect(anchors.listRetired(alice)).toHaveLength(3);
+    // A retired drive is still recognised: Billing never opens on it.
+    expect(anchors.isDeviceDrive("tab-drive")).toBe(true);
+  });
+
+  it("records the old drive a loose index adopted, and recognises it", () => {
+    const storage = memoryStorage();
+    const anchors = storageDeviceAnchors(storage);
+    anchors.add(alice, { documentId: "i", driveId: "adopted" });
+    expect(anchors.list(alice)).toEqual([
+      { documentId: "i", driveId: "adopted" },
+    ]);
+    expect(anchors.isDeviceDrive("adopted")).toBe(true);
   });
 
   it.each([
@@ -104,8 +152,8 @@ describe("device anchors", () => {
     const localStorage = memoryStorage();
     vi.stubGlobal("window", { localStorage });
     try {
-      browserDeviceAnchors()?.add(alice, { documentId: "i", driveId: "d" });
-      expect(localStorage.items.has(deviceAnchorKey(alice))).toBe(true);
+      browserDeviceAnchors()?.add(alice, { documentId: "i", driveId: null });
+      expect(localStorage.items.has(looseAnchorKey(alice))).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }

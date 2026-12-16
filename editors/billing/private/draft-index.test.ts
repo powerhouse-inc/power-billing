@@ -5,11 +5,13 @@ import type { DraftEntry } from "./draft-index.js";
 const REASON =
   "Your device-only drafts drive has started syncing with your organization's host (https://org.example).";
 
-function open(writeProblem: (entry: DraftEntry) => string | null) {
+function open(
+  writeProblem: (id: string, entry: DraftEntry) => Promise<string | null>,
+) {
   const onWriteStopped = vi.fn();
   publishDraftIndex({
     kind: "open",
-    drafts: new Map([["d1", { location: "device", driveId: "local-1" }]]),
+    drafts: new Map([["d1", { location: "device", driveId: null }]]),
     writeProblem,
     onWriteStopped,
   });
@@ -21,7 +23,7 @@ describe("draft index (who may open and write a private draft)", () => {
 
   it("opens only listed drafts, and closes every draft with the reason when the space is refused", () => {
     expect(draftAccessOf("d1")).toEqual({ kind: "missing" });
-    open(() => null);
+    open(() => Promise.resolve(null));
     expect(draftAccessOf("d1")).toMatchObject({
       kind: "open",
       location: "device",
@@ -33,52 +35,82 @@ describe("draft index (who may open and write a private draft)", () => {
     expect(draftAccessOf("d1")).toEqual({ kind: "closed", reason: REASON });
   });
 
-  it("checks the drive right before each write, then closes at once and asks for a reload", () => {
-    let remotes: string[] = [];
-    const seen: DraftEntry[] = [];
-    const onWriteStopped = open((entry) => {
-      seen.push(entry);
-      return remotes.includes(entry.driveId) ? REASON : null;
+  it("checks the draft right before each write, then closes at once and asks for a reload", async () => {
+    let parented = false;
+    const seen: [string, DraftEntry][] = [];
+    const onWriteStopped = open((id, entry) => {
+      seen.push([id, entry]);
+      return Promise.resolve(parented ? REASON : null);
     });
     const access = draftAccessOf("d1");
     if (access.kind !== "open") throw new Error("not open");
-    expect(access.checkWrite()).toBeNull();
-    expect(seen).toEqual([{ location: "device", driveId: "local-1" }]);
+    expect(await access.checkWrite()).toBeNull();
+    expect(seen).toEqual([["d1", { location: "device", driveId: null }]]);
 
-    remotes = ["local-1"];
-    expect(access.checkWrite()).toBe(REASON);
+    parented = true;
+    expect(await access.checkWrite()).toBe(REASON);
     expect(onWriteStopped).toHaveBeenCalledTimes(1);
     expect(draftAccessOf("d1")).toEqual({ kind: "closed", reason: REASON });
     // A handler kept from before still refuses, without asking again.
-    expect(access.checkWrite()).toBe(REASON);
+    expect(await access.checkWrite()).toBe(REASON);
     expect(onWriteStopped).toHaveBeenCalledTimes(1);
   });
 
-  it("uses the latest index for a handler kept across a reload", () => {
-    open(() => null);
+  it("fails closed when the check cannot run (ADR 0021)", async () => {
+    const onWriteStopped = open(() => Promise.reject(new Error("no reactor")));
+    const access = draftAccessOf("d1");
+    if (access.kind !== "open") throw new Error("not open");
+    expect(await access.checkWrite()).toMatch(
+      /could not check this draft before saving: no reactor/,
+    );
+    expect(onWriteStopped).toHaveBeenCalledTimes(1);
+    expect(draftAccessOf("d1").kind).toBe("closed");
+  });
+
+  it("asks the newest index when the space was reloaded during a check", async () => {
+    let release: (value: string | null) => void = () => undefined;
+    open(() => new Promise((resolve) => (release = resolve)));
+    const access = draftAccessOf("d1");
+    if (access.kind !== "open") throw new Error("not open");
+    const pending = access.checkWrite();
+    publishDraftIndex({
+      kind: "open",
+      drafts: new Map(),
+      writeProblem: () => Promise.resolve(null),
+      onWriteStopped: () => undefined,
+    });
+    release(null);
+    expect(await pending).toMatch(/no longer in your private workspace/);
+  });
+
+  it("uses the latest index for a handler kept across a reload", async () => {
+    open(() => Promise.resolve(null));
     const access = draftAccessOf("d1");
     if (access.kind !== "open") throw new Error("not open");
     publishDraftIndex({
       kind: "open",
       drafts: new Map(),
-      writeProblem: () => null,
+      writeProblem: () => Promise.resolve(null),
       onWriteStopped: () => undefined,
     });
-    expect(access.checkWrite()).toMatch(/no longer in your private workspace/);
+    expect(await access.checkWrite()).toMatch(
+      /no longer in your private workspace/,
+    );
     publishDraftIndex(null);
-    expect(access.checkWrite()).toMatch(/still loading/);
+    expect(await access.checkWrite()).toMatch(/still loading/);
   });
 
-  it("gives an open draft the private store for its files, with its own write check (ADR 0020)", () => {
+  it("gives an open draft the private store for its files, with its own write check (ADR 0020)", async () => {
     const store = { name: "device store" };
     const attachmentsFor = vi.fn(
-      (_entry: DraftEntry, _check: () => string | null) => store as never,
+      (_entry: DraftEntry, _check: () => Promise<string | null>) =>
+        store as never,
     );
     let problem: string | null = null;
     publishDraftIndex({
       kind: "open",
-      drafts: new Map([["d1", { location: "device", driveId: "local-1" }]]),
-      writeProblem: () => problem,
+      drafts: new Map([["d1", { location: "device", driveId: null }]]),
+      writeProblem: () => Promise.resolve(problem),
       onWriteStopped: vi.fn(),
       attachmentsFor,
     });
@@ -87,14 +119,14 @@ describe("draft index (who may open and write a private draft)", () => {
     expect(access.attachments).toBe(store);
     expect(attachmentsFor.mock.calls[0]?.[0]).toEqual({
       location: "device",
-      driveId: "local-1",
+      driveId: null,
     });
     const check = attachmentsFor.mock.calls[0][1];
-    expect(check()).toBeNull();
+    expect(await check()).toBeNull();
     problem = REASON;
-    expect(check()).toBe(REASON);
+    expect(await check()).toBe(REASON);
     // Without a store the draft has none, so the guard keeps refusing.
-    open(() => null);
+    open(() => Promise.resolve(null));
     const plain = draftAccessOf("d1");
     expect(plain.kind === "open" ? plain.attachments : "closed").toBeNull();
   });

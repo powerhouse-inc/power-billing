@@ -111,13 +111,13 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       links: [],
       privateDriveIds: [],
       retiredDriveIds: [],
+      looseDocumentIds: [],
       indexDocumentIds: [],
       profile: null,
       profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
-        localDriveId: "local-1",
         personal: null,
         destination: "device",
       },
@@ -190,13 +190,13 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       links: [],
       privateDriveIds: [],
       retiredDriveIds: [],
+      looseDocumentIds: [],
       indexDocumentIds: [],
       profile: null,
       profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
-        localDriveId: "local-1",
         personal: null,
         destination: "device",
       },
@@ -255,13 +255,13 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       links: [],
       privateDriveIds: [],
       retiredDriveIds: [],
+      looseDocumentIds: [],
       indexDocumentIds: [],
       profile: null,
       profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
-        localDriveId: "local-1",
         personal: null,
         destination: "device",
       },
@@ -290,13 +290,13 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       links: [],
       privateDriveIds: [],
       retiredDriveIds: [],
+      looseDocumentIds: [],
       indexDocumentIds: [],
       profile: null,
       profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
-        localDriveId: "local-1",
         personal: null,
         destination: "device",
       },
@@ -322,13 +322,13 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       links: [],
       privateDriveIds: [],
       retiredDriveIds: [],
+      looseDocumentIds: [],
       indexDocumentIds: [],
       profile: null,
       profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
-        localDriveId: "local-1",
         personal: PERSONAL_RECORD,
         destination: "personal",
       },
@@ -381,13 +381,13 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       links: [],
       privateDriveIds: [],
       retiredDriveIds: [],
+      looseDocumentIds: [],
       indexDocumentIds: [],
       profile: null,
       profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
-        localDriveId: "local-1",
         personal: PERSONAL_RECORD,
         destination: "personal",
       },
@@ -451,12 +451,13 @@ describe("PrivateWorkspaceSettings when private drafts are closed", () => {
     expect(mounted.container.textContent).toContain("Closed for a reason.");
   });
 
-  it("offers only Reset when Reset helps, and says older drafts stay in Connect but drop out of Billing (L-d)", async () => {
+  it("offers only Reset when Reset helps, and says older drafts stay on this device but drop out of Billing (L-d)", async () => {
     const model = makeModel(refused("reset"));
     mounted = mountReact(<PrivateWorkspaceSettings model={model} />);
     expect(buttons(mounted)).toEqual(["Reset this device's settings"]);
     const text = mounted.container.textContent;
-    expect(text).toContain("drafts in the old drive stay in Connect");
+    expect(text).toContain("Older drafts stay on this device");
+    expect(text).not.toMatch(/private drive|drafts drive/i);
     expect(text).toContain("no longer lists them or their submission links");
     await act(async () => {
       mounted?.container.findOne((el) => el.tagName === "BUTTON")?.click();
@@ -511,13 +512,13 @@ describe("PrivateWorkspaceSettings Reset and copy (ticket 22)", () => {
     links: [],
     privateDriveIds: [],
     retiredDriveIds: [],
+    looseDocumentIds: [],
     indexDocumentIds: [],
     profile: null,
     profileDocumentIds: [],
     account: ACCOUNT,
     record: {
       version: 1,
-      localDriveId: "local-1",
       personal: null,
       destination: "device",
     },

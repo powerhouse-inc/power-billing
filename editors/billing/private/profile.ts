@@ -2,7 +2,9 @@
  * Turns a saved private profile into the Invoice v2 issuer shape, for
  * prefilling a new private draft only. Existing drafts are never changed.
  */
+import { actions as invoiceActions } from "@powerhousedao/invoice/document-models/invoice";
 import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
+import type { Action } from "document-model";
 import { isEmptyContributorProfile } from "../../../billing/contributorProfile.js";
 import type {
   ContributorProfileAddress,
@@ -142,4 +144,107 @@ export function profileToInvoiceIssuer(
         ? { bank: bankRouting, wallet: walletRouting }
         : null,
   };
+}
+
+/**
+ * Turns profile issuer and default currency into invoice actions so a new
+ * private draft can be created empty, checked for isolation, and then
+ * prefilled through the guarded write path (ADR 0021).
+ */
+export function profilePrefillActions(
+  issuer: InvoiceIssuer | null | undefined,
+  currency: string | null | undefined,
+): Action[] {
+  const out: Action[] = [];
+  if (issuer) {
+    const id = issuer.id?.taxId ?? issuer.id?.corpRegId ?? null;
+    const addr = issuer.address;
+    const contact = issuer.contactInfo;
+    const hasBasic =
+      id !== null ||
+      issuer.name !== null ||
+      issuer.country !== null ||
+      addr !== null ||
+      contact !== null;
+    if (hasBasic) {
+      out.push(
+        invoiceActions.editIssuer({
+          ...(id !== null ? { id } : {}),
+          ...(issuer.name !== null ? { name: issuer.name } : {}),
+          ...(issuer.country !== null ? { country: issuer.country } : {}),
+          ...(addr
+            ? {
+                streetAddress: addr.streetAddress,
+                extendedAddress: addr.extendedAddress,
+                city: addr.city,
+                postalCode: addr.postalCode,
+                stateProvince: addr.stateProvince,
+                ...(addr.country !== null ? { country: addr.country } : {}),
+              }
+            : {}),
+          ...(contact
+            ? {
+                tel: contact.tel,
+                email: contact.email,
+              }
+            : {}),
+        }),
+      );
+    }
+    const routing = issuer.paymentRouting;
+    if (routing?.bank) {
+      const b = routing.bank;
+      const ib = b.intermediaryBank;
+      out.push(
+        invoiceActions.editIssuerBank({
+          name: b.name,
+          streetAddress: b.address.streetAddress,
+          extendedAddress: b.address.extendedAddress,
+          city: b.address.city,
+          postalCode: b.address.postalCode,
+          country: b.address.country,
+          stateProvince: b.address.stateProvince,
+          ABA: b.ABA,
+          BIC: b.BIC,
+          SWIFT: b.SWIFT,
+          accountNum: b.accountNum,
+          accountType: b.accountType,
+          beneficiary: b.beneficiary,
+          memo: b.memo,
+          ...(ib
+            ? {
+                nameIntermediary: ib.name,
+                streetAddressIntermediary: ib.address.streetAddress,
+                extendedAddressIntermediary: ib.address.extendedAddress,
+                cityIntermediary: ib.address.city,
+                postalCodeIntermediary: ib.address.postalCode,
+                countryIntermediary: ib.address.country,
+                stateProvinceIntermediary: ib.address.stateProvince,
+                ABAIntermediary: ib.ABA,
+                BICIntermediary: ib.BIC,
+                SWIFTIntermediary: ib.SWIFT,
+                accountNumIntermediary: ib.accountNum,
+                accountTypeIntermediary: ib.accountType,
+                beneficiaryIntermediary: ib.beneficiary,
+                memoIntermediary: ib.memo,
+              }
+            : {}),
+        }),
+      );
+    }
+    if (routing?.wallet) {
+      out.push(
+        invoiceActions.editIssuerWallet({
+          rpc: routing.wallet.rpc,
+          chainName: routing.wallet.chainName,
+          chainId: routing.wallet.chainId,
+          address: routing.wallet.address,
+        }),
+      );
+    }
+  }
+  if (currency) {
+    out.push(invoiceActions.editInvoice({ currency }));
+  }
+  return out;
 }

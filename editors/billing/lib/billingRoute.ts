@@ -69,6 +69,107 @@ const POLICIES_TAB = "policies";
 const CHANGES_TAB = "changes";
 const ROLE_PERMISSIONS_TAB = "role-permissions";
 
+const HANDLE_PREFIX = "h-";
+const DRAFT_HANDLES_STORAGE_KEY = "ph-billing:draft-route-handles:v1";
+
+/**
+ * Device/session-local opaque route handles so raw private draft document ids
+ * never appear in URL query strings or same-origin Referer headers (L2).
+ */
+const memoryHandleToDraft = new Map<string, string>();
+const memoryDraftToHandle = new Map<string, string>();
+
+function sessionHandleStorage(): Pick<Storage, "getItem" | "setItem"> | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function loadStoredHandles(): Record<string, string> {
+  const storage = sessionHandleStorage();
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(DRAFT_HANDLES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+      return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string" && k.startsWith(HANDLE_PREFIX) && v.trim()) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredHandles(entries: Record<string, string>): void {
+  const storage = sessionHandleStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(DRAFT_HANDLES_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    // Storage full or disabled: memory map still works for this tab.
+  }
+}
+
+function newOpaqueHandle(): string {
+  const bytes = new Uint8Array(12);
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.getRandomValues === "function"
+  ) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return (
+    HANDLE_PREFIX +
+    Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")
+  );
+}
+
+function handleForDraftId(draftId: string): string {
+  const cached = memoryDraftToHandle.get(draftId);
+  if (cached) return cached;
+  const stored = loadStoredHandles();
+  for (const [handle, id] of Object.entries(stored)) {
+    memoryHandleToDraft.set(handle, id);
+    memoryDraftToHandle.set(id, handle);
+    if (id === draftId) return handle;
+  }
+  const handle = newOpaqueHandle();
+  memoryHandleToDraft.set(handle, draftId);
+  memoryDraftToHandle.set(draftId, handle);
+  stored[handle] = draftId;
+  saveStoredHandles(stored);
+  return handle;
+}
+
+function draftIdFromParam(param: string | null): string | null {
+  if (param === null) return null;
+  const cached = memoryHandleToDraft.get(param);
+  if (cached) return cached;
+  const stored = loadStoredHandles();
+  for (const [handle, id] of Object.entries(stored)) {
+    memoryHandleToDraft.set(handle, id);
+    memoryDraftToHandle.set(id, handle);
+  }
+  const resolved = memoryHandleToDraft.get(param);
+  if (resolved) return resolved;
+  // An unrecognized opaque handle cannot be resolved to a real draft id.
+  if (param.startsWith(HANDLE_PREFIX)) return null;
+  return param;
+}
+
 function nonEmpty(value: string | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
@@ -135,7 +236,7 @@ export function readBillingRoute(
   search: Readonly<Record<string, string | undefined>>,
 ): BillingRoute {
   const page = PAGES_BY_SLUG.get(search.page ?? "") ?? null;
-  const draftId = nonEmpty(search.draft);
+  const draftId = draftIdFromParam(nonEmpty(search.draft));
   const submissionId = nonEmpty(search.invoice);
   const settings =
     page === "Settings"
@@ -190,7 +291,10 @@ export function billingRouteSearch(
   return {
     page: route.page ? PAGE_SLUGS[route.page] : undefined,
     tab,
-    draft: route.open?.kind === "draft" ? route.open.draftId : undefined,
+    draft:
+      route.open?.kind === "draft"
+        ? handleForDraftId(route.open.draftId)
+        : undefined,
     invoice:
       route.open?.kind === "submission" ? route.open.submissionId : undefined,
     replaces:

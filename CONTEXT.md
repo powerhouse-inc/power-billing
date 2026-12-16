@@ -97,15 +97,19 @@ _Avoid_: Submission list, register
 ### Private drafts
 
 **Private workspace**:
-The signed-in person's drafts and storage settings. It works without organization access on a local Billing drive. Drafts stay on the device unless the person chooses a personal Switchboard for new drafts.
+The signed-in person's drafts, profile and storage settings. It works without organization access, including on a Billing drive that exists only in this browser. On this device it has no drive of its own: its documents are loose documents in Connect's local reactor (ADR 0021). Drafts stay on the device unless the person chooses a personal Switchboard for new drafts.
 
 **Private draft**:
 A contributor's invoice kept outside the organization in their own private storage, with its full history; only the fields and evidence the contributor chooses are published on submission.
 _Avoid_: Private invoice, local draft, private copy
 
 **Device-only draft**:
-A private draft kept only on this device or browser; it is lost if that storage is cleared, cannot be moved to a personal Switchboard in this release, and can be downloaded as a file for re-import.
-_Avoid_: Browser draft, local-only draft, this-device draft
+A private draft kept only on this device or browser, as a loose document in no drive, listed by this device's private index; it is lost if that storage is cleared, cannot be moved to a personal Switchboard in this release, and can be downloaded as a file for re-import.
+_Avoid_: Browser draft, local-only draft, this-device draft, private drive, drafts drive
+
+**Private index**:
+The `billing/private-index` document this device created for an account and anchored in browser storage; it lists the device-only drafts and profile and holds the private-space settings and submission links. Billing never reads an index this device did not anchor.
+_Avoid_: Registry, settings document
 
 **Submission**:
 A contributor's act of publishing an invoice revision to the organization, and the organization record linked to the published invoice document it creates.

@@ -11,7 +11,7 @@ Contributors type their legal entity details and payment routing into every new 
 
 A contributor keeps one private profile: legal entity name, address, tax ID and company registration, contact email and phone, and payment routing (a bank account and/or a crypto wallet) with the same fields as the Invoice v2 issuer and payment routing.
 
-- The profile is a `billing/contributor-profile` document in the contributor's private workspace: the device-only drive, or their personal Switchboard drive when connected.
+- The profile is a `billing/contributor-profile` document in the contributor's private workspace: the device-only drive, or their personal Switchboard drive when connected. _(Replaced by ADR 0021: on the device the profile is a loose document, in no drive, named by the private index.)_
 - New private drafts start with the issuer and payment routing prefilled from the profile. Existing drafts are not changed.
 - The profile is private. It reaches the organization only as the issuer and payment routing fields of an invoice the contributor submits.
 - Former members and people without organization access can open and edit their profile too.

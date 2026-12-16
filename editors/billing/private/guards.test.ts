@@ -1,11 +1,9 @@
 import { actions } from "@powerhousedao/invoice/document-models/invoice";
 import { describe, expect, it } from "vitest";
 import {
-  assertPrivateIndexTarget,
   DraftWriteStoppedError,
   guardDraftDispatch,
   installEditorNetworkGuard,
-  PrivateIndexTargetError,
   readOnlyDispatch,
 } from "./guards.js";
 
@@ -68,6 +66,50 @@ describe("guardDraftDispatch", () => {
     guarded(actions.editStatus({ status: "ACCEPTED" }), () => undefined);
     expect(checks).toBe(2);
   });
+
+  it("waits for an async check before each write, keeps the order, and writes nothing after a problem (ADR 0021)", async () => {
+    const real = spyDispatch();
+    const answers: ((problem: string | null) => void)[] = [];
+    const guarded = guardDraftDispatch(
+      real.dispatch,
+      () => new Promise<string | null>((resolve) => answers.push(resolve)),
+    );
+    const first = actions.editInvoice({ invoiceNo: "INV-1" });
+    const second = actions.editInvoice({ invoiceNo: "INV-2" });
+    const third = actions.editInvoice({ invoiceNo: "INV-3" });
+    const errors: Error[][] = [];
+    guarded(first);
+    guarded(second);
+    guarded(third, (e) => errors.push(e));
+    // Nothing is written until its check answers; one check at a time.
+    expect(real.received).toEqual([]);
+    expect(answers).toHaveLength(1);
+    answers[0](null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(real.received).toEqual([first]);
+    // Each write is checked when it is its turn, not when it was queued.
+    expect(answers).toHaveLength(2);
+    answers[1](null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(real.received).toEqual([first, second]);
+    answers[2]("This draft has been added to another drive or document (x).");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(real.received).toEqual([first, second]);
+    expect(errors[0][0]).toBeInstanceOf(DraftWriteStoppedError);
+  });
+
+  it("fails closed when the check itself fails", async () => {
+    const real = spyDispatch();
+    const guarded = guardDraftDispatch(real.dispatch, () =>
+      Promise.reject(new Error("reactor gone")),
+    );
+    const errors: Error[][] = [];
+    guarded(actions.editInvoice({ invoiceNo: "INV-1" }), (e) => errors.push(e));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(real.received).toEqual([]);
+    expect(errors[0][0]).toBeInstanceOf(DraftWriteStoppedError);
+    expect(errors[0][0].message).toMatch(/reactor gone/);
+  });
 });
 
 describe("readOnlyDispatch", () => {
@@ -122,93 +164,5 @@ describe("installEditorNetworkGuard", () => {
     releaseSnapshot();
     releaseSnapshot();
     expect(target.fetch).toBe(original);
-  });
-});
-
-describe("assertPrivateIndexTarget (the device index never reaches a host)", () => {
-  const ORG = "app-drive";
-  const orgRemote = { driveId: ORG, url: "https://org.example/graphql" };
-  const personalRemote = {
-    driveId: "personal-drive",
-    url: "https://alice.example/graphql",
-  };
-
-  function check(
-    input: Partial<Parameters<typeof assertPrivateIndexTarget>[0]>,
-  ) {
-    return () =>
-      assertPrivateIndexTarget({
-        driveId: "local-1",
-        organizationDriveId: ORG,
-        remotes: [orgRemote, personalRemote],
-        ...input,
-      });
-  }
-
-  it("allows a drive with no sync remote", () => {
-    expect(check({})).not.toThrow();
-  });
-
-  it.each<
-    [string, Partial<Parameters<typeof assertPrivateIndexTarget>[0]>, RegExp]
-  >([
-    ["the app drive", { driveId: ORG }, /app drive/],
-    ["no drive", { driveId: "" }, /app drive/],
-    ["no local reactor", { remotes: null }, /no local reactor/],
-    [
-      "another drive on the organization's host",
-      {
-        driveId: "ledger",
-        remotes: [
-          orgRemote,
-          { driveId: "ledger", url: "https://org.example/graphql/other" },
-        ],
-      },
-      /organization's host/,
-    ],
-    [
-      "a drive on the organization's host written with a trailing dot (L-b)",
-      {
-        remotes: [
-          orgRemote,
-          { driveId: "local-1", url: "https://ORG.example.:443/graphql" },
-        ],
-      },
-      /organization's host/,
-    ],
-    [
-      "a drive syncing with an unknown host",
-      { remotes: [orgRemote, { driveId: "local-1", url: null }] },
-      /organization's host/,
-    ],
-    [
-      "the personal drive, even syncing with its own Switchboard",
-      { driveId: "personal-drive" },
-      /started syncing/,
-    ],
-    [
-      "a device drive that started syncing",
-      {
-        remotes: [
-          orgRemote,
-          { driveId: "local-1", url: "https://somewhere.example/graphql" },
-        ],
-      },
-      /started syncing/,
-    ],
-  ])("refuses %s", (_name, input, reason) => {
-    expect(check(input)).toThrow(PrivateIndexTargetError);
-    expect(check(input)).toThrow(reason);
-  });
-
-  it("treats an organization remote with an unreadable URL as no origin", () => {
-    expect(
-      check({
-        remotes: [
-          { driveId: ORG, url: "not a url" },
-          { driveId: ORG, url: null },
-        ],
-      }),
-    ).not.toThrow();
   });
 });

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { utils } from "@powerhousedao/invoice/document-models/invoice";
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
+import type * as ReactorBrowser from "@powerhousedao/reactor-browser";
 import type { DocumentDispatch } from "@powerhousedao/reactor-browser";
 import { act } from "react";
 import type { ReactNode } from "react";
@@ -46,18 +47,46 @@ vi.mock("./editor-guards.js", () => ({
   useEditorGuards: () => undefined,
 }));
 
-vi.mock("@powerhousedao/reactor-browser", () => ({
-  EditorDocumentProvider: ({ children }: { children: ReactNode }) => children,
-  useDocumentById: (id: string) => mockDocumentById(id),
-  useDownloadDocument: (id: string | undefined) => {
-    mockDownloadIds.push(id);
-    return mockDownloadFn;
-  },
-}));
+vi.mock("@powerhousedao/reactor-browser", async (importOriginal) => {
+  const actual = await importOriginal<typeof ReactorBrowser>();
+  return {
+    ...actual,
+    EditorDocumentProvider: ({ children }: { children: ReactNode }) => children,
+    useDocumentById: (id: string) => mockDocumentById(id),
+    useDownloadDocument: (id: string | undefined) => {
+      mockDownloadIds.push(id);
+      return mockDownloadFn;
+    },
+  };
+});
 
 vi.mock("@powerhousedao/design-system/connect", () => ({
-  ToolbarUndoButton: () => null,
-  ToolbarRedoButton: () => null,
+  ToolbarUndoButton: (props: {
+    document?: InvoiceDocument;
+    onClick?: () => void;
+  }) => (
+    <button
+      type="button"
+      aria-label="Undo"
+      disabled={!props.document}
+      onClick={props.onClick}
+    >
+      Undo
+    </button>
+  ),
+  ToolbarRedoButton: (props: {
+    document?: InvoiceDocument;
+    onClick?: () => void;
+  }) => (
+    <button
+      type="button"
+      aria-label="Redo"
+      disabled={!props.document}
+      onClick={props.onClick}
+    >
+      Redo
+    </button>
+  ),
 }));
 
 vi.mock("@powerhousedao/invoice/editors", () => ({
@@ -120,6 +149,69 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     mockSpace.closed = null;
     mockSpace.writeProblem = null;
     mockEditorDispatch.current = null;
+  });
+
+  it("enables toolbar Undo and Redo with the draft document and guards both through the verified local client queue (M5)", async () => {
+    const draft = makeInvoiceDraft("draft-history-1", "INV-202");
+    mockDraftLocations.set("draft-history-1", "device");
+    mockDocumentById.mockReturnValue([draft, vi.fn()]);
+    const undo = vi.fn(() =>
+      Promise.resolve({ readable: Promise.resolve({}) }),
+    );
+    const redo = vi.fn(() =>
+      Promise.resolve({ readable: Promise.resolve({}) }),
+    );
+    const client = { write: { undo, redo } };
+    mounted = mountReact(
+      <DraftEditor
+        id="draft-history-1"
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    const win = globalThis.window as unknown as { ph?: unknown };
+    const prevPh = win.ph;
+    win.ph = {
+      reactorClientModule: {
+        client,
+        reactorModule: { syncModule: { syncManager: {} } },
+      },
+    };
+    try {
+      const undoBtn = mounted.container.findOne(
+        (el) => el.getAttribute("aria-label") === "Undo",
+      );
+      const redoBtn = mounted.container.findOne(
+        (el) => el.getAttribute("aria-label") === "Redo",
+      );
+      expect(undoBtn?.disabled).toBe(false);
+      expect(redoBtn?.disabled).toBe(false);
+
+      // Allowed clicks run version-aware undo/redo through the verified local client.
+      await act(async () => {
+        undoBtn?.click();
+        redoBtn?.click();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      expect(undo).toHaveBeenCalledWith("draft-history-1", "global");
+      expect(redo).toHaveBeenCalledWith("draft-history-1", "global");
+
+      // When the draft write check refuses, neither undo nor redo runs and the reason is shown.
+      mockSpace.writeProblem = "Draft linked to another drive";
+      await act(async () => {
+        undoBtn?.click();
+        redoBtn?.click();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      expect(undo).toHaveBeenCalledTimes(1);
+      expect(redo).toHaveBeenCalledTimes(1);
+      expect(mounted.container.textContent).toContain(
+        "Draft linked to another drive",
+      );
+    } finally {
+      if (prevPh === undefined) delete win.ph;
+      else win.ph = prevPh;
+    }
   });
 
   it("shows the full device-only warning and runs .phd export with progress and re-enable on click", async () => {

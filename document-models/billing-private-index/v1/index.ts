@@ -4,6 +4,7 @@
  * new version in `../index.ts` and in `../upgrades/index.ts`.
  */
 import { billingPrivateIndexModel } from "./definition.js";
+import { billingPrivateIndexDocuments } from "./modules/documents.js";
 import { billingPrivateIndexLinks } from "./modules/links.js";
 import { billingPrivateIndexSettings } from "./modules/settings.js";
 import { billingPrivateIndexSetup } from "./modules/setup.js";
@@ -13,5 +14,6 @@ export const billingPrivateIndexV1 = billingPrivateIndexModel.version({
     billingPrivateIndexSetup,
     billingPrivateIndexLinks,
     billingPrivateIndexSettings,
+    billingPrivateIndexDocuments,
   ],
 });

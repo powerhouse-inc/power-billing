@@ -9,6 +9,7 @@ import {
   deviceFilesDatabaseName,
   indexedDbFileBackend,
   readDraftFile,
+  withWriteCheck,
 } from "./draft-files.js";
 import type { FileBytesBackend, StoredFile } from "./draft-files.js";
 
@@ -208,5 +209,80 @@ describe("personal Switchboard file store (ADR 0020)", () => {
     expect(
       await readDraftFile(service, refOf("bytes"), "draft-1", "personal"),
     ).toEqual({ kind: "missing", reason: FILE_NOT_ON_PERSONAL });
+  });
+
+  it("re-checks write access before sending bytes on reserved device and personal uploads and aborts when access closes (M7)", async () => {
+    // Device store: reserve while allowed, then refuse before send.
+    let blocked = false;
+    let checks = 0;
+    let puts = 0;
+    const deviceSvc = withWriteCheck(
+      createDeviceAttachmentService({
+        get: () => Promise.resolve(undefined),
+        put: () => {
+          puts += 1;
+          return Promise.resolve();
+        },
+      }),
+      () => {
+        checks += 1;
+        return blocked ? "Draft gained a parent" : null;
+      },
+    );
+    const deviceUpload = await deviceSvc.reserve({
+      clientHash: hashOf("abc"),
+      sizeBytes: 3,
+      mimeType: "text/plain",
+      fileName: "a.txt",
+    });
+    blocked = true;
+    await expect(deviceUpload.send(new Blob(["abc"]))).rejects.toThrow(
+      "Draft gained a parent",
+    );
+    expect(checks).toBe(2);
+    expect(puts).toBe(0);
+
+    // Personal Switchboard store: reserve POST succeeds, then refuse stops PUT.
+    const calls: string[] = [];
+    let personalProblem: string | null = null;
+    const access = new AbortController();
+    const personalSvc = createPersonalAttachmentService({
+      origin: "https://alice.example",
+      getToken: () => Promise.resolve("jwt"),
+      checkWrite: () => personalProblem,
+      signal: access.signal,
+      fetchImpl: (url, init) => {
+        calls.push(`${init.method} ${url}`);
+        expect(init.referrerPolicy).toBe("no-referrer");
+        return Promise.resolve(
+          new Response(JSON.stringify({ reservationId: "r-1" }), {
+            status: 201,
+          }),
+        );
+      },
+    });
+    const personalUpload = await personalSvc.reserve({
+      clientHash: hashOf("abc"),
+      sizeBytes: 3,
+      mimeType: "text/plain",
+      fileName: "a.txt",
+    });
+    personalProblem = "A parent was added";
+    await expect(personalUpload.send(new Blob(["abc"]))).rejects.toThrow(
+      "A parent was added",
+    );
+    expect(calls).toEqual([
+      "POST https://alice.example/attachments/reservations",
+    ]);
+
+    // Closing access aborts pending sends even if checkWrite would pass.
+    personalProblem = null;
+    access.abort(new Error("Private draft access closed."));
+    await expect(personalUpload.send(new Blob(["abc"]))).rejects.toThrow(
+      /access closed/i,
+    );
+    expect(calls).toEqual([
+      "POST https://alice.example/attachments/reservations",
+    ]);
   });
 });

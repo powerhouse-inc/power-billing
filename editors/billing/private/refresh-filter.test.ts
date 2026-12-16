@@ -37,8 +37,36 @@ describe("concernsPrivateSpace", () => {
         context: { parentId: "local-1", childId: "draft-1" },
       },
     ],
+    [
+      "a loose private draft added to any drive (ADR 0021)",
+      {
+        type: "child_added",
+        documents: [],
+        context: { parentId: "someone-elses-drive", childId: "draft-1" },
+      },
+    ],
+    [
+      "the index added to the app drive (ADR 0021)",
+      {
+        type: "child_added",
+        documents: [],
+        context: { parentId: "app-drive", childId: "index-1" },
+      },
+    ],
   ])("reloads for %s", (_name, event) => {
     expect(concernsPrivateSpace(event, scope)).toBe(true);
+  });
+
+  it("reloads for any unlink only while the space waits for one (ADR 0021)", () => {
+    const unlink = {
+      type: "child_removed",
+      documents: [],
+      context: { parentId: "app-drive", childId: "sub-1" },
+    };
+    expect(concernsPrivateSpace(unlink, scope)).toBe(false);
+    expect(
+      concernsPrivateSpace(unlink, { ...scope, reopenOnUnlink: true }),
+    ).toBe(true);
   });
 
   it.each([

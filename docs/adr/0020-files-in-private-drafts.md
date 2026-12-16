@@ -8,7 +8,7 @@ Amends: [0012](0012-device-trust-ids-in-browser-storage.md)
 
 A contributor works on an invoice for days. Receipts, the base invoice PDF and the timesheet belong with the draft while they work. The organization must never receive these files until the contributor submits, and then only the files they choose to submit with that invoice.
 
-The draft is an `@powerhousedao/invoice` document in a private drive (ADR 0005). The invoice model already holds its files: `baseInvoice`, `timeTrackingReport` and `lineItems[].receipts`, each an `attachment://v1:<sha256>` reference (`AttachmentRef`). The invoice editor has its own attach, view, replace and remove buttons for each of them. It hashes a file, dispatches the reference, then uploads the bytes through Connect's global attachment service.
+The draft is an `@powerhousedao/invoice` document in a private drive (ADR 0005). _(Since ADR 0021 a device-only draft is in no drive; a personal draft is still in the personal drive. File handling is unchanged.)_ The invoice model already holds its files: `baseInvoice`, `timeTrackingReport` and `lineItems[].receipts`, each an `attachment://v1:<sha256>` reference (`AttachmentRef`). The invoice editor has its own attach, view, replace and remove buttons for each of them. It hashes a file, dispatches the reference, then uploads the bytes through Connect's global attachment service.
 
 Before this decision Billing replaced that service with one that refused every upload and read while a private draft was open, because Connect's service sends bytes to a Switchboard. That is normally the organization's:
 

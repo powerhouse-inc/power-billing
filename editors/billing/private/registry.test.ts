@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { PrivateIndexTargetError } from "./guards.js";
 import {
   accountKeyFor,
   browserLock,
   createIndexRegistry,
-  DEVICE_DRIVE_SYNCING_REASON,
+  LEGACY_DRIVE_NOT_MIGRATED_REASON,
+  PrivateSpaceRefusal,
   recordOf,
   tabLock,
 } from "./registry.js";
@@ -46,12 +46,14 @@ function link(overrides: Partial<PrivateDraftLink> = {}): PrivateDraftLink {
   };
 }
 
-/** The index documents in `driveId`, by state. */
-function indexesIn(reactor: MemoryReactor, driveId: string) {
+/** The index documents in `driveId` (null: loose), by state. */
+function indexesIn(reactor: MemoryReactor, driveId: string | null) {
   return [...reactor.indexes.values()]
     .filter((entry) => entry.driveId === driveId)
     .map((entry) => entry.doc.state.global);
 }
+
+const looseIndexes = (reactor: MemoryReactor) => indexesIn(reactor, null);
 
 describe("accountKeyFor", () => {
   it("separates the same wallet on different chains, ignoring address case", () => {
@@ -78,7 +80,7 @@ describe("accountKeyFor", () => {
 describe("private index registry", () => {
   it("keeps one account's settings invisible to another account on the same device", async () => {
     const { registry, account } = setup();
-    await registry.ensureDeviceDrive(account);
+    await registry.ensureIndex(account);
     expect(await registry.read(account)).toMatchObject({ kind: "ok" });
     expect(await registry.read(accountOf(BOB))).toMatchObject({
       kind: "empty",
@@ -89,11 +91,27 @@ describe("private index registry", () => {
     });
   });
 
+  it("creates the device index as a loose document, in no drive, and never creates a drive (ADR 0021)", async () => {
+    const { reactor, registry, account } = setup();
+    const indexId = await registry.ensureIndex(account);
+    expect(await registry.ensureIndex(account)).toBe(indexId);
+    expect(reactor.driveIds()).toEqual([ORG_DRIVE]);
+    expect(await reactor.port.listParents(indexId)).toEqual([]);
+    expect(reactor.writes).toEqual(["index:loose", "index-ops:loose"]);
+    // Anchored under the new key; the old key stays untouched.
+    expect(reactor.anchors.list(account)).toEqual([
+      { documentId: indexId, driveId: null },
+    ]);
+    expect(
+      reactor.storage.items.has(`ph-billing:device-index:v1:${account}`),
+    ).toBe(false);
+  });
+
   it("refuses when Connect has no local reactor", async () => {
     const { reactor, registry, account } = setup();
     reactor.port.listRemotes = () => null;
     expect(await registry.read(account)).toMatchObject({ kind: "refused" });
-    await expect(registry.ensureDeviceDrive(account)).rejects.toThrow(
+    await expect(registry.ensureIndex(account)).rejects.toThrow(
       /local reactor/,
     );
     expect(reactor.writes).toEqual([]);
@@ -110,7 +128,7 @@ describe("private index registry", () => {
     const read = await registry.read(account);
     expect(read.kind === "refused" && read.reason).toMatch(/browser storage/);
     registry.retire(account);
-    await expect(registry.ensureDeviceDrive(account)).rejects.toThrow(
+    await expect(registry.ensureIndex(account)).rejects.toThrow(
       /browser storage/,
     );
     expect(reactor.writes).toEqual([]);
@@ -122,7 +140,7 @@ describe("private index registry", () => {
     await registry.recordSubmissions(account, [
       link({ submissionId: "sub-2", revision: 2 }),
     ]);
-    const [device] = indexesIn(reactor, "local-1");
+    const [device] = looseIndexes(reactor);
     expect(device.links).toEqual([
       expect.objectContaining({
         id: "id-1",
@@ -143,9 +161,21 @@ describe("private index registry", () => {
     ).toHaveLength(3);
   });
 
+  it("records drafts and profiles in the device index, once each", async () => {
+    const { registry, account } = setup();
+    await registry.recordDraft(account, "draft-1");
+    await registry.recordDraft(account, "draft-1");
+    await registry.recordProfile(account, "profile-1");
+    expect(await registry.read(account)).toMatchObject({
+      kind: "ok",
+      draftIds: ["draft-1"],
+      profileIds: ["profile-1"],
+    });
+  });
+
   it("keeps a personal draft's link on the device: nothing about submissions reaches the personal drive", async () => {
     const { reactor, registry, account } = setup();
-    reactor.drives.set("personal-drive", []);
+    reactor.drives.set("personal-drive", { extra: [] });
     reactor.remotes.push({
       driveId: "personal-drive",
       url: PERSONAL.graphqlEndpoint,
@@ -153,7 +183,7 @@ describe("private index registry", () => {
     await registry.connect(account, PERSONAL);
     await registry.recordSubmissions(account, [link()]);
     expect(indexesIn(reactor, "personal-drive")).toEqual([]);
-    expect(indexesIn(reactor, "local-1")[0].links).toHaveLength(1);
+    expect(looseIndexes(reactor)[0].links).toHaveLength(1);
     expect(reactor.writes.some((w) => w.includes("personal-drive"))).toBe(
       false,
     );
@@ -169,45 +199,63 @@ describe("private index registry", () => {
 
   it("never reads an index that arrived by sync, even one with this account and the oldest time", async () => {
     const { reactor, registry, account } = setup();
-    await registry.ensureDeviceDrive(account);
-    reactor.plantIndex("personal-drive", [
-      indexActions.initializeIndex({ account, at: "2000-01-01T00:00:00Z" }),
-      indexActions.recordSubmission({
-        id: "x",
-        organizationDriveId: ORG_DRIVE,
-        draftId: "draft-9",
-        submissionId: "sub-9",
-        submissionKey: "k",
-        submittedAt: AT,
-        revision: 1,
-        at: AT,
-      }),
-    ]);
+    const own = await registry.ensureIndex(account);
+    for (const where of ["personal-drive", null]) {
+      reactor.plantIndex(where, [
+        indexActions.initializeIndex({ account, at: "2000-01-01T00:00:00Z" }),
+        indexActions.recordDraft({ draftId: "planted", at: AT }),
+        indexActions.recordSubmission({
+          id: "x",
+          organizationDriveId: ORG_DRIVE,
+          draftId: "draft-9",
+          submissionId: "sub-9",
+          submissionKey: "k",
+          submittedAt: AT,
+          revision: 1,
+          at: AT,
+        }),
+      ]);
+    }
     const read = await registry.read(account);
     expect(read).toMatchObject({
       kind: "ok",
       links: [],
-      deviceDriveIds: ["local-1"],
+      draftIds: [],
+      indexDocumentIds: [own],
     });
   });
 
-  it("starts again when this device's drive was removed in Connect", async () => {
+  it("starts again when this device's index is gone", async () => {
     const { reactor, registry, account } = setup();
-    await registry.ensureDeviceDrive(account);
-    reactor.drives.delete("local-1");
+    const first = await registry.ensureIndex(account);
+    reactor.indexes.delete(first);
     expect(await registry.read(account)).toMatchObject({ kind: "empty" });
-    expect(await registry.ensureDeviceDrive(account)).toBe("local-3");
-    expect(reactor.anchors.list(account).map((a) => a.driveId)).toEqual([
-      "local-1",
-      "local-3",
+    const second = await registry.ensureIndex(account);
+    expect(second).not.toBe(first);
+    expect(reactor.anchors.list(account).map((a) => a.documentId)).toEqual([
+      first,
+      second,
     ]);
   });
 
   it("refuses an anchored index that belongs to another account", async () => {
     const { reactor, registry, account } = setup();
-    const bobs = reactor.ownIndex("local-x", accountOf(BOB));
-    reactor.anchors.add(account, { documentId: bobs, driveId: "local-x" });
-    expect(await registry.read(account)).toMatchObject({ kind: "refused" });
+    const bobs = reactor.plantIndex(null, [
+      indexActions.initializeIndex({ account: accountOf(BOB), at: AT }),
+    ]);
+    reactor.anchors.add(account, { documentId: bobs, driveId: null });
+    expect(await registry.read(account)).toMatchObject({
+      kind: "refused",
+      recovery: "reset",
+    });
+  });
+
+  it("rejects anchoring an index already anchored to another account (M2)", () => {
+    const { reactor, account } = setup();
+    const bobs = reactor.ownIndex(null, accountOf(BOB));
+    expect(() =>
+      reactor.anchors.add(account, { documentId: bobs, driveId: null }),
+    ).toThrow(/another account/);
   });
 
   it("refuses an anchor that names the app drive", async () => {
@@ -219,100 +267,62 @@ describe("private index registry", () => {
   it("does not anchor an index whose setup failed, so it is never read", async () => {
     const { reactor, registry, account } = setup();
     reactor.failures.executeIndexCall = 1;
-    await expect(registry.ensureDeviceDrive(account)).rejects.toThrow(
-      /Job failed/,
-    );
+    await expect(registry.ensureIndex(account)).rejects.toThrow(/Job failed/);
     expect(reactor.anchors.list(account)).toEqual([]);
     expect(await registry.read(account)).toMatchObject({ kind: "empty" });
   });
 
-  it("reuses an existing device-only drive for the device index, refusing one that syncs", async () => {
+  it("leaves legacy device drives untouched and refuses with a reset explanation (ADR 0021)", async () => {
     const { reactor, registry, account } = setup();
-    reactor.drives.set("old-local", ["draft-1"]);
-    expect(
-      await registry.ensureDeviceDrive(account, { preferDriveId: "old-local" }),
-    ).toBe("old-local");
-    expect(reactor.writes).toEqual(["index:old-local", "index-ops:old-local"]);
-
-    const syncing = setup();
-    syncing.reactor.drives.set("old-local", []);
-    syncing.reactor.remotes.push({
-      driveId: "old-local",
-      url: "https://somewhere.example/graphql",
+    const old = reactor.oldDeviceDrive(account);
+    reactor.writes.length = 0;
+    const read = await registry.read(account);
+    expect(read).toEqual({
+      kind: "refused",
+      reason: LEGACY_DRIVE_NOT_MIGRATED_REASON,
+      recovery: "reset",
     });
-    await expect(
-      syncing.registry.ensureDeviceDrive(syncing.account, {
-        preferDriveId: "old-local",
-      }),
-    ).rejects.toThrow(DEVICE_DRIVE_SYNCING_REASON);
-    expect(syncing.reactor.writes).toEqual([]);
-
-    const gone = setup();
-    expect(
-      await gone.registry.ensureDeviceDrive(gone.account, {
-        preferDriveId: "missing",
-      }),
-    ).toBe("local-1");
-    const app = setup();
-    expect(
-      await app.registry.ensureDeviceDrive(app.account, {
-        preferDriveId: ORG_DRIVE,
-      }),
-    ).toBe("local-1");
-    expect(app.reactor.drives.get(ORG_DRIVE)).toEqual([]);
+    expect(reactor.drives.has(old.driveId)).toBe(true);
+    expect(reactor.writes).toEqual([]);
   });
 
   it("sets up a new device index with old settings: personal drive kept, new drafts on the device", async () => {
     const { reactor, registry, account } = setup();
-    await registry.ensureDeviceDrive(account);
+    await registry.ensureIndex(account);
     await registry.restoreSettings(account, PERSONAL, "device");
-    const [state] = indexesIn(reactor, "local-1");
+    const [state] = looseIndexes(reactor);
     expect(state).toMatchObject({
       destination: "DEVICE",
       personalDrive: PERSONAL,
     });
   });
 
-  it("never writes an index into the app drive, even when asked to", async () => {
-    const { reactor, registry, account } = setup();
-    reactor.port.createLocalDrive = () => Promise.resolve(ORG_DRIVE);
-    await expect(registry.ensureDeviceDrive(account)).rejects.toBeInstanceOf(
-      PrivateIndexTargetError,
-    );
-    expect(reactor.writes).toEqual([]);
-    expect(indexesIn(reactor, ORG_DRIVE)).toEqual([]);
-  });
-
-  it("checks the sync remotes as they are right before each write, not as they were read", async () => {
-    // The new drive starts syncing with the organization while it is set up.
+  it("checks right before each index write that the index is still in no drive (ADR 0021)", async () => {
+    // Someone adds the new index to a drive while it is set up.
     const created = setup();
     const createdPort = { ...created.reactor.port };
-    created.reactor.port.createPrivateIndex = async (driveId) => {
-      const id = await createdPort.createPrivateIndex(driveId);
-      created.reactor.remotes.push({
-        driveId,
-        url: "https://org.example/graphql",
-      });
+    created.reactor.port.createPrivateIndex = async () => {
+      const id = await createdPort.createPrivateIndex();
+      created.reactor.addParent(id, "some-drive");
       return id;
     };
-    await expect(
-      created.registry.ensureDeviceDrive(created.account),
-    ).rejects.toBeInstanceOf(PrivateIndexTargetError);
+    await expect(created.registry.ensureIndex(created.account)).rejects.toThrow(
+      /added to another drive.*some-drive/,
+    );
     expect(
       created.reactor.writes.filter((w) => w.startsWith("index-ops")),
     ).toEqual([]);
 
-    const made = setup();
-    const madePort = { ...made.reactor.port };
-    made.reactor.port.createLocalDrive = async (name) => {
-      const id = await madePort.createLocalDrive(name);
-      made.reactor.remotes.push({ driveId: id, url: null });
-      return id;
-    };
-    await expect(
-      made.registry.ensureDeviceDrive(made.account),
-    ).rejects.toBeInstanceOf(PrivateIndexTargetError);
-    expect(made.reactor.writes).toEqual(["drive:local-1"]);
+    // And later, before a link is recorded.
+    const later = setup();
+    const indexId = await later.registry.ensureIndex(later.account);
+    later.reactor.addParent(indexId, ORG_DRIVE);
+    const before = later.reactor.writes.length;
+    const refused = later.registry.recordSubmissions(later.account, [link()]);
+    await expect(refused).rejects.toBeInstanceOf(PrivateSpaceRefusal);
+    await expect(refused).rejects.toMatchObject({ recovery: "connect" });
+    expect(later.reactor.writes).toHaveLength(before);
+    expect(later.reactor.indexState(indexId).links).toEqual([]);
   });
 
   it("refuses settings writes when the device index cannot be found after creating it", async () => {
@@ -321,10 +331,10 @@ describe("private index registry", () => {
     await expect(registry.disconnect(account)).rejects.toThrow(/not open/);
   });
 
-  it("retires this device's indexes without reading them, and keeps watching their drives", async () => {
+  it("retires this device's indexes without reading them, and keeps watching their old drives", async () => {
     const { reactor, registry, account } = setup();
-    await registry.ensureDeviceDrive(account);
-    reactor.remotes.push({ driveId: "local-1", url: null });
+    const old = reactor.oldDeviceDrive(account);
+    reactor.remotes.push({ driveId: old.driveId, url: null });
     expect(await registry.read(account)).toMatchObject({
       kind: "refused",
       recovery: "connect",
@@ -332,9 +342,9 @@ describe("private index registry", () => {
     registry.retire(account);
     expect(await registry.read(account)).toEqual({
       kind: "empty",
-      retiredDriveIds: ["local-1"],
+      retiredDriveIds: [old.driveId],
     });
-    expect(reactor.drives.has("local-1")).toBe(true);
+    expect(reactor.drives.has(old.driveId)).toBe(true);
   });
 
   it("maps a device index to the record the workspace reads", () => {
@@ -343,31 +353,21 @@ describe("private index registry", () => {
       initializedAt: AT,
       settingsUpdatedAt: AT,
       links: [],
+      draftIds: [],
+      profileIds: [],
     };
     expect(
       recordOf({
-        driveId: "local-1",
         documentId: "i",
         state: { ...base, destination: "PERSONAL", personalDrive: PERSONAL },
       }),
-    ).toEqual({
-      version: 1,
-      localDriveId: "local-1",
-      destination: "personal",
-      personal: PERSONAL,
-    });
+    ).toEqual({ version: 1, destination: "personal", personal: PERSONAL });
     expect(
       recordOf({
-        driveId: "local-1",
         documentId: "i",
         state: { ...base, destination: "DEVICE", personalDrive: null },
       }),
-    ).toEqual({
-      version: 1,
-      localDriveId: "local-1",
-      destination: "device",
-      personal: null,
-    });
+    ).toEqual({ version: 1, destination: "device", personal: null });
   });
 });
 
