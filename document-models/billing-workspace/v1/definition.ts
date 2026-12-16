@@ -144,6 +144,12 @@ export const PendingTransition = ph.object("PendingTransition", {
      * failed decision gathers the jobs of every retry by the same actor.
      */
     invoiceActionIds: ph.list(ph.OID({ required: true })),
+    /**
+     * On a failed decision: when the latest retry by its actor began (14 V1).
+     * That retry's job was sent after it, so repair takes it, or `at` when
+     * there was no retry, as the time of the decision's last job.
+     */
+    retriedAt: ph.DateTime(),
   },
 });
 
@@ -192,9 +198,10 @@ export const SubmissionRecord = ph.object("SubmissionRecord", {
      * The last decision that completed FAILED while its invoice job might
      * still apply, kept so that the job is recorded as that decision, with
      * its actor, by SETTLE_LATE_TRANSITION (07e review H1). While it is set,
-     * only its actor may begin, and only the same decision (14 M1); it is
-     * cleared by a settle, by that retry applying, or by
-     * DISMISS_FAILED_TRANSITION once every job of it was refused.
+     * only its actor may begin, and only the same decision with the same
+     * invoice action id, so the reactor applies at most one of its jobs
+     * (14 M1, V2); it is cleared by a settle, by that retry applying, or by
+     * DISMISS_FAILED_TRANSITION once no job of it can apply (14 V1).
      */
     failed: ph.ref(PendingTransition),
     events: ph.list(ph.ref(SubmissionEvent, { required: true }), {

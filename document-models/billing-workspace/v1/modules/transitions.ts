@@ -7,8 +7,9 @@
  * COMPLETE keeps the decision in `failed`; when its invoice job applied after
  * all, SETTLE_LATE_TRANSITION records it as that decision (07e review H1).
  * While `failed` is set nobody else may begin a decision on the record, so a
- * job that lands late is always that decision's (14 M1); DISMISS clears it
- * once repair has read that every job of it was refused.
+ * job that lands late is always that decision's (14 M1). A retry sends the
+ * same invoice action id, so at most one of its jobs applies (14 V2);
+ * DISMISS clears it once repair has shown that none can apply (14 V1).
  */
 import type { SourceOf } from "document-model";
 import { ph } from "document-model";
@@ -330,6 +331,20 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
               "An earlier decision on this submission has not been settled yet.",
             );
           }
+          // 14 V2: a retry sends the failed decision's own invoice action id
+          // again, so the reactor's duplicate-action check applies at most
+          // one of its jobs, and settling it leaves none that can still land.
+          const sent = late?.invoiceActionIds ?? [];
+          if (
+            sent.length > 0 &&
+            (input.invoiceActionId == null ||
+              !sent.includes(input.invoiceActionId))
+          ) {
+            fail(
+              errors.InvalidState,
+              "A retry must send the earlier decision's invoice action again.",
+            );
+          }
           if (
             rule.by === "payments" &&
             state.policies.separateApproverAndPayer &&
@@ -404,9 +419,12 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
               // A retry by the same actor (BEGIN allows no other): its job
               // joins the failed decision's.
               found.failed.invoiceActionIds = [
-                ...(found.failed.invoiceActionIds ?? []),
-                ...(pending.invoiceActionIds ?? []),
+                ...new Set([
+                  ...(found.failed.invoiceActionIds ?? []),
+                  ...(pending.invoiceActionIds ?? []),
+                ]),
               ];
+              found.failed.retriedAt = pending.at;
               return;
             }
             // Kept, so a job that applies after all is settled as this decision.
@@ -451,7 +469,7 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
 
       dismissFailedTransition: global({
         description:
-          "Repair: forget a failed decision once the invoice's operations show that every job sent for it was refused, so it can never apply.",
+          "Repair: forget a failed decision once no job sent for it can apply: the invoice's operations show each refused, or the reactor shows each failed or lost.",
         input: DismissFailedTransitionInput,
         errors: errorsOf("InvalidState", "NotFound"),
         reduce(state, input, { errors }) {

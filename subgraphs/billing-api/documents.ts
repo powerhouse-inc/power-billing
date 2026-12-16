@@ -90,6 +90,37 @@ export type ActionOutcome =
   | { kind: "denied"; reason: string };
 
 /**
+ * The invoice job reached the reactor's final FAILED status (14 V1): its
+ * stage promise rejected with `JobFailedError` (reactor
+ * dist/write-handles-LC_uFoyy.js:132-139, :287). The executor marks a job
+ * FAILED only once it will not retry it (dist/index.js:3084-3150), and a
+ * failed job stored no operation, so it can never apply. A repeated action
+ * id ends this way too: DUPLICATE_ACTION (dist/drive-container-types-
+ * D-SvM6nM.js:2203-2208), enforced in the default `enforce` mode (:2317-2319,
+ * :2619).
+ */
+export class InvoiceJobFailed extends Error {
+  constructor(
+    readonly jobId: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "InvoiceJobFailed";
+  }
+}
+
+/**
+ * The reactor's status of an invoice job by id (14 V1): `queued` while it
+ * may still run (PENDING, RUNNING), `stored` once its operations are written
+ * (WRITE_READY, READ_READY), `failed` when it is FAILED, which is final, or
+ * unknown to the reactor: its job tracker and queue are in memory and made
+ * together (dist/index.js:15760-15761), so a job it does not know was lost
+ * with an earlier process and never runs (`getJobStatus`, dist/index.js:
+ * 15180-15207, answers FAILED with JobNotFoundError).
+ */
+export type InvoiceJobStatus = "queued" | "stored" | "failed";
+
+/**
  * Port over the Billing Workspace documents and their ledger drives.
  * Writes run as the host signer after `api.ts` has verified the caller;
  * `api.ts` pre-signs BOOTSTRAP and RETIRE_WORKSPACE with K.
@@ -156,7 +187,12 @@ export interface BillingDocuments {
     documentId: string,
     actions: readonly InvoiceAction[],
     request: BillingRequest,
+    /** Called with the job id once the reactor accepted the job (14 V1). */
+    onJob?: (jobId: string) => void,
   ): Promise<ActionOutcome[]>;
+
+  /** The reactor's status of an invoice job this process sent (14 V1). */
+  invoiceJobStatus(jobId: string): Promise<InvoiceJobStatus>;
 
   /** Reads an invoice document's global state; throws when it is not an invoice. */
   readInvoice(
@@ -532,7 +568,10 @@ export type SwitchboardDocumentsDeps = {
   /** The host's own read client, for lookups outside a request. */
   hostRead: () => Pick<
     IReactorReadClient,
-    "get" | "getIncomingRelationships" | "getOutgoingRelationshipEdges"
+    | "get"
+    | "getIncomingRelationships"
+    | "getOutgoingRelationshipEdges"
+    | "getJobStatus"
   >;
   clientsOf: (request: BillingRequest) => {
     readonly read: Pick<
@@ -752,9 +791,45 @@ export function createSwitchboardDocuments(
       return documentId;
     },
 
-    dispatchInvoice(documentId, actions, request) {
+    async dispatchInvoice(documentId, actions, request, onJob) {
       // Unsigned: the shared write client signs as the host (design 07 D3).
-      return execute(deps.clientsOf(request), documentId, actions);
+      let jobId = "";
+      try {
+        return await execute(
+          deps.clientsOf(request),
+          documentId,
+          actions,
+          (id) => {
+            jobId = id;
+            onJob?.(id);
+          },
+        );
+      } catch (error) {
+        if (
+          jobId &&
+          error instanceof Error &&
+          error.name === "JobFailedError"
+        ) {
+          throw new InvoiceJobFailed(jobId, error.message);
+        }
+        throw error;
+      }
+    },
+
+    async invoiceJobStatus(jobId) {
+      const job = await deps.hostRead().getJobStatus(jobId);
+      // JobStatus values (reactor index-lyCdMyla.d.ts:338-349).
+      const status: string = job.status;
+      switch (status) {
+        case "PENDING":
+        case "RUNNING":
+          return "queued";
+        case "WRITE_READY":
+        case "READ_READY":
+          return "stored";
+        default:
+          return "failed";
+      }
     },
 
     async readInvoice(documentId, request) {
@@ -865,8 +940,10 @@ async function execute(
   clients: ReturnType<SwitchboardDocumentsDeps["clientsOf"]>,
   documentId: string,
   actions: readonly (WorkspaceAction | InvoiceAction)[],
+  onJob?: (jobId: string) => void,
 ): Promise<ActionOutcome[]> {
   const write = await clients.write.execute(documentId, "main", [...actions]);
+  onJob?.(write.jobId);
   const { job } = await write.readable;
   const results = job.result?.actions ?? [];
   return results.map((action): ActionOutcome => {

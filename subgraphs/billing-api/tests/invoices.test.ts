@@ -30,6 +30,8 @@ import {
   submitCommand,
   wallet,
   lineItem,
+  nowIso,
+  setup,
 } from "./harness.js";
 
 type Team = Awaited<ReturnType<typeof activeTeam>>;
@@ -1880,6 +1882,210 @@ describe("14 M1: a late decision is always recorded as itself", () => {
     expect(await lastOf(t, "SYNC_STATUS")).toBeUndefined();
     expect((await recordOf(t, id)).status).toBe("ISSUED");
     expect(errors.some((e) => /needs an operator/.test(String(e)))).toBe(true);
+  });
+
+  // M1 verification V1: a hold must not block the other members for good.
+  const rejectBy = (t: { id: string }) => ({
+    type: "reject",
+    submissionId: t.id,
+    reason: "No",
+    final: false,
+  });
+  const held = (errors: unknown[]) =>
+    errors.map(String).filter((e) => /HELD_DECISION/.test(e));
+
+  it("V1: the held actor loses the role; once the reactor shows the job failed, another reviewer's command clears the hold", async () => {
+    const errors: unknown[] = [];
+    const t = await stalled({ type: "accept" }, "apply-later", {
+      onUnexpected: (error) => errors.push(error),
+    });
+    const { transitionId } = (await recordOf(t, t.id)).failed!;
+    await saveTeam(t, [
+      ...TEAM.map((m) =>
+        m.address === REVIEWER ? { ...m, roles: ["contributor"] } : m,
+      ),
+      { address: RITA, name: "Rita Reviewer", roles: ["reviewer"] },
+    ]);
+    expect(
+      code(await t.command(REVIEWER, { type: "accept", submissionId: t.id })),
+    ).not.toBe("OK");
+    // The job is still queued: it may apply, so the hold stays, honestly.
+    for (let i = 0; i < 2; i++) {
+      const waiting = await t.command(RITA, rejectBy(t));
+      expect(code(waiting)).toBe("UNAVAILABLE");
+      expect(!waiting.ok && waiting.error.message).toMatch(
+        /may still be applied.*ask the operator/,
+      );
+      expect(!waiting.ok && waiting.error.message).not.toMatch(/shortly/);
+    }
+    expect(await lastOf(t, "DISMISS_FAILED_TRANSITION")).toBeUndefined();
+    // One operator line, with the submission, the transition and its age.
+    expect(held(errors)).toHaveLength(1);
+    expect(held(errors)[0]).toContain(t.id);
+    expect(held(errors)[0]).toContain(transitionId);
+    expect(held(errors)[0]).toMatch(/ACCEPT by .*\d+ min ago/);
+
+    t.documents.failHeldInvoiceJobs();
+    ok(await t.command(RITA, rejectBy(t)));
+    expect(
+      (await lastOf(t, "DISMISS_FAILED_TRANSITION"))?.action.input,
+    ).toMatchObject({ id: t.id, transitionId, actor: RITA });
+    expect(await recordOf(t, t.id)).toMatchObject({
+      status: "REJECTED",
+      failed: null,
+      rejection: { by: RITA },
+    });
+  });
+
+  it("V1: the held actor left and the job never arrived; after a host restart another reviewer's command clears the hold", async () => {
+    const errors: unknown[] = [];
+    const t = await stalled({ type: "accept" }, "throw", {
+      onUnexpected: (error) => errors.push(error),
+    });
+    await saveTeam(t, [
+      ...TEAM.filter((m) => m.address !== REVIEWER),
+      { address: RITA, name: "Rita Reviewer", roles: ["reviewer"] },
+    ]);
+    // Same process: the reactor never gave a job id, so nothing proves the
+    // job is gone.
+    expect(code(await t.command(RITA, rejectBy(t)))).toBe("UNAVAILABLE");
+    expect(held(errors)).toHaveLength(1);
+    // The host restarts: its in-memory queue went with the old process.
+    t.documents.loseInvoiceJobs();
+    const restarted = setup(t.db, {
+      processStartedAt: () => Date.parse(nowIso()),
+    });
+    restarted.host.readers.get(DRIVE)!.add(RITA);
+    ok(await restarted.command(RITA, rejectBy(t)));
+    expect(
+      (await lastOf(t, "DISMISS_FAILED_TRANSITION"))?.action.input,
+    ).toMatchObject({ id: t.id, actor: RITA });
+    expect(await recordOf(t, t.id)).toMatchObject({
+      status: "REJECTED",
+      failed: null,
+      rejection: { by: RITA },
+    });
+  });
+
+  it("V1: the sweep flags a hold no job can end, and any member's next command clears it; a possibly-live job is left alone", async () => {
+    const errors: unknown[] = [];
+    const t = await stalled({ type: "accept" }, "apply-later", {
+      onUnexpected: (error) => errors.push(error),
+    });
+    await t.api.sweep();
+    expect(held(errors)).toHaveLength(1);
+    const team = [
+      ...TEAM,
+      { address: RITA, name: "Rita Reviewer", roles: ["reviewer"] },
+    ];
+    // Any member's command repairs what is due: here the admin's.
+    await saveTeam(t, team);
+    expect(await lastOf(t, "DISMISS_FAILED_TRANSITION")).toBeUndefined();
+    expect((await recordOf(t, t.id)).failed).not.toBeNull();
+
+    t.documents.failHeldInvoiceJobs();
+    await t.api.sweep();
+    await saveTeam(t, team);
+    expect(
+      (await lastOf(t, "DISMISS_FAILED_TRANSITION"))?.action.input,
+    ).toMatchObject({ id: t.id, actor: ADMIN });
+    expect((await recordOf(t, t.id)).failed).toBeNull();
+    expect(
+      ok(await t.workspace(RITA)).review.find((s) => s.id === t.id)?.can,
+    ).toEqual(["accept", "reject"]);
+  });
+
+  it("V1: a job the reactor marks FAILED is final: nothing is held", async () => {
+    const t = await submitted();
+    await withRita(t);
+    t.documents.invoiceFault = "fail";
+    expect(
+      code(await t.command(REVIEWER, { type: "accept", submissionId: t.id })),
+    ).toBe("UNAVAILABLE");
+    expect(
+      (await lastOf(t, "COMPLETE_TRANSITION"))?.action.input,
+    ).toMatchObject({ outcome: "FAILED", refused: true });
+    expect((await recordOf(t, t.id)).failed).toBeNull();
+    ok(await t.command(RITA, rejectBy(t)));
+  });
+
+  // M1 verification V2: every job of one decision carries one action id.
+  const invoiceOps = (t: Team & { documentId: string }, type: string) =>
+    t.documents
+      .operationLog(t.documentId)
+      .filter((entry) => entry.action.type === type);
+
+  it("V2: a retry sends the same invoice action id, so a straggler cannot accept again after a payment issue", async () => {
+    const t = await stalled();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    const begins = (await workspaceLog(t))
+      .filter((entry) => entry.action.type === "BEGIN_TRANSITION")
+      .map((entry) => entry.action.input as Record<string, unknown>)
+      .filter((input) => input.action === "ACCEPT");
+    expect(begins).toHaveLength(2);
+    expect(begins[1]?.transitionId).not.toBe(begins[0]?.transitionId);
+    expect(begins[1]?.invoiceActionId).toBe(begins[0]?.invoiceActionId);
+    expect(await recordOf(t, t.id)).toMatchObject({
+      status: "ACCEPTED",
+      failed: null,
+    });
+    const paymentId = ok(
+      await t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "wire-1",
+      }),
+    ).submission!.payments[0].id;
+    ok(
+      await t.command(PAYER, {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId,
+        issue: "Bounced",
+      }),
+    );
+    // The first job runs only now: the reactor refuses its repeated id.
+    await t.documents.releaseHeldInvoiceJobs();
+    expect(t.documents.invoiceState(t.documentId)?.status).toBe("PAYMENTISSUE");
+    expect(invoiceOps(t, "ACCEPT")).toHaveLength(1);
+    ok(await t.command(PAYER, { type: "payAgain", submissionId: t.id }));
+    expect((await recordOf(t, t.id)).status).toBe("ACCEPTED");
+  });
+
+  it("V2: a payment step's straggler cannot schedule again after Pay again", async () => {
+    const t = await submitted();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    const schedule = {
+      type: "schedulePayment",
+      submissionId: t.id,
+      processorRef: "wire-1",
+    };
+    t.documents.invoiceFault = "apply-later";
+    expect(code(await t.command(PAYER, schedule))).toBe("UNAVAILABLE");
+    advance(STALE);
+    // The same payer retries once the first attempt is stale.
+    const paymentId = ok(await t.command(PAYER, schedule)).submission!
+      .payments[0].id;
+    expect(await recordOf(t, t.id)).toMatchObject({
+      status: "PAYMENTSCHEDULED",
+      failed: null,
+    });
+    ok(
+      await t.command(PAYER, {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId,
+        issue: "Wrong account",
+      }),
+    );
+    ok(await t.command(PAYER, { type: "payAgain", submissionId: t.id }));
+    await t.documents.releaseHeldInvoiceJobs();
+    const invoice = t.documents.invoiceState(t.documentId)!;
+    expect(invoice.status).toBe("ACCEPTED");
+    expect(invoice.payments).toHaveLength(1);
+    expect(invoiceOps(t, "SCHEDULE_PAYMENT")).toHaveLength(1);
+    // Billing and the invoice agree, so the next schedule goes ahead.
+    ok(await t.command(PAYER, { ...schedule, processorRef: "wire-2" }));
   });
 });
 

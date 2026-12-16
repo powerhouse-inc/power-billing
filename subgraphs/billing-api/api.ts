@@ -28,13 +28,14 @@ import {
   historyPage,
   HISTORY_OPERATIONS_MAX,
 } from "./directory-history.js";
-import type {
-  ActionOutcome,
-  BillingDocuments,
-  BillingRequest,
-  WorkspaceAction,
-  WorkspaceRef,
-  WorkspaceState,
+import {
+  InvoiceJobFailed,
+  type ActionOutcome,
+  type BillingDocuments,
+  type BillingRequest,
+  type WorkspaceAction,
+  type WorkspaceRef,
+  type WorkspaceState,
 } from "./documents.js";
 import {
   assertActionsApplied,
@@ -47,6 +48,7 @@ import {
   decisionAction,
   dryRunDecision,
   dryRunIssue,
+  invoiceActionIdOf,
   invoiceActions,
   issuedAsExpected,
   refusal,
@@ -435,6 +437,14 @@ export type BillingApiOptions = {
    * skipped by the sweep while its readers stay the same (default 1 h).
    */
   sweepRecheckMs?: number;
+  /**
+   * When the process that runs the reactor started, in ms since the epoch
+   * (default `performance.timeOrigin`; billing-api runs in the reactor's
+   * process). The reactor's job queue and tracker are in memory (reactor
+   * dist/index.js:15760-15761), so a job sent before this was lost with the
+   * earlier process and never runs (14 V1). Tests replace it.
+   */
+  processStartedAt?: () => number;
   onUnexpected?: (error: unknown) => void;
 };
 
@@ -478,6 +488,14 @@ export function createBillingApi(
   const staleAfterMs = options.staleAfterMs ?? 600_000;
   const isStale = (at: string) =>
     now().getTime() - Date.parse(at) > staleAfterMs;
+  const processStartedAt =
+    options.processStartedAt ?? (() => performance.timeOrigin);
+  /**
+   * The reactor job ids this process sent for each invoice action id of a
+   * decision (14 V1), so repair can ask the reactor whether a job whose
+   * answer was lost failed. Process memory, as the reactor's own tracker is.
+   */
+  const sentJobs = new Map<string, string[]>();
 
   function withBootstrapLock<T>(
     appDriveId: string,
@@ -1384,19 +1402,69 @@ export function createBillingApi(
     }
   }
 
-  /** True when the invoice's operations show every one of these actions refused (14 M1). */
-  async function allRefused(
+  type Held = NonNullable<SubmissionRecord["failed"]>;
+
+  /**
+   * What can still become of a failed decision's jobs (14 M1, V1):
+   * `applied` when the invoice's operations hold one of its actions
+   * applied; `dead` when none can apply any more, because each action is
+   * stored refused, or its jobs ran in a process that has since stopped
+   * (the reactor's queue is in memory), or the reactor reports each job this
+   * process sent for it FAILED; otherwise `live`: a job may still run, and
+   * the hold stays.
+   */
+  async function heldVerdict(
     documentId: string | null | undefined,
-    actionIds: readonly string[] | null | undefined,
+    held: Held,
     request: BillingRequest,
-  ): Promise<boolean> {
-    if (!documentId || !actionIds || actionIds.length === 0) return false;
-    const outcomes = await documents.invoiceActionOutcomes(
-      documentId,
-      actionIds,
-      request,
+  ): Promise<"applied" | "dead" | "live"> {
+    const ids = [...new Set(held.invoiceActionIds ?? [])];
+    const outcomes =
+      documentId && ids.length > 0
+        ? await documents.invoiceActionOutcomes(documentId, ids, request)
+        : new Map<string, "applied" | "refused">();
+    if ([...outcomes.values()].includes("applied")) return "applied";
+    const missing = ids.filter((id) => !outcomes.has(id));
+    if (ids.length > 0 && missing.length === 0) return "dead";
+    // Every job was sent after its BEGIN, by the process that ran it.
+    if (processStartedAt() > Date.parse(held.retriedAt ?? held.at)) {
+      return "dead";
+    }
+    if (missing.length === 0) return "live";
+    for (const actionId of missing) {
+      const jobs = sentJobs.get(actionId) ?? [];
+      // No job id: the reactor never accepted one here, or this process
+      // cannot tell; either way it is not proof.
+      if (jobs.length === 0) return "live";
+      for (const jobId of jobs) {
+        if ((await documents.invoiceJobStatus(jobId)) !== "failed") {
+          return "live";
+        }
+      }
+    }
+    return "dead";
+  }
+
+  /** Transitions already logged as holding their record, so each is logged once. */
+  const reportedHolds = new Set<string>();
+
+  /**
+   * One operator-visible line per held decision (14 V1): its jobs may still
+   * apply, so nobody else may decide on the record until it is settled or
+   * an operator dismisses it.
+   */
+  function reportHeld(id: string, held: Held) {
+    if (reportedHolds.has(held.transitionId)) return;
+    reportedHolds.add(held.transitionId);
+    const minutes = Math.max(
+      0,
+      Math.round((now().getTime() - Date.parse(held.at)) / 60_000),
     );
-    return actionIds.every((actionId) => outcomes.get(actionId) === "refused");
+    options.onUnexpected?.(
+      new Error(
+        `HELD_DECISION: submission ${id} is held by failed decision ${held.transitionId} (${held.action} by ${held.actor}, ${minutes} min ago): its invoice job may still apply, so other members cannot decide on it. Billing clears it once the job is shown refused, failed or lost; otherwise see the runbook.`,
+      ),
+    );
   }
 
   /**
@@ -1482,19 +1550,27 @@ export function createBillingApi(
       }
       await reread();
     }
-    // 14 M1: a failed decision holds the record until its job is accounted
-    // for. When the invoice's operations show every job sent for it refused,
-    // it can never apply: dismiss it. A job not found may still run.
+    // 14 M1, V1: a failed decision holds the record until its jobs are
+    // accounted for. When none can apply any more (refused, failed or lost),
+    // it is dismissed, whoever's command or repair this is. A job that may
+    // still run keeps it, and the operator is told once.
     const held = current.record.failed;
+    let verdict: "applied" | "dead" | "live" | null = null;
     if (
       held &&
       current.record.pending === null &&
-      current.record.phase === "PUBLISHED" &&
+      current.record.phase === "PUBLISHED"
+    ) {
+      verdict = await heldVerdict(record.documentId, held, request);
+      if (verdict === "live") reportHeld(record.id, held);
+    }
+    if (
+      held &&
+      verdict === "dead" &&
       !(
         TRANSITIONS[held.action].to === invoice.status &&
         current.record.status !== invoice.status
-      ) &&
-      (await allRefused(record.documentId, held.invoiceActionIds, request))
+      )
     ) {
       const dismiss = BillingWorkspace.actions.dismissFailedTransition({
         id: record.id,
@@ -1507,6 +1583,9 @@ export function createBillingApi(
         await documents.dispatchWorkspace(ref.workspaceId, [dismiss], request),
         1,
       );
+      for (const actionId of held.invoiceActionIds ?? []) {
+        sentJobs.delete(actionId);
+      }
       await reread();
     }
     const mirror = current.record;
@@ -1520,10 +1599,26 @@ export function createBillingApi(
       // H1, M5); any other drift is a plain status sync, which the reducer
       // refuses while a failed decision is held and for ACCEPTED and
       // REJECTED, which only a decision records (14 M1).
+      // 14 V3: only a job of the decision itself is settled as it: when its
+      // action ids are known, one of them must show applied.
       const late = mirror.failed;
       const at = now().toISOString();
+      const own =
+        late != null &&
+        ((late.invoiceActionIds ?? []).length === 0 || verdict === "applied");
+      const reached =
+        late != null && TRANSITIONS[late.action].to === invoice.status;
+      if (reached && !own && verdict === "live") {
+        // The invoice reached the decision's status but its operation is not
+        // readable yet: wait rather than call it someone else's.
+        if (mode === "repair") return current;
+        fail(
+          "UNAVAILABLE",
+          "A change to this invoice is not confirmed yet. Try again shortly.",
+        );
+      }
       const repair =
-        late && TRANSITIONS[late.action].to === invoice.status
+        late && own && reached
           ? BillingWorkspace.actions.settleLateTransition({
               id: record.id,
               transitionId: late.transitionId,
@@ -1641,18 +1736,27 @@ export function createBillingApi(
     }
     // 14 M1: an earlier decision's job may still apply; only its actor may
     // take the same decision again (BEGIN_TRANSITION refuses anyone else).
+    // `reconcile` above already cleared it if no job of it can apply (V1).
     const held = record.failed;
     if (held && (held.action !== action || held.actor !== caller.address)) {
       fail(
         "UNAVAILABLE",
-        "An earlier decision on this invoice has not been confirmed yet. Try again shortly.",
+        "Another member's earlier decision on this invoice may still be applied, so nobody else can decide on it yet. Billing clears it once that change is shown to have failed; if it stays, ask the operator.",
       );
     }
 
     const at = now().toISOString();
     const { change, complete } = step.build(record, invoice, at);
-    const invoiceAction = decisionAction(change);
     const transitionId = randomUUID();
+    // 14 V2: the invoice action id comes from the transition, and a retry of
+    // a held decision sends that decision's id again, so the reactor applies
+    // at most one of its jobs whatever order they run in.
+    const invoiceAction: InvoiceAction = {
+      ...decisionAction(change),
+      id:
+        held?.invoiceActionIds?.[0] ??
+        invoiceActionIdOf(held?.transitionId ?? transitionId),
+    };
     const begin = BillingWorkspace.actions.beginTransition({
       id,
       transitionId,
@@ -1696,6 +1800,16 @@ export function createBillingApi(
       rule.to,
       request,
     );
+    // 14 review V4: when the answer was lost but the invoice reached the
+    // status, the job that applied may be an earlier one of this decision:
+    // record what the invoice holds, as `reconcile` does.
+    const fields =
+      outcome.kind === "applied" &&
+      outcome.invoice &&
+      (action === "ACCEPT" || action === "REJECT")
+        ? settledFields(action, outcome.invoice, at)
+        : complete;
+    if (outcome.kind === "applied") sentJobs.delete(invoiceAction.id);
     if (outcome.kind === "unknown") {
       // Not FAILED: the job may still apply. `pending` stays; the next
       // command on this record, or 07e's repair, settles it.
@@ -1709,7 +1823,7 @@ export function createBillingApi(
       id,
       transitionId,
       outcome.kind === "applied"
-        ? { applied: true, fields: complete }
+        ? { applied: true, fields }
         : { applied: false, refused: true },
       outcome.kind === "applied" ? rule.to : null,
       caller,
@@ -1732,20 +1846,38 @@ export function createBillingApi(
     target: SubmissionStatus,
     request: BillingRequest,
   ): Promise<
-    | { kind: "applied" }
+    | { kind: "applied"; invoice?: InvoiceState }
     | { kind: "unknown" }
     | { kind: "refused"; code: BillingErrorCode; message: string }
   > {
     let outcomes: ActionOutcome[];
     try {
-      outcomes = await documents.dispatchInvoice(documentId, [action], request);
+      outcomes = await documents.dispatchInvoice(
+        documentId,
+        [action],
+        request,
+        (jobId) => {
+          // For repair's job status check (14 V1).
+          sentJobs.set(action.id, [...(sentJobs.get(action.id) ?? []), jobId]);
+        },
+      );
     } catch (error) {
+      // 14 V1: a FAILED job is final and stored nothing; with the same id
+      // as an earlier job of this decision (V2), that one may have applied,
+      // which `reconcile` settles.
+      if (error instanceof InvoiceJobFailed) {
+        return {
+          kind: "refused",
+          code: "UNAVAILABLE",
+          message: "The invoice did not take the change. Try again.",
+        };
+      }
       options.onUnexpected?.(error);
       const state = await documents
         .readInvoice(documentId, request)
         .catch(() => null);
       return state?.status === target
-        ? { kind: "applied" }
+        ? { kind: "applied", invoice: state }
         : { kind: "unknown" };
     }
     const refused = outcomes.find((outcome) => outcome.kind !== "applied");
@@ -2848,7 +2980,8 @@ export function createBillingApi(
         }
 
         // Drift: only a decision that completed FAILED can see its invoice
-        // job apply afterwards (07e review H1), so only those are read.
+        // job apply afterwards (07e review H1), so only those are read; a
+        // held one whose jobs can no longer apply is flagged too (14 V1).
         const flags = driftFlags.get(ref.workspaceId) ?? new Set<string>();
         for (const record of state.submissions) {
           if (
@@ -2879,11 +3012,27 @@ export function createBillingApi(
             if (invoice.status !== record.status) {
               flags.add(record.id);
             } else {
-              flags.delete(record.id);
-              verified.set(`drift:${record.id}`, {
-                key,
-                at: now().getTime(),
-              });
+              // 14 V1: a hold no job can end any more is cleared by the
+              // next member command's repair; one that may still end is
+              // logged and checked again by the next sweep.
+              const verdict = await heldVerdict(
+                record.documentId,
+                late,
+                request,
+              );
+              if (verdict === "dead") {
+                flags.add(record.id);
+              } else {
+                flags.delete(record.id);
+                if (verdict === "live") {
+                  reportHeld(record.id, late);
+                } else {
+                  verified.set(`drift:${record.id}`, {
+                    key,
+                    at: now().getTime(),
+                  });
+                }
+              }
             }
           } catch (error) {
             options.onUnexpected?.(error);

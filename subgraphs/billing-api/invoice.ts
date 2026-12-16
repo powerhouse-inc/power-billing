@@ -5,6 +5,7 @@
  * dispatches to the real document, so an unissuable invoice creates nothing
  * and the published document holds what the dry run showed.
  */
+import { createHash } from "node:crypto";
 import {
   Invoice,
   type InvoiceState,
@@ -294,6 +295,29 @@ export type Decision =
   | { type: "confirmPayment"; id: string; amount: number }
   | { type: "reapprovePayment" }
   | { type: "closePayment"; reason: ClosureReason };
+
+/**
+ * The invoice action id a decision sends, from its transition id (14 V2).
+ * Every job of one decision carries the same id, so the reactor applies at
+ * most one: a repeated id is DUPLICATE_ACTION, refused in its default
+ * `enforce` mode (reactor dist/drive-container-types-D-SvM6nM.js:2203-2208,
+ * :2317-2319, :2619), and a retried job whose operation is already stored is
+ * taken as committed, not run again (:2134, :2261-2280). UUID-shaped
+ * (version 8, RFC 9562 §5.8) from SHA-256, like the ids the model mints.
+ */
+export function invoiceActionIdOf(transitionId: string): string {
+  const hex = createHash("sha256")
+    .update(`billing/invoice-action/${transitionId}`)
+    .digest("hex");
+  const variant = ((parseInt(hex.charAt(16), 16) & 0x3) | 0x8).toString(16);
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    `8${hex.slice(13, 16)}`,
+    `${variant}${hex.slice(17, 20)}`,
+    hex.slice(20, 32),
+  ].join("-");
+}
 
 export function decisionAction(change: Decision): InvoiceAction {
   switch (change.type) {

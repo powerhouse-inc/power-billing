@@ -601,18 +601,22 @@ describe("Billing Workspace transitions: a job that applied after FAILED (07e re
       failed(),
       begin("ACCEPT", BOB, "ISSUED", {
         transitionId: "t-2",
-        invoiceActionId: "inv-2",
+        at: at(35),
+        invoiceActionId: "inv-1",
       }),
     );
     expectApplied(retried);
     expect(record(retried)?.failed?.transitionId).toBe("t-1");
-    // The retry fails too: both jobs are kept on the failed decision.
+    // The retry fails too: its job carries the same invoice action id (14
+    // V2), so the failed decision still names one, and when it was retried.
     const twice = apply(retried, complete("t-2", { outcome: "FAILED" }));
     expectApplied(twice);
     expect(record(twice)?.failed).toMatchObject({
       transitionId: "t-1",
       actor: BOB,
-      invoiceActionIds: ["inv-1", "inv-2"],
+      at: at(20),
+      invoiceActionIds: ["inv-1"],
+      retriedAt: at(35),
     });
     // The retry applies: the failed decision is the same one, now recorded.
     const done = apply(retried, complete("t-2", { payAfter: at(60) }));
@@ -624,12 +628,43 @@ describe("Billing Workspace transitions: a job that applied after FAILED (07e re
     });
   });
 
+  it("14 V2: a retry must send the failed decision's invoice action id again", () => {
+    for (const invoiceActionId of ["inv-2", undefined]) {
+      expectRefused(
+        apply(
+          failed(),
+          begin("ACCEPT", BOB, "ISSUED", {
+            transitionId: "t-2",
+            ...(invoiceActionId ? { invoiceActionId } : {}),
+          }),
+        ),
+        "INVALID_STATE",
+      );
+    }
+  });
+
+  it("a retry of a decision that named no invoice action still records when it was retried", () => {
+    const document = apply(
+      submitted(activeTeam()),
+      begin("ACCEPT", BOB, "ISSUED", { transitionId: "t-1" }),
+      complete("t-1", { outcome: "FAILED" }),
+      begin("ACCEPT", BOB, "ISSUED", { transitionId: "t-2", at: at(35) }),
+      complete("t-2", { outcome: "FAILED" }),
+    );
+    expectApplied(document);
+    expect(record(document)?.failed).toMatchObject({
+      transitionId: "t-1",
+      invoiceActionIds: [],
+      retriedAt: at(35),
+    });
+  });
+
   it("a refused retry keeps the failed decision as it was", () => {
     const document = apply(
       failed(),
       begin("ACCEPT", BOB, "ISSUED", {
         transitionId: "t-2",
-        invoiceActionId: "inv-2",
+        invoiceActionId: "inv-1",
       }),
       complete("t-2", { outcome: "FAILED", refused: true }),
     );
@@ -672,7 +707,10 @@ describe("Billing Workspace transitions: a job that applied after FAILED (07e re
     );
     const retrying = apply(
       failed(),
-      begin("ACCEPT", BOB, "ISSUED", { transitionId: "t-2" }),
+      begin("ACCEPT", BOB, "ISSUED", {
+        transitionId: "t-2",
+        invoiceActionId: "inv-1",
+      }),
     );
     expectRefused(apply(retrying, dismiss("t-1")), "INVALID_STATE");
     const document = apply(failed(), dismiss("t-1"));

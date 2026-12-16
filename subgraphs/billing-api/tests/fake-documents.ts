@@ -42,7 +42,9 @@ import {
   organizationOf,
   selectWorkspace,
   DIRECTORY_ACTION_TYPES,
+  InvoiceJobFailed,
   type ActionOutcome,
+  type InvoiceJobStatus,
   type BillingDocuments,
   type WorkspaceAction,
   type WorkspaceRef,
@@ -69,6 +71,9 @@ type InvoiceDocument = ReturnType<typeof Invoice.utils.createDocument>;
  * `apply-later` fails at once but holds the job until
  * `releaseHeldInvoiceJobs()` applies it (a late apply), and `refuse-later`
  * holds it the same way but the invoice model then refuses its first action.
+ * `fail` is a job the reactor marks FAILED (14 V1). As the reactor does, a
+ * job carrying an action id already stored on the invoice fails whole
+ * (DUPLICATE_ACTION, 14 V2).
  */
 export type InvoiceFault =
   | "throw"
@@ -76,6 +81,7 @@ export type InvoiceFault =
   | "refuse"
   | "apply-later"
   | "refuse-later"
+  | "fail"
   | { refuseAt: number };
 
 export type FakeGrant = {
@@ -160,8 +166,15 @@ export type FakeBillingDocuments = BillingDocuments & {
   statCalls: string[];
   /** The `statAttachmentAs` calls alone, in the same form (07f review M2). */
   subjectCalls: string[];
-  /** Applies the jobs held back by `apply-later`, in order. */
+  /**
+   * Runs the jobs held back by `apply-later`, in order; one with an action
+   * id already stored fails (DUPLICATE_ACTION) and changes nothing.
+   */
   releaseHeldInvoiceJobs(): Promise<void>;
+  /** The reactor marks the held jobs FAILED without running them (14 V1). */
+  failHeldInvoiceJobs(): void;
+  /** A host restart: the held jobs are lost, and the reactor forgets every job id. */
+  loseInvoiceJobs(): void;
   /** The name an invoice document was created with. */
   documentName(documentId: string): string | null;
   /** An invoice document's state, read directly. */
@@ -256,7 +269,10 @@ export function createFakeBillingDocuments(
   const workspaces = new Map<string, WorkspaceDocument>();
   const invoices = new Map<string, InvoiceDocument>();
   const names = new Map<string, string>();
-  const held: Array<() => Promise<unknown>> = [];
+  const held: Array<{ jobId: string; run: () => Promise<unknown> }> = [];
+  // The reactor's job tracker: an id it does not know reads as FAILED.
+  const jobs = new Map<string, InvoiceJobStatus>();
+  let jobSeq = 0;
   const logs = new Map<string, FakeLoggedOperation[]>();
   const queues = new Map<string, Promise<unknown>>();
   const pendingIndex: Array<() => Promise<void>> = [];
@@ -367,6 +383,14 @@ export function createFakeBillingDocuments(
           ? actions.length + refuseAt
           : refuseAt;
     const outcomes: ActionOutcome[] = [];
+    // The reactor refuses the whole job when an action id is already in the
+    // stream (DUPLICATE_ACTION in `enforce` mode): nothing is stored.
+    const stored = new Set(
+      (logs.get(documentId) ?? []).map((entry) => entry.action.id),
+    );
+    if (actions.some((action) => stored.has(action.id))) {
+      throw new InvoiceJobFailed("", "DUPLICATE_ACTION: already in the stream");
+    }
     for (const [index, raw] of actions.entries()) {
       const admitted = await admit(documentId, raw);
       if ("refused" in admitted) {
@@ -679,20 +703,29 @@ export function createFakeBillingDocuments(
       return documentId;
     },
 
-    async dispatchInvoice(documentId, actions, request) {
+    async dispatchInvoice(documentId, actions, request, onJob) {
       assertWritable(request);
       const fault = fake.invoiceFault;
       fake.invoiceFault = null;
       if (fault === "throw") {
         throw new Error("Injected: the invoice job was lost.");
       }
+      const jobId = `job-${++jobSeq}`;
+      jobs.set(jobId, "queued");
+      onJob?.(jobId);
+      if (fault === "fail") {
+        jobs.set(jobId, "failed");
+        throw new InvoiceJobFailed(jobId, "Injected: the invoice job failed.");
+      }
       if (fault === "apply-later" || fault === "refuse-later") {
         const refuseLater = fault === "refuse-later" ? 0 : null;
-        held.push(() =>
-          serialize(documentId, () =>
-            applyInvoice(documentId, actions, refuseLater),
-          ),
-        );
+        held.push({
+          jobId,
+          run: () =>
+            serialize(documentId, () =>
+              applyInvoice(documentId, actions, refuseLater),
+            ),
+        });
         throw new Error("Injected: the invoice job is late.");
       }
       const refuseAt =
@@ -701,9 +734,18 @@ export function createFakeBillingDocuments(
           : typeof fault === "object" && fault
             ? fault.refuseAt
             : null;
-      const outcomes = await serialize(documentId, () =>
-        applyInvoice(documentId, actions, refuseAt),
-      );
+      let outcomes: ActionOutcome[];
+      try {
+        outcomes = await serialize(documentId, () =>
+          applyInvoice(documentId, actions, refuseAt),
+        );
+      } catch (error) {
+        jobs.set(jobId, "failed");
+        throw error instanceof InvoiceJobFailed
+          ? new InvoiceJobFailed(jobId, error.message)
+          : error;
+      }
+      jobs.set(jobId, "stored");
       if (fault === "throw-after-apply") {
         throw new Error("Injected: the invoice job's answer was lost.");
       }
@@ -776,7 +818,28 @@ export function createFakeBillingDocuments(
     },
 
     async releaseHeldInvoiceJobs() {
-      for (const job of held.splice(0)) await job();
+      for (const job of held.splice(0)) {
+        try {
+          await job.run();
+          jobs.set(job.jobId, "stored");
+        } catch (error) {
+          if (!(error instanceof InvoiceJobFailed)) throw error;
+          jobs.set(job.jobId, "failed");
+        }
+      }
+    },
+
+    failHeldInvoiceJobs() {
+      for (const job of held.splice(0)) jobs.set(job.jobId, "failed");
+    },
+
+    loseInvoiceJobs() {
+      held.splice(0);
+      jobs.clear();
+    },
+
+    invoiceJobStatus(jobId) {
+      return Promise.resolve(jobs.get(jobId) ?? "failed");
     },
 
     documentName(documentId) {

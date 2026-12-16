@@ -138,6 +138,9 @@ export function setup(
   const api = createBillingApi(docs, {
     // The billing signing key K (design 07 A12); a test may pass undefined.
     loadSigner: testBillingSigner,
+    // The fake clock is not the process clock: no job counts as lost to a
+    // restart unless a test says the host restarted (14 V1).
+    processStartedAt: () => 0,
     ...options,
     now: () => new Date(clock),
   });

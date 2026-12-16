@@ -19,6 +19,7 @@ import type { DB } from "../../../processors/billing-index/schema.js";
 import { signFor } from "../../../processors/billing-index/test-signers.js";
 import {
   createSwitchboardDocuments,
+  InvoiceJobFailed,
   memberSubject,
   type SwitchboardDocumentsDeps,
 } from "../documents.js";
@@ -109,28 +110,37 @@ function adapter(
     refusedSubjects?: (string | null | undefined)[] | Error;
     /** A workspace's operations as `getOperations` pages them (07i). */
     operations?: Map<string, Record<string, unknown>[][]>;
+    /** Each job's FAILED stage rejects with the reactor's JobFailedError (14 V1). */
+    jobFailed?: boolean;
+    /** The reactor's job statuses by id; an unknown id is FAILED (14 V1). */
+    jobStatuses?: Map<string, string>;
   } = {},
 ) {
   const calls: string[] = [];
   db ??= createTestRelationalDb();
   const documents = options.documents ?? new Map<string, PHDocument>();
+  const jobFailed = () =>
+    Object.assign(new Error("Duplicate action"), { name: "JobFailedError" });
   const handle = (documentId: string) =>
     Promise.resolve({
       documentId,
-      readable: Promise.resolve({
-        job: {
-          result: {
-            actions: [
-              { kind: "applied" },
-              {
-                kind: "reducer-error",
-                message: "Invalid transition",
-                code: "X",
+      jobId: `job-${documentId}`,
+      readable: options.jobFailed
+        ? Promise.reject(jobFailed())
+        : Promise.resolve({
+            job: {
+              result: {
+                actions: [
+                  { kind: "applied" },
+                  {
+                    kind: "reducer-error",
+                    message: "Invalid transition",
+                    code: "X",
+                  },
+                ],
               },
-            ],
-          },
-        },
-      }),
+            },
+          }),
     });
   const read = recorder<
     ReturnType<SwitchboardDocumentsDeps["clientsOf"]>["read"]
@@ -243,6 +253,11 @@ function adapter(
           results: (options.parents?.get(id) ?? []).map((parent) => ({
             header: { id: parent },
           })),
+        }),
+      getJobStatus: (id: string) =>
+        Promise.resolve({
+          id,
+          status: options.jobStatuses?.get(id) ?? "FAILED",
         }),
     },
   );
@@ -495,6 +510,101 @@ describe("Switchboard adapter: invoice documents (07d)", () => {
       { kind: "applied" },
       { kind: "reducer-error", message: "Invalid transition", code: "X" },
     ]);
+  });
+
+  it("names the job it sent, and a FAILED job as InvoiceJobFailed with its id (14 V1)", async () => {
+    const jobs: string[] = [];
+    const sent = await adapter().port.dispatchInvoice(
+      "inv-1",
+      [Invoice.actions.reapprovePayment({})],
+      {},
+      (jobId) => jobs.push(jobId),
+    );
+    expect(sent[0]).toEqual({ kind: "applied" });
+    expect(jobs).toEqual(["job-inv-1"]);
+    const failed = adapter({ jobFailed: true }).port.dispatchInvoice(
+      "inv-2",
+      [Invoice.actions.reapprovePayment({})],
+      {},
+    );
+    await expect(failed).rejects.toBeInstanceOf(InvoiceJobFailed);
+    await expect(failed).rejects.toMatchObject({
+      jobId: "job-inv-2",
+      message: "Duplicate action",
+    });
+    // Workspace writes keep the reactor's own error.
+    await expect(
+      adapter({ jobFailed: true }).port.dispatchWorkspace("ws-1", [], {}),
+    ).rejects.toMatchObject({ name: "JobFailedError" });
+  });
+
+  it("reads a job's status from the host's tracker; an unknown job is failed (14 V1)", async () => {
+    const { port, calls } = adapter({
+      jobStatuses: new Map([
+        ["j-pending", "PENDING"],
+        ["j-running", "RUNNING"],
+        ["j-written", "WRITE_READY"],
+        ["j-read", "READ_READY"],
+        ["j-failed", "FAILED"],
+      ]),
+    });
+    const statuses = await Promise.all(
+      [
+        "j-pending",
+        "j-running",
+        "j-written",
+        "j-read",
+        "j-failed",
+        "j-lost",
+      ].map((id) => port.invoiceJobStatus(id)),
+    );
+    expect(statuses).toEqual([
+      "queued",
+      "queued",
+      "stored",
+      "stored",
+      "failed",
+      "failed",
+    ]);
+    expect(
+      calls.filter((call) => call.startsWith("host.getJobStatus")),
+    ).toHaveLength(6);
+  });
+
+  it("reads each invoice action's outcome by id from its operations, page by page (14 V7)", async () => {
+    const op = (id: string, extra: Record<string, unknown> = {}) => ({
+      action: { id },
+      ...extra,
+    });
+    const { port, calls } = adapter({
+      operations: new Map([
+        [
+          "inv-1",
+          [
+            [op("a-applied"), op("a-refused", { error: "Invalid transition" })],
+            [
+              op("a-denied", { deniedReason: "no grant" }),
+              op("a-applied", { error: "a refused copy" }),
+              op("other"),
+            ],
+          ],
+        ],
+      ]),
+    });
+    const outcomes = await port.invoiceActionOutcomes(
+      "inv-1",
+      ["a-applied", "a-refused", "a-denied", "a-missing"],
+      {},
+    );
+    expect(Object.fromEntries(outcomes)).toEqual({
+      "a-applied": "applied",
+      "a-refused": "refused",
+      "a-denied": "refused",
+    });
+    expect(
+      calls.filter((call) => call.startsWith("getOperations ")),
+    ).toHaveLength(2);
+    expect((await port.invoiceActionOutcomes("inv-1", [], {})).size).toBe(0);
   });
 
   it("reads only invoice documents", async () => {
