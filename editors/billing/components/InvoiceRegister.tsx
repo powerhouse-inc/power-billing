@@ -294,7 +294,13 @@ export function InvoiceRegister({
       ) : null}
 
       <div className="bl-toolbar">
-        <h3>
+        <h3
+          className={
+            page === "Drafts" && submittedDrafts.length > 0
+              ? "bl-group-heading"
+              : undefined
+          }
+        >
           {pageSubtitle(page, reviewTab, paymentsTab, isFormerMember)}{" "}
           <span className="bl-note">{visible.length}</span>
         </h3>
@@ -527,7 +533,7 @@ export function InvoiceRegister({
       {submittedDrafts.length > 0 ? (
         <section className="bl-submitted" aria-labelledby="bl-submitted-title">
           <div className="bl-toolbar">
-            <h3 id="bl-submitted-title">
+            <h3 id="bl-submitted-title" className="bl-group-heading">
               Submitted{" "}
               <span className="bl-note">{submittedDrafts.length}</span>
             </h3>

@@ -151,6 +151,9 @@ export function useBillingWorkspace({
     });
   }, [endpointResolution]);
 
+  const requestsInFlightRef = useRef(0);
+  const lastAutoRefreshAtRef = useRef(0);
+
   const fetchAndApply = useCallback(
     async (signal?: AbortSignal) => {
       const requestSession = sessionKey;
@@ -197,51 +200,59 @@ export function useBillingWorkspace({
     const controller = new AbortController();
     const requestSession = sessionKey;
 
-    void client.fetchWorkspace(driveId, controller.signal).then((result) => {
-      if (
-        controller.signal.aborted ||
-        sessionKeyRef.current !== requestSession
-      ) {
-        return;
-      }
-      if (result.ok) {
-        setWsState({
-          sessionKey: requestSession,
-          workspace: result.data,
-          error: null,
-          lastRefreshedAt: new Date().toISOString(),
-          loaded: true,
-        });
-      } else {
-        const shouldClear = shouldClearWorkspaceOnError(
-          result.error.code,
-          "fetch",
-        );
-        setWsState((prev) => ({
-          sessionKey: requestSession,
-          workspace:
-            shouldClear || prev.sessionKey !== requestSession
-              ? null
-              : prev.workspace,
-          error: result.error,
-          lastRefreshedAt:
-            shouldClear || prev.sessionKey !== requestSession
-              ? null
-              : prev.lastRefreshedAt,
-          loaded: true,
-        }));
-      }
-    });
+    requestsInFlightRef.current += 1;
+    void client
+      .fetchWorkspace(driveId, controller.signal)
+      .then((result) => {
+        if (
+          controller.signal.aborted ||
+          sessionKeyRef.current !== requestSession
+        ) {
+          return;
+        }
+        if (result.ok) {
+          setWsState({
+            sessionKey: requestSession,
+            workspace: result.data,
+            error: null,
+            lastRefreshedAt: new Date().toISOString(),
+            loaded: true,
+          });
+        } else {
+          const shouldClear = shouldClearWorkspaceOnError(
+            result.error.code,
+            "fetch",
+          );
+          setWsState((prev) => ({
+            sessionKey: requestSession,
+            workspace:
+              shouldClear || prev.sessionKey !== requestSession
+                ? null
+                : prev.workspace,
+            error: result.error,
+            lastRefreshedAt:
+              shouldClear || prev.sessionKey !== requestSession
+                ? null
+                : prev.lastRefreshedAt,
+            loaded: true,
+          }));
+        }
+      })
+      .finally(() => {
+        requestsInFlightRef.current -= 1;
+      });
 
     return () => controller.abort();
   }, [locating, address, client, driveId, sessionKey]);
 
   const refresh = useCallback(async () => {
     if (locating) return;
+    requestsInFlightRef.current += 1;
     setRefreshing(true);
     try {
       await fetchAndApply();
     } finally {
+      requestsInFlightRef.current -= 1;
       setRefreshing(false);
     }
   }, [locating, fetchAndApply]);
@@ -272,7 +283,14 @@ export function useBillingWorkspace({
         };
       }
 
-      const result = await client.executeCommand(driveId, command);
+      requestsInFlightRef.current += 1;
+      const result = await (async () => {
+        try {
+          return await client.executeCommand(driveId, command);
+        } finally {
+          requestsInFlightRef.current -= 1;
+        }
+      })();
       if (sessionKeyRef.current !== requestSession) {
         return {
           ok: false,
@@ -312,6 +330,46 @@ export function useBillingWorkspace({
     },
     [address, client, driveId, endpointResolution, fetchAndApply],
   );
+
+  const refreshRef = useRef(refresh);
+  useEffect(() => {
+    refreshRef.current = refresh;
+  }, [refresh]);
+
+  const canAutoRefreshRef = useRef(false);
+  useEffect(() => {
+    canAutoRefreshRef.current =
+      !locating && Boolean(address) && Boolean(client);
+  }, [locating, address, client]);
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") {
+      return;
+    }
+    const AUTO_REFRESH_THROTTLE_MS = 15_000;
+    const AUTO_REFRESH_INTERVAL_MS = 60_000;
+    lastAutoRefreshAtRef.current = 0;
+
+    const maybeRefresh = () => {
+      if (document.visibilityState !== "visible") return;
+      if (!canAutoRefreshRef.current) return;
+      if (requestsInFlightRef.current > 0) return;
+      const now = Date.now();
+      if (now - lastAutoRefreshAtRef.current < AUTO_REFRESH_THROTTLE_MS) return;
+      lastAutoRefreshAtRef.current = now;
+      void refreshRef.current();
+    };
+
+    document.addEventListener("visibilitychange", maybeRefresh);
+    window.addEventListener("focus", maybeRefresh);
+    const intervalId = setInterval(maybeRefresh, AUTO_REFRESH_INTERVAL_MS);
+
+    return () => {
+      document.removeEventListener("visibilitychange", maybeRefresh);
+      window.removeEventListener("focus", maybeRefresh);
+      clearInterval(intervalId);
+    };
+  }, [sessionKey]);
 
   const isCurrentSession = wsState.sessionKey === sessionKey;
   const derivedError: BillingError | null = !address

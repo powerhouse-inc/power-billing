@@ -2531,7 +2531,7 @@
   .billing .bl-settings h1 {
     font-size: 1.4rem;
   }
-  .billing .bl-toolbar h3 {
+  .billing .bl-toolbar h3:not(.bl-group-heading) {
     display: none;
   }
   .billing .bl-toolbar > .bl-row {

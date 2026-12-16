@@ -456,6 +456,50 @@ describe("InvoiceRegister Drafts groups", () => {
     expect(onOpenSubmission).toHaveBeenCalledWith("sub-live");
   });
 
+  it("marks both Drafts group headings with bl-group-heading when the Submitted group is shown", () => {
+    const fresh = draftToBillingEntry({
+      doc: createInvoiceDocument({ global: { invoiceNo: "INV-NEW" } }),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "This device",
+      linkedSubmissionId: null,
+    });
+    const sent = draftToBillingEntry({
+      doc: createInvoiceDocument({ global: { invoiceNo: "INV-SENT" } }),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "This device",
+      linkedSubmissionId: "sub-live",
+      mine: [makeSummary({ id: "sub-live", status: "ISSUED" })],
+    });
+
+    mounted = mountReact(
+      <InvoiceRegister
+        page="Drafts"
+        headerNote="Alice"
+        summaryEntries={[fresh, sent]}
+        pageEntries={[fresh, sent]}
+        isFinancePage={false}
+        showSummary={false}
+        notice=""
+        canCreateDraft={true}
+        onOpen={vi.fn()}
+        onCreateDraft={vi.fn()}
+      />,
+    );
+
+    const toSubmitHeading = mounted.container.findOne(
+      (el) => el.tagName === "H3" && el.textContent.includes("To submit"),
+    );
+    const submittedHeading = mounted.container.findOne(
+      (el) => el.tagName === "H3" && el.id === "bl-submitted-title",
+    );
+    expect(toSubmitHeading?.className.split(" ")).toContain("bl-group-heading");
+    expect(submittedHeading?.className.split(" ")).toContain(
+      "bl-group-heading",
+    );
+  });
+
   it("hides the Submitted group when empty", () => {
     const fresh = draftToBillingEntry({
       doc: createInvoiceDocument({ global: { invoiceNo: "INV-NEW" } }),
