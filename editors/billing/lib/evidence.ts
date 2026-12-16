@@ -101,9 +101,13 @@ export interface DraftEvidenceItem {
   lineItemId?: string;
   label: string;
   selected: boolean;
-  /** Existing attachment reference on the draft, if any. Its bytes are not
-   * assumed to be on the organization host: a file must be picked to share it. */
+  /** Existing attachment reference on the draft, if any. Its bytes are read
+   * from the draft's private store (ADR 0020) and uploaded on Submit. */
   existingRef?: string;
+  /** The bytes behind `existingRef` are still being read from private storage. */
+  loading?: boolean;
+  /** Why the bytes behind `existingRef` are not available here, e.g. "File not on this device. Attach it again." */
+  missingReason?: string;
   /** The ref comes from the submission this one replaces, so the organization
    * host already holds the bytes and no file is needed. */
   inherited?: boolean;
@@ -130,6 +134,11 @@ export interface EvidenceUploadPlan {
   skippedCount: number;
 }
 
+/**
+ * Every file attached to the draft, checked: by default everything on the
+ * invoice is published (ADR 0020). The bytes are read from the draft's
+ * private store next (`applyDraftFileReads`); until then each is loading.
+ */
 export function buildInitialEvidenceItems(
   state: InvoiceState,
 ): DraftEvidenceItem[] {
@@ -138,12 +147,46 @@ export function buildInitialEvidenceItems(
     kind: candidate.kind,
     ...(candidate.lineItemId ? { lineItemId: candidate.lineItemId } : {}),
     label: candidate.label,
-    // Private drafts never upload, so the bytes behind a draft ref are not on
-    // the organization host. Nothing is shared until a file is picked for it.
-    selected: false,
+    selected: true,
     existingRef: candidate.ref,
+    loading: true,
     file: null,
   }));
+}
+
+/** A draft file read back from private storage, or why it is missing. */
+export type DraftFileReadResult =
+  | { kind: "found"; file: File }
+  | { kind: "missing"; reason: string };
+
+/**
+ * Applies what private storage returned for each draft file: found files stay
+ * checked with their bytes; missing ones are unchecked and say why, so they
+ * never block the others.
+ */
+export function applyDraftFileReads(
+  items: readonly DraftEvidenceItem[],
+  reads: ReadonlyMap<string, DraftFileReadResult>,
+): DraftEvidenceItem[] {
+  return items.map((item) => {
+    const read = reads.get(item.id);
+    if (!item.loading || !read) return item;
+    if (read.kind === "found") {
+      return {
+        ...item,
+        loading: false,
+        selected: true,
+        file: read.file,
+        label: sanitizeEvidenceLabel(read.file.name, item.label),
+      };
+    }
+    return {
+      ...item,
+      loading: false,
+      selected: false,
+      missingReason: read.reason,
+    };
+  });
 }
 
 /**

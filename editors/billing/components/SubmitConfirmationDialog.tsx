@@ -31,6 +31,7 @@ import {
 } from "../lib/draftLinks.js";
 import {
   EVIDENCE_LOCKED_MESSAGE,
+  applyDraftFileReads,
   buildEvidenceUploadPlan,
   buildInitialEvidenceItems,
   createInitialSubmitFlowState,
@@ -41,11 +42,13 @@ import {
 } from "../lib/evidence.js";
 import type {
   DraftEvidenceItem,
+  DraftFileReadResult,
   LockedSubmission,
   UploadItemProgress,
 } from "../lib/evidence.js";
 import { uploadEvidencePlan } from "../lib/orgAttachments.js";
 import type { OrgAttachmentClient } from "../lib/orgAttachments.js";
+import { readOpenDraftFile } from "../private/attachments.js";
 import { formatDisplayDate, formatMoney } from "../vocabulary.js";
 import { OrgAttachmentScope } from "./OrgAttachmentScope.js";
 import { Button, Dialog } from "./Primitives.js";
@@ -72,6 +75,14 @@ function summarizePaymentRouting(state: InvoiceState): string {
     return `Bank · ${bank.name}`;
   }
   return "Not specified on draft";
+}
+
+/**
+ * A draft file without its bytes on this device can't be checked until a
+ * file is chosen for it, so it never blocks the others.
+ */
+function canToggle(item: DraftEvidenceItem): boolean {
+  return !(item.loading || (item.missingReason && !item.file));
 }
 
 function EvidenceKindIcon({ kind }: { kind: EvidenceKind }) {
@@ -134,6 +145,11 @@ export interface SubmitConfirmationDialogProps {
   initialReplacesId?: string | null;
   /** Test seam: provide a fake Connect attachment client instead of resolving one from the org Switchboard. */
   attachmentClientOverride?: OrgAttachmentClient | null;
+  /**
+   * Reads a file attached to the draft from its private store (ADR 0020).
+   * Defaults to the draft open in Billing; never the organization's host.
+   */
+  readDraftFile?: (ref: string) => Promise<DraftFileReadResult>;
   /** Test seam: customize EVIDENCE_PENDING auto-retry delays. */
   pendingRetryDelaysMs?: readonly number[];
   /** What an earlier submit for this draft revision sent. When set, the evidence is fixed to it. */
@@ -174,6 +190,7 @@ function SubmitConfirmationDialogBody({
   rejectedSubmissions,
   initialReplacesId,
   attachmentClientOverride,
+  readDraftFile,
   pendingRetryDelaysMs = DEFAULT_PENDING_RETRY_DELAYS_MS,
   lockedSubmission,
   onSubmissionLocked,
@@ -240,6 +257,37 @@ function SubmitConfirmationDialogBody({
     };
   }, []);
 
+  // Read every file attached to the draft from private storage once, so it
+  // is listed checked with its bytes, or unchecked when it is not here.
+  const initialItemsRef = useRef(items);
+  const readDraftFileRef = useRef(readDraftFile);
+  useEffect(() => {
+    const pending = initialItemsRef.current.filter(
+      (item) => item.loading && item.existingRef,
+    );
+    if (pending.length === 0) return;
+    const read =
+      readDraftFileRef.current ??
+      ((ref: string) => readOpenDraftFile(draftId, ref));
+    let cancelled = false;
+    void Promise.all(
+      pending.map(async (item): Promise<[string, DraftFileReadResult]> => [
+        item.id,
+        await read(item.existingRef ?? "").catch((): DraftFileReadResult => ({
+          kind: "missing",
+          reason: "Could not load this file. Attach it again.",
+        })),
+      ]),
+    ).then((entries) => {
+      if (cancelled) return;
+      const reads = new Map(entries);
+      setItems((prev) => applyDraftFileReads(prev, reads));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [draftId]);
+
   const lineDescriptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const [idx, line] of state.lineItems.entries()) {
@@ -288,6 +336,8 @@ function SubmitConfirmationDialogBody({
     uploadPlan.ready.length +
     uploadPlan.missingFileItems.length;
 
+  const filesLoading = items.some((item) => item.loading);
+
   const isBusy =
     flow.phase === "uploading" ||
     flow.phase === "submitting" ||
@@ -323,7 +373,9 @@ function SubmitConfirmationDialogBody({
     resetIdleIfEditable();
     setItems((prev) =>
       prev.map((item) =>
-        item.id === itemId ? { ...item, selected: !item.selected } : item,
+        item.id === itemId && canToggle(item)
+          ? { ...item, selected: !item.selected }
+          : item,
       ),
     );
   }
@@ -345,6 +397,8 @@ function SubmitConfirmationDialogBody({
                 label,
                 selected: true,
                 file,
+                loading: false,
+                missingReason: undefined,
                 uploadedRef: undefined,
               }
             : item,
@@ -401,6 +455,8 @@ function SubmitConfirmationDialogBody({
               ),
               selected: true,
               file,
+              loading: false,
+              missingReason: undefined,
               uploadedRef: undefined,
             }
           : item,
@@ -529,7 +585,8 @@ function SubmitConfirmationDialogBody({
   }
 
   async function handleSubmit() {
-    if (validationIssue || isBusy || inFlightRef.current) return;
+    if (validationIssue || isBusy || filesLoading || inFlightRef.current)
+      return;
     inFlightRef.current = true;
     try {
       await runSubmit();
@@ -1001,7 +1058,12 @@ function SubmitConfirmationDialogBody({
                         <input
                           type="checkbox"
                           checked={item.selected}
-                          disabled={isBusy}
+                          disabled={isBusy || !canToggle(item)}
+                          aria-describedby={
+                            item.missingReason
+                              ? `${item.id}-missing`
+                              : undefined
+                          }
                           onChange={() => toggleItem(item.id)}
                         />
                         <EvidenceKindIcon kind={item.kind} />
@@ -1011,10 +1073,16 @@ function SubmitConfirmationDialogBody({
                             {evidenceKindLabel(item.kind)}
                             {lineCaption ? ` · ${lineCaption}` : ""}
                             {fileSize ? ` · ${fileSize}` : ""}
-                            {item.existingRef && !item.file && !item.inherited
-                              ? " · Choose the file to share"
-                              : ""}
+                            {item.loading ? " · Loading file…" : ""}
                           </span>
+                          {item.missingReason && !item.file ? (
+                            <span
+                              id={`${item.id}-missing`}
+                              className="bl-field-error"
+                            >
+                              {item.missingReason}
+                            </span>
+                          ) : null}
                         </span>
                       </label>
 
@@ -1155,6 +1223,7 @@ function SubmitConfirmationDialogBody({
             kind="primary"
             disabled={
               Boolean(validationIssue) ||
+              filesLoading ||
               (isCorrection &&
                 !isLocked &&
                 changeNoteValidation !== null &&

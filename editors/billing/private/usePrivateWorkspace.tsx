@@ -22,6 +22,11 @@ import {
   resolveLocalReactor,
 } from "./connect-port.js";
 import { browserDeviceAnchors } from "./device-anchor.js";
+import {
+  createDeviceAttachmentService,
+  createPersonalAttachmentService,
+  indexedDbFileBackend,
+} from "./draft-files.js";
 import { publishDraftIndex } from "./draft-index.js";
 import { browserLegacyStorage } from "./legacy-storage.js";
 import {
@@ -197,6 +202,15 @@ export function usePrivateWorkspace({
   // Derived during render: a view loaded for another identity is never shown.
   const view = loaded?.key === identityKey ? loaded.view : null;
 
+  // This account's device file store (ADR 0020): one IndexedDB database per
+  // account, opened on first use; null without browser storage.
+  const viewAccount = view?.kind === "ready" ? view.account : null;
+  const deviceFiles = useMemo(() => {
+    if (viewAccount === null) return null;
+    const backend = indexedDbFileBackend(viewAccount);
+    return backend ? createDeviceAttachmentService(backend) : null;
+  }, [viewAccount]);
+
   // The documents and drives whose changes reload the space.
   const scope = useRef<PrivateScope>(NO_SCOPE);
   useEffect(() => {
@@ -260,9 +274,21 @@ export function usePrivateWorkspace({
             known: registry.organizationHosts(),
           }),
         onWriteStopped: refresh,
+        // Files stay where the draft is: this browser, or the personal
+        // Switchboard named explicitly (never Connect's first backend).
+        attachmentsFor: (entry, checkWrite) => {
+          if (entry.location === "device") return deviceFiles;
+          const personal = view.record.personal;
+          if (personal?.driveId !== entry.driveId) return null;
+          return createPersonalAttachmentService({
+            origin: personal.origin,
+            getToken: ambientRenownTokenProvider,
+            checkWrite,
+          });
+        },
       });
     }
-  }, [view, driveId, port, registry]);
+  }, [view, driveId, port, registry, deviceFiles]);
 
   // Close the space, and any open draft, as soon as a private drive starts
   // syncing somewhere it must not; while a sync only Connect can remove keeps

@@ -5,6 +5,7 @@ import { buildSubmissionPayload } from "./draftLinks.js";
 import {
   ATTACHMENT_UNAVAILABLE_MESSAGE,
   buildEvidenceUploadPlan,
+  applyDraftFileReads,
   buildInitialEvidenceItems,
   createInitialSubmitFlowState,
   downloadFileName,
@@ -147,20 +148,62 @@ describe("buildInitialEvidenceItems and buildEvidenceUploadPlan", () => {
     });
     const items = buildInitialEvidenceItems(state);
     expect(items).toHaveLength(2);
+    // Every file attached to the invoice is checked by default (ADR 0020);
+    // its bytes are read from the draft's private store next.
     expect(items[0]).toMatchObject({
       kind: "baseInvoice",
       existingRef: REF_A,
-      // Draft refs have no bytes on the organization host: nothing is shared
-      // until the contributor picks the file.
-      selected: false,
+      selected: true,
+      loading: true,
       file: null,
     });
     expect(items[1]).toMatchObject({
       kind: "timeTrackingReport",
       existingRef: REF_B,
-      selected: false,
+      selected: true,
+      loading: true,
       file: null,
     });
+  });
+
+  it("keeps found draft files checked with their bytes and unchecks missing ones (ADR 0020)", () => {
+    const state = makeInvoiceState({
+      baseInvoice: REF_A,
+      timeTrackingReport: REF_B,
+    });
+    const items = buildInitialEvidenceItems(state);
+    const pdf = makeFile("Invoice-07G.pdf", "%PDF-1.7", "application/pdf");
+    const read = applyDraftFileReads(
+      items,
+      new Map([
+        [items[0].id, { kind: "found" as const, file: pdf }],
+        [
+          items[1].id,
+          {
+            kind: "missing" as const,
+            reason: "File not on this device. Attach it again.",
+          },
+        ],
+      ]),
+    );
+    expect(read[0]).toMatchObject({
+      selected: true,
+      loading: false,
+      file: pdf,
+      label: "Invoice-07G.pdf",
+    });
+    expect(read[1]).toMatchObject({
+      selected: false,
+      loading: false,
+      file: null,
+      missingReason: "File not on this device. Attach it again.",
+    });
+    const plan = buildEvidenceUploadPlan(read);
+    expect(plan.uploads.map((u) => u.itemId)).toEqual([items[0].id]);
+    expect(plan.missingFileItems).toEqual([]);
+    expect(plan.skippedCount).toBe(1);
+    // Items already resolved, or without a read, are left as they are.
+    expect(applyDraftFileReads(read, new Map())).toEqual(read);
   });
 
   it("builds the upload list strictly from selected items with files and excludes unselected items", () => {

@@ -68,4 +68,34 @@ describe("draft index (who may open and write a private draft)", () => {
     publishDraftIndex(null);
     expect(access.checkWrite()).toMatch(/still loading/);
   });
+
+  it("gives an open draft the private store for its files, with its own write check (ADR 0020)", () => {
+    const store = { name: "device store" };
+    const attachmentsFor = vi.fn(
+      (_entry: DraftEntry, _check: () => string | null) => store as never,
+    );
+    let problem: string | null = null;
+    publishDraftIndex({
+      kind: "open",
+      drafts: new Map([["d1", { location: "device", driveId: "local-1" }]]),
+      writeProblem: () => problem,
+      onWriteStopped: vi.fn(),
+      attachmentsFor,
+    });
+    const access = draftAccessOf("d1");
+    if (access.kind !== "open") throw new Error("not open");
+    expect(access.attachments).toBe(store);
+    expect(attachmentsFor.mock.calls[0]?.[0]).toEqual({
+      location: "device",
+      driveId: "local-1",
+    });
+    const check = attachmentsFor.mock.calls[0][1];
+    expect(check()).toBeNull();
+    problem = REASON;
+    expect(check()).toBe(REASON);
+    // Without a store the draft has none, so the guard keeps refusing.
+    open(() => null);
+    const plain = draftAccessOf("d1");
+    expect(plain.kind === "open" ? plain.attachments : "closed").toBeNull();
+  });
 });
