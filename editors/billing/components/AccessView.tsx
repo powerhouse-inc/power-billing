@@ -415,6 +415,8 @@ export function AccessView({
   policyRequest = null,
   can,
   initialTab = "People",
+  tab: controlledTab,
+  onTabChange,
   headerAccessory,
   onCommit,
   onSetPolicies,
@@ -432,6 +434,9 @@ export function AccessView({
   policyRequest?: PolicyRequest | null;
   can?: readonly WorkspaceAbility[];
   initialTab?: AccessTab;
+  /** URL-backed tab. Omit to manage the tab inside AccessView. */
+  tab?: AccessTab;
+  onTabChange?: (tab: AccessTab) => void;
   headerAccessory?: ReactNode;
   onCommit: (next: Directory) => Promise<void>;
   onSetPolicies?: (revision: number, next: Policies) => Promise<void>;
@@ -456,7 +461,8 @@ export function AccessView({
     revision: number;
   } | null>(null);
   const [query, setQuery] = useState("");
-  const [tab, setTab] = useState<AccessTab>(initialTab);
+  const [localTab, setLocalTab] = useState<AccessTab>(initialTab);
+  const selectedTab = controlledTab ?? localTab;
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -486,7 +492,14 @@ export function AccessView({
     ...(canViewHistory ? (["Changes"] as const) : []),
     "Role permissions",
   ];
-  const effectiveTab: AccessTab = availableTabs.includes(tab) ? tab : "People";
+  const effectiveTab: AccessTab = availableTabs.includes(selectedTab)
+    ? selectedTab
+    : "People";
+
+  function changeTab(next: AccessTab) {
+    if (controlledTab === undefined) setLocalTab(next);
+    onTabChange?.(next);
+  }
 
   const { members, active } = directory;
   const missingRoles = ROLES.filter(
@@ -631,7 +644,7 @@ export function AccessView({
             label="Access settings"
             items={availableTabs}
             value={effectiveTab}
-            change={setTab}
+            change={changeTab}
             badges={policyRequestWaitingForMe ? { Policies: 1 } : undefined}
           />
           {effectiveTab === "People" ? (
@@ -667,7 +680,7 @@ export function AccessView({
               . Review in Policies to confirm or decline.
             </span>
             {canOpenPoliciesTab ? (
-              <Button kind="primary" onClick={() => setTab("Policies")}>
+              <Button kind="primary" onClick={() => changeTab("Policies")}>
                 Review in Policies
               </Button>
             ) : null}

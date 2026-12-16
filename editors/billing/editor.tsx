@@ -34,6 +34,7 @@ import type {
   SubmissionDetail,
 } from "../../billing/protocol.js";
 import { AccessView, BootstrapView } from "./components/AccessView.js";
+import type { AccessTab } from "./components/AccessView.js";
 import { BillingIcon } from "./components/BillingIcon.js";
 import { BillingShell } from "./components/BillingShell.js";
 import { DraftPageShell } from "./components/DraftPageShell.js";
@@ -41,6 +42,7 @@ import { InvoiceRegister } from "./components/InvoiceRegister.js";
 import type { PaymentsTab, ReviewTab } from "./components/InvoiceRegister.js";
 import { Button } from "./components/Primitives.js";
 import { SettingsView } from "./components/SettingsView.js";
+import type { SettingsTab } from "./components/SettingsView.js";
 import { SubmissionDetailView } from "./components/SubmissionDetailView.js";
 import { editorConfig } from "./config.js";
 import { useBillingDriveIcon } from "./hooks/useBillingDriveIcon.js";
@@ -50,6 +52,7 @@ import { BillingCommandError } from "./lib/billingClient.js";
 import {
   DEFAULT_PAYMENTS_TAB,
   DEFAULT_REVIEW_TAB,
+  DEFAULT_SETTINGS_ACCESS_TAB,
   billingRouteSearch,
   definedSearch,
   readBillingRoute,
@@ -361,6 +364,8 @@ function AuthenticatedBillingApp({
         page: dest,
         reviewTab: DEFAULT_REVIEW_TAB,
         paymentsTab: DEFAULT_PAYMENTS_TAB,
+        settingsTab: null,
+        settingsAccessTab: DEFAULT_SETTINGS_ACCESS_TAB,
         open: null,
       });
       setReturnFocusKey(null);
@@ -385,6 +390,21 @@ function AuthenticatedBillingApp({
     (tab: PaymentsTab) => {
       navigateTo(
         { ...route, page: currentPage, paymentsTab: tab },
+        { replace: true },
+      );
+    },
+    [navigateTo, route, currentPage],
+  );
+
+  const handleSettingsTabChange = useCallback(
+    (next: { tab: SettingsTab; accessTab: AccessTab }) => {
+      navigateTo(
+        {
+          ...route,
+          page: currentPage,
+          settingsTab: next.tab,
+          settingsAccessTab: next.accessTab,
+        },
         { replace: true },
       );
     },
@@ -1046,6 +1066,9 @@ function AuthenticatedBillingApp({
             onCancelPolicyOff={handleCancelPolicyOff}
             onLoadDirectoryHistory={handleLoadDirectoryHistory}
             onRefresh={() => billingWs.refresh()}
+            routeTab={route.settingsTab}
+            routeAccessTab={route.settingsAccessTab}
+            onSettingsTabChange={handleSettingsTabChange}
           />
         </>
       );
@@ -1103,6 +1126,9 @@ function AuthenticatedBillingApp({
             onCancelPolicyOff={handleCancelPolicyOff}
             onLoadDirectoryHistory={handleLoadDirectoryHistory}
             onRefresh={() => billingWs.refresh()}
+            routeTab={route.settingsTab}
+            routeAccessTab={route.settingsAccessTab}
+            onSettingsTabChange={handleSettingsTabChange}
           />
         </>
       );

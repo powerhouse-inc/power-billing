@@ -2330,8 +2330,29 @@
   transform: translateX(20px);
 }
 
+/* A locked on switch keeps its on position with the muted design token
+   instead of the pale disabled opacity, in light and dark mode. */
+.billing button.bm-switch[role="switch"]:disabled[aria-checked="true"] {
+  opacity: 1;
+  background: var(--bl-muted);
+  border-color: var(--bl-muted);
+}
+
+.billing
+  button.bm-switch[role="switch"]:disabled[aria-checked="true"]
+  .bm-switch-thumb {
+  background: var(--bl-surface);
+}
+
 .billing .bm-policy-readonly dt {
-  max-width: 58ch;
+  display: grid;
+  gap: var(--bl-1);
+  min-width: 0;
+}
+
+.billing .bm-policy-readonly > div {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
 }
 
 .billing .bm-policy-readonly dd {
