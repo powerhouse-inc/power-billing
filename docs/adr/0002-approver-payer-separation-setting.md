@@ -1,6 +1,6 @@
 # 0002. Separating approver and payer is an organization setting
 
-Status: accepted
+Status: accepted; amended by [0013](0013-turning-a-policy-off-needs-a-second-admin.md)
 Date: 2026-12-15
 
 ## Context

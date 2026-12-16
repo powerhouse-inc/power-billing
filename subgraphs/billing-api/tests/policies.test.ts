@@ -79,6 +79,30 @@ async function workspaceId(t: Team) {
   return ref.workspaceId;
 }
 
+/** BOB becomes a second administrator. */
+async function addBobAsAdmin(t: Team) {
+  const members = ok(await t.workspace(ADMIN)).directory!.members.map((m) =>
+    m.address === BOB ? { ...m, roles: ["admin", "contributor"] } : m,
+  );
+  ok(await saveTeam(t, members));
+}
+
+/** ADR 0013: `who` asks to turn `policies` off; answers the request id. */
+async function requestOff(t: Team, policies: Partial<Policies>, who = ADMIN) {
+  return ok(
+    await t.command(who, {
+      type: "requestPolicyOff",
+      turnOff: { ...OFF, ...policies },
+    }),
+  ).workspace.policyRequest!.id;
+}
+
+const confirmOff = (t: Team, requestId: string, who = BOB) =>
+  t.command(who, { type: "confirmPolicyOff", requestId });
+
+const cancelOff = (t: Team, requestId: string, who = ADMIN) =>
+  t.command(who, { type: "cancelPolicyOff", requestId });
+
 describe("07i: policies are read-only for members", () => {
   it("both start off, and every member reads them", async () => {
     const t = await activeTeam();
@@ -264,7 +288,14 @@ describe("07i: separateApproverAndPayer (ADR 0002)", () => {
     // Refused before anything is written.
     expect(t.documents.operationLog(id)).toHaveLength(logged);
 
-    ok(await setPolicies(t, { separateApproverAndPayer: false }));
+    // ADR 0013: off takes a request and another administrator's confirmation.
+    await addBobAsAdmin(t);
+    ok(
+      await confirmOff(
+        t,
+        await requestOff(t, { separateApproverAndPayer: true }),
+      ),
+    );
     expect(ok(await t.workspace(PAYER)).payments[0].can).toEqual([
       "schedulePayment",
     ]);
@@ -447,6 +478,7 @@ describe("07i: adminRoleChangesNeedAnotherAdmin (ADR 0003)", () => {
       "saveDirectory",
       "setPolicies",
       "directoryHistory",
+      "requestPolicyOff",
     ]);
     const mine = withRoles(ADMIN, ["admin", "reviewer"]).map((m) =>
       m.address === BOB ? { ...m, roles: ["admin", "contributor"] } : m,
@@ -791,57 +823,90 @@ describe("07i: directory history (A11)", () => {
 
   it("records a policy switched off and on, and the change made in between, each with its actor (L1)", async () => {
     const t = await activeTeam();
+    await addBobAsAdmin(t);
     ok(await setPolicies(t, { adminRoleChangesNeedAnotherAdmin: true }));
     advance(1_000);
+    const askedAt = nowIso();
+    const requestId = await requestOff(t, {
+      adminRoleChangesNeedAnotherAdmin: true,
+    });
+    advance(1_000);
     const offAt = nowIso();
-    ok(await setPolicies(t, { adminRoleChangesNeedAnotherAdmin: false }));
+    ok(await confirmOff(t, requestId));
     advance(1_000);
     const ownAt = nowIso();
-    ok(await saveTeam(t, withRoles(ADMIN, ["admin", "reviewer"])));
+    ok(
+      await saveTeam(
+        t,
+        withRoles(ADMIN, ["admin", "reviewer"]).map((m) =>
+          m.address === BOB ? { ...m, roles: ["admin", "contributor"] } : m,
+        ),
+      ),
+    );
     advance(1_000);
     const onAt = nowIso();
     ok(await setPolicies(t, { adminRoleChangesNeedAnotherAdmin: true }));
-    const [on, own, off] = ok(await history(t)).directoryHistory!.entries;
-    expect([on, own, off].map(({ id: _id, ...entry }) => entry)).toEqual([
-      {
-        at: onAt,
-        actor: ADMIN,
-        actorName: "Ada Admin",
-        changes: [
-          {
-            kind: "policyChanged",
-            policy: "adminRoleChangesNeedAnotherAdmin",
-            enabled: true,
-          },
-        ],
-      },
-      {
-        at: ownAt,
-        actor: ADMIN,
-        actorName: "Ada Admin",
-        changes: [
-          {
-            kind: "rolesChanged",
-            address: ADMIN,
-            name: "Ada Admin",
-            added: ["reviewer"],
-            removed: [],
-          },
-        ],
-      },
-      {
-        at: offAt,
-        actor: ADMIN,
-        actorName: "Ada Admin",
-        changes: [
-          {
-            kind: "policyChanged",
-            policy: "adminRoleChangesNeedAnotherAdmin",
-            enabled: false,
-          },
-        ],
-      },
-    ]);
+    const [on, own, off, asked] = ok(await history(t)).directoryHistory!
+      .entries;
+    expect([on, own, off, asked].map(({ id: _id, ...entry }) => entry)).toEqual(
+      [
+        {
+          at: onAt,
+          actor: ADMIN,
+          actorName: "Ada Admin",
+          changes: [
+            {
+              kind: "policyChanged",
+              policy: "adminRoleChangesNeedAnotherAdmin",
+              enabled: true,
+            },
+          ],
+        },
+        {
+          at: ownAt,
+          actor: ADMIN,
+          actorName: "Ada Admin",
+          changes: [
+            {
+              kind: "rolesChanged",
+              address: ADMIN,
+              name: "Ada Admin",
+              added: ["reviewer"],
+              removed: [],
+            },
+          ],
+        },
+        {
+          at: offAt,
+          actor: BOB,
+          actorName: "Bob",
+          changes: [
+            {
+              kind: "policyOffConfirmed",
+              policies: ["adminRoleChangesNeedAnotherAdmin"],
+              requestedBy: ADMIN,
+              requestedByName: "Ada Admin",
+            },
+            {
+              kind: "policyChanged",
+              policy: "adminRoleChangesNeedAnotherAdmin",
+              enabled: false,
+            },
+          ],
+        },
+        {
+          at: askedAt,
+          actor: ADMIN,
+          actorName: "Ada Admin",
+          changes: [
+            {
+              kind: "policyOffRequested",
+              policies: ["adminRoleChangesNeedAnotherAdmin"],
+            },
+          ],
+        },
+      ],
+    );
   });
 
   it("never shows the host operator's wallet (L6)", async () => {
@@ -887,20 +952,17 @@ describe("07i: directory history (A11)", () => {
     expect(counter.reads).toBe(1);
     // A directory change is read on the next call.
     advance(1_000);
-    ok(await setPolicies(t, {}));
+    const current = ok(await t.workspace(ADMIN)).directory!;
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: { ...current, name: "Acme Group" },
+      }),
+    );
     const after = ok(await history(t)).directoryHistory!;
     expect(counter.reads).toBe(2);
     expect(after.entries[0].changes).toEqual([
-      {
-        kind: "policyChanged",
-        policy: "separateApproverAndPayer",
-        enabled: false,
-      },
-      {
-        kind: "policyChanged",
-        policy: "adminRoleChangesNeedAnotherAdmin",
-        enabled: false,
-      },
+      { kind: "organizationRenamed", before: "Acme Ltd", after: "Acme Group" },
     ]);
     expect(after.entries.slice(1)).toEqual(all.entries);
   });
@@ -963,4 +1025,431 @@ describe("07i: directory history (A11)", () => {
       "INVALID_STATE",
     );
   });
+});
+
+describe("ADR 0013: turning a policy off needs a second administrator", () => {
+  /** ADMIN and BOB administer; both policies are on. */
+  async function twoAdminsBothOn() {
+    const t = await activeTeam();
+    await addBobAsAdmin(t);
+    ok(
+      await setPolicies(t, {
+        separateApproverAndPayer: true,
+        adminRoleChangesNeedAnotherAdmin: true,
+      }),
+    );
+    return t;
+  }
+
+  const ALL_ON: Policies = {
+    separateApproverAndPayer: true,
+    adminRoleChangesNeedAnotherAdmin: true,
+  };
+
+  it("setPolicies refuses turning a policy off in plain words and writes nothing; turning on is immediate", async () => {
+    const t = await activeTeam();
+    ok(await setPolicies(t, { adminRoleChangesNeedAnotherAdmin: true }));
+    const id = await workspaceId(t);
+    const logged = t.documents.operationLog(id).length;
+    expect(await setPolicies(t, { separateApproverAndPayer: true })).toEqual({
+      ok: false,
+      error: {
+        code: "SECOND_ADMIN_REQUIRED",
+        message: "Turning a policy off needs another administrator to confirm.",
+      },
+    });
+    expect(t.documents.operationLog(id)).toHaveLength(logged);
+    const out = ok(
+      await setPolicies(t, {
+        separateApproverAndPayer: true,
+        adminRoleChangesNeedAnotherAdmin: true,
+      }),
+    );
+    expect(out.workspace.policies).toEqual(ALL_ON);
+  });
+
+  it("an organization with one administrator cannot turn a policy off", async () => {
+    const t = await activeTeam();
+    ok(await setPolicies(t, { separateApproverAndPayer: true }));
+    expect(ok(await t.workspace(ADMIN)).can).not.toContain("requestPolicyOff");
+    const id = await workspaceId(t);
+    const logged = t.documents.operationLog(id).length;
+    expect(
+      await t.command(ADMIN, {
+        type: "requestPolicyOff",
+        turnOff: { ...OFF, separateApproverAndPayer: true },
+      }),
+    ).toEqual({
+      ok: false,
+      error: {
+        code: "SECOND_ADMIN_REQUIRED",
+        message:
+          "Turning a policy off needs another administrator to confirm. Add another administrator first.",
+      },
+    });
+    expect(t.documents.operationLog(id)).toHaveLength(logged);
+    expect(ok(await t.workspace(ADMIN)).policyRequest).toBeNull();
+  });
+
+  it("asks, shows the request to every member, and another administrator confirms", async () => {
+    const t = await twoAdminsBothOn();
+    const before = await revisionOf(t);
+    expect(ok(await t.workspace(ADMIN)).can).toEqual([
+      "saveDirectory",
+      "setPolicies",
+      "directoryHistory",
+      "requestPolicyOff",
+    ]);
+    advance(60_000);
+    const askedAt = nowIso();
+    const requestId = await requestOff(t, {
+      adminRoleChangesNeedAnotherAdmin: true,
+    });
+    const request = {
+      id: requestId,
+      turnOff: { ...OFF, adminRoleChangesNeedAnotherAdmin: true },
+      requestedBy: ADMIN,
+      requestedByName: "Ada Admin",
+      requestedAt: askedAt,
+    };
+    const ada = ok(await t.workspace(ADMIN));
+    expect(ada.policies).toEqual(ALL_ON);
+    expect(ada.policyRequest).toEqual(request);
+    expect(ada.directory!.revision).toBe(before);
+    expect(ada.can).toEqual([
+      "saveDirectory",
+      "setPolicies",
+      "directoryHistory",
+      "cancelPolicyOff",
+    ]);
+    const bob = ok(await t.workspace(BOB));
+    expect(bob.policyRequest).toEqual(request);
+    // The own-roles policy is on: no changeOwnRoles.
+    expect(bob.can).toEqual([
+      "saveDirectory",
+      "setPolicies",
+      "directoryHistory",
+      "confirmPolicyOff",
+      "cancelPolicyOff",
+    ]);
+    for (const who of [ALICE, REVIEWER, PAYER]) {
+      const member = ok(await t.workspace(who));
+      expect(member.policyRequest).toEqual(request);
+      expect(member.can).toEqual([]);
+    }
+    expect(ok(await t.workspace(OPERATOR)).policyRequest).toBeNull();
+
+    advance(60_000);
+    const out = ok(await confirmOff(t, requestId));
+    expect(out.workspace.policies).toEqual({
+      separateApproverAndPayer: true,
+      adminRoleChangesNeedAnotherAdmin: false,
+    });
+    expect(out.workspace.policyRequest).toBeNull();
+    expect(out.workspace.directory!.revision).toBe(before + 1);
+    const state = t.documents.workspaceState(await workspaceId(t))!;
+    expect(state.policies).toMatchObject({
+      updatedBy: BOB,
+      updatedAt: nowIso(),
+    });
+  });
+
+  it("refuses the requester's own confirmation in plain words, and writes nothing", async () => {
+    const t = await twoAdminsBothOn();
+    const requestId = await requestOff(t, { separateApproverAndPayer: true });
+    const id = await workspaceId(t);
+    const logged = t.documents.operationLog(id).length;
+    expect(await confirmOff(t, requestId, ADMIN)).toEqual({
+      ok: false,
+      error: {
+        code: "SECOND_ADMIN_REQUIRED",
+        message:
+          "You asked to turn this off, so another administrator has to confirm it.",
+      },
+    });
+    expect(t.documents.operationLog(id)).toHaveLength(logged);
+    expect(ok(await t.workspace(ADMIN)).policies).toEqual(ALL_ON);
+  });
+
+  it("refuses a second request while one is open", async () => {
+    const t = await twoAdminsBothOn();
+    const requestId = await requestOff(t, { separateApproverAndPayer: true });
+    for (const who of [ADMIN, BOB]) {
+      expect(
+        await t.command(who, {
+          type: "requestPolicyOff",
+          turnOff: { ...OFF, adminRoleChangesNeedAnotherAdmin: true },
+        }),
+      ).toMatchObject({
+        ok: false,
+        error: {
+          code: "INVALID_STATE",
+          message:
+            "A request to turn a policy off is already waiting. Confirm or cancel it first.",
+        },
+      });
+    }
+    expect(ok(await t.workspace(ADMIN)).policyRequest?.id).toBe(requestId);
+  });
+
+  it("refuses an unknown request id, and a request that is no longer open", async () => {
+    const t = await twoAdminsBothOn();
+    const gone = {
+      ok: false,
+      error: {
+        code: "NOT_FOUND",
+        message:
+          "This request to turn a policy off is no longer open. Reload to see the current one.",
+      },
+    };
+    expect(await confirmOff(t, "no-such-request")).toEqual(gone);
+    expect(await cancelOff(t, "no-such-request")).toEqual(gone);
+    const first = await requestOff(t, { separateApproverAndPayer: true });
+    // Bob declines; the old id confirms nothing.
+    ok(await cancelOff(t, first, BOB));
+    expect(await confirmOff(t, first)).toEqual(gone);
+    const second = await requestOff(t, { separateApproverAndPayer: true }, BOB);
+    expect(second).not.toBe(first);
+    expect(await confirmOff(t, first, ADMIN)).toEqual(gone);
+    expect(ok(await t.workspace(ADMIN)).policies).toEqual(ALL_ON);
+  });
+
+  it("the requester withdraws, or another administrator declines; nothing turns off", async () => {
+    const t = await twoAdminsBothOn();
+    const before = await revisionOf(t);
+    for (const who of [ADMIN, BOB]) {
+      const requestId = await requestOff(t, { separateApproverAndPayer: true });
+      const out = ok(await cancelOff(t, requestId, who));
+      expect(out.workspace.policyRequest).toBeNull();
+      expect(out.workspace.policies).toEqual(ALL_ON);
+      expect(out.workspace.directory!.revision).toBe(before);
+    }
+  });
+
+  it("refuses every step to anyone but an administrator, and writes nothing", async () => {
+    const t = await twoAdminsBothOn();
+    const requestId = await requestOff(t, { separateApproverAndPayer: true });
+    const id = await workspaceId(t);
+    const logged = t.documents.operationLog(id).length;
+    for (const who of [ALICE, REVIEWER, PAYER, OPERATOR]) {
+      for (const command of [
+        {
+          type: "requestPolicyOff",
+          turnOff: { ...OFF, adminRoleChangesNeedAnotherAdmin: true },
+        },
+        { type: "confirmPolicyOff", requestId },
+        { type: "cancelPolicyOff", requestId },
+      ]) {
+        expect(await t.command(who, command)).toMatchObject({
+          ok: false,
+          error: {
+            code: "FORBIDDEN",
+            message: "Only an administrator can change these settings.",
+          },
+        });
+      }
+    }
+    expect(t.documents.operationLog(id)).toHaveLength(logged);
+  });
+
+  it("a confirmation leaves the other policy as it is then", async () => {
+    const t = await activeTeam();
+    await addBobAsAdmin(t);
+    ok(await setPolicies(t, { adminRoleChangesNeedAnotherAdmin: true }));
+    const requestId = await requestOff(t, {
+      adminRoleChangesNeedAnotherAdmin: true,
+    });
+    // While it waits, Bob turns the other policy on: immediate.
+    ok(
+      await setPolicies(
+        t,
+        {
+          separateApproverAndPayer: true,
+          adminRoleChangesNeedAnotherAdmin: true,
+        },
+        BOB,
+      ),
+    );
+    const out = ok(await confirmOff(t, requestId));
+    expect(out.workspace.policies).toEqual({
+      separateApproverAndPayer: true,
+      adminRoleChangesNeedAnotherAdmin: false,
+    });
+  });
+
+  it("refuses naming no policy, or one that is already off", async () => {
+    const t = await activeTeam();
+    await addBobAsAdmin(t);
+    ok(await setPolicies(t, { separateApproverAndPayer: true }));
+    expect(
+      await t.command(ADMIN, { type: "requestPolicyOff", turnOff: OFF }),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "turnOff" },
+    });
+    expect(
+      await t.command(ADMIN, {
+        type: "requestPolicyOff",
+        turnOff: { ...OFF, adminRoleChangesNeedAnotherAdmin: true },
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_INPUT",
+        field: "turnOff.adminRoleChangesNeedAnotherAdmin",
+      },
+    });
+  });
+
+  it("validates its input and needs an organization", async () => {
+    const t = await activeTeam();
+    expect(
+      await t.command(ADMIN, {
+        type: "requestPolicyOff",
+        turnOff: { separateApproverAndPayer: true },
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_INPUT",
+        field: "turnOff.adminRoleChangesNeedAnotherAdmin",
+      },
+    });
+    for (const type of ["confirmPolicyOff", "cancelPolicyOff"]) {
+      expect(
+        await t.command(ADMIN, { type, requestId: "bad id!" }),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_INPUT", field: "requestId" },
+      });
+    }
+    const empty = setup();
+    expect(
+      code(
+        await empty.command(OPERATOR, {
+          type: "requestPolicyOff",
+          turnOff: { ...OFF, separateApproverAndPayer: true },
+        }),
+      ),
+    ).toBe("INVALID_STATE");
+  });
+
+  it("names a requester who left the directory as a former member", async () => {
+    const t = await twoAdminsBothOn();
+    await requestOff(t, { separateApproverAndPayer: true }, BOB);
+    const members = ok(await t.workspace(ADMIN)).directory!.members.filter(
+      (m) => m.address !== BOB,
+    );
+    ok(await saveTeam(t, members));
+    expect(ok(await t.workspace(ADMIN)).policyRequest).toMatchObject({
+      requestedBy: BOB,
+      requestedByName: "Former member",
+    });
+    expect(ok(await t.workspace(ADMIN)).can).toEqual([
+      "saveDirectory",
+      "setPolicies",
+      "directoryHistory",
+      "confirmPolicyOff",
+      "cancelPolicyOff",
+    ]);
+  });
+
+  it("records who asked, who declined, withdrew or confirmed, and when", async () => {
+    const t = await twoAdminsBothOn();
+    advance(1_000);
+    const askedAt = nowIso();
+    const first = await requestOff(t, { separateApproverAndPayer: true });
+    advance(1_000);
+    const declinedAt = nowIso();
+    ok(await cancelOff(t, first, BOB));
+    advance(1_000);
+    const secondAt = nowIso();
+    const second = await requestOff(t, ALL_ON, BOB);
+    advance(1_000);
+    const withdrawnAt = nowIso();
+    ok(await cancelOff(t, second, BOB));
+    advance(1_000);
+    const thirdAt = nowIso();
+    const third = await requestOff(t, ALL_ON, BOB);
+    advance(1_000);
+    const confirmedAt = nowIso();
+    ok(await confirmOff(t, third, ADMIN));
+    const entries = ok(await history(t)).directoryHistory!.entries.map(
+      ({ id: _id, ...entry }) => entry,
+    );
+    const both = [
+      "separateApproverAndPayer",
+      "adminRoleChangesNeedAnotherAdmin",
+    ];
+    expect(entries.slice(0, 6)).toEqual([
+      {
+        at: confirmedAt,
+        actor: ADMIN,
+        actorName: "Ada Admin",
+        changes: [
+          {
+            kind: "policyOffConfirmed",
+            policies: both,
+            requestedBy: BOB,
+            requestedByName: "Bob",
+          },
+          { kind: "policyChanged", policy: both[0], enabled: false },
+          { kind: "policyChanged", policy: both[1], enabled: false },
+        ],
+      },
+      {
+        at: thirdAt,
+        actor: BOB,
+        actorName: "Bob",
+        changes: [{ kind: "policyOffRequested", policies: both }],
+      },
+      {
+        at: withdrawnAt,
+        actor: BOB,
+        actorName: "Bob",
+        changes: [
+          {
+            kind: "policyOffCancelled",
+            policies: both,
+            requestedBy: BOB,
+            requestedByName: "Bob",
+          },
+        ],
+      },
+      {
+        at: secondAt,
+        actor: BOB,
+        actorName: "Bob",
+        changes: [{ kind: "policyOffRequested", policies: both }],
+      },
+      {
+        at: declinedAt,
+        actor: BOB,
+        actorName: "Bob",
+        changes: [
+          {
+            kind: "policyOffCancelled",
+            policies: ["separateApproverAndPayer"],
+            requestedBy: ADMIN,
+            requestedByName: "Ada Admin",
+          },
+        ],
+      },
+      {
+        at: askedAt,
+        actor: ADMIN,
+        actorName: "Ada Admin",
+        changes: [
+          {
+            kind: "policyOffRequested",
+            policies: ["separateApproverAndPayer"],
+          },
+        ],
+      },
+    ]);
+  });
+
+  async function history(t: Team) {
+    return t.command(ADMIN, { type: "directoryHistory" });
+  }
 });

@@ -57,6 +57,12 @@ const COMMAND_DESCRIPTIONS: Record<CommandType, string> = {
   setPolicies: "Administrator: sets the organization's two policies.",
   directoryHistory:
     "Administrator: the directory's change history, newest first.",
+  requestPolicyOff:
+    "Administrator: asks to turn policies off; another administrator confirms.",
+  confirmPolicyOff:
+    "Administrator who did not ask: confirms the open request; its policies turn off.",
+  cancelPolicyOff:
+    "Administrator: withdraws or declines the open request to turn policies off.",
 };
 
 /**

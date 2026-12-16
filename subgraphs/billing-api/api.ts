@@ -850,6 +850,33 @@ export function createBillingApi(
         return setPolicies(caller, command, request);
       case "directoryHistory":
         return history(caller, command, request);
+      case "requestPolicyOff":
+        return policyOff(caller, request, (actor, at) =>
+          BillingWorkspace.actions.requestPolicyOff({
+            id: randomUUID(),
+            separateApproverAndPayer: command.turnOff.separateApproverAndPayer,
+            adminRoleChangesNeedAnotherAdmin:
+              command.turnOff.adminRoleChangesNeedAnotherAdmin,
+            actor,
+            at,
+          }),
+        );
+      case "confirmPolicyOff":
+        return policyOff(caller, request, (actor, at) =>
+          BillingWorkspace.actions.confirmPolicyOff({
+            id: command.requestId,
+            actor,
+            at,
+          }),
+        );
+      case "cancelPolicyOff":
+        return policyOff(caller, request, (actor, at) =>
+          BillingWorkspace.actions.cancelPolicyOff({
+            id: command.requestId,
+            actor,
+            at,
+          }),
+        );
       case "submit":
         return submit(caller, command, request);
       case "getSubmission": {
@@ -1184,6 +1211,35 @@ export function createBillingApi(
       at: now().toISOString(),
     });
     // A refusal leaves no operation behind; a race is the reducer's to refuse.
+    dryRunWorkspace(state, action);
+    assertActionsApplied(
+      await documents.dispatchWorkspace(ref.workspaceId, [action], request),
+      1,
+    );
+    return { workspace: await workspaceFor(caller, request) };
+  }
+
+  /**
+   * ADR 0013: ask to turn policies off, confirm or cancel the open request.
+   * Administrators only; every other rule (the requester cannot confirm,
+   * one open request, the request id) is the reducer's, checked on a dry
+   * run so a refusal leaves no operation, with the caller and the server's
+   * time. Readers do not depend on the policies, so nothing else is written.
+   */
+  async function policyOff(
+    caller: Caller,
+    request: BillingRequest,
+    actionOf: (actor: string, at: string) => WorkspaceAction,
+  ): Promise<CommandOutput> {
+    const loaded = await loadWorkspace(caller, request);
+    if (!loaded) {
+      return fail("INVALID_STATE", "Billing is not set up for this drive yet.");
+    }
+    const { ref, state } = loaded;
+    if (!has(viewerOf(caller, state), "admin")) {
+      fail("FORBIDDEN", POLICY_MESSAGES.notAdmin);
+    }
+    const action = actionOf(caller.address, now().toISOString());
     dryRunWorkspace(state, action);
     assertActionsApplied(
       await documents.dispatchWorkspace(ref.workspaceId, [action], request),

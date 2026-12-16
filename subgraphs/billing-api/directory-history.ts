@@ -3,11 +3,13 @@
  * changed which member's name or roles, the organization's name and
  * activation, or a policy, and when.
  *
- * Built from the workspace's own BOOTSTRAP, SAVE_DIRECTORY and SET_POLICIES
- * operations by replaying the applied ones through the Billing Workspace
- * reducer and diffing consecutive states. Only these three touch the
- * directory, the policies or `revision`, so the replay must end exactly at
- * the stored state; when it does not, the history is not served.
+ * Built from the workspace's own BOOTSTRAP, SAVE_DIRECTORY, SET_POLICIES
+ * and (ADR 0013) REQUEST_POLICY_OFF, CONFIRM_POLICY_OFF and
+ * CANCEL_POLICY_OFF operations by replaying the applied ones through the
+ * Billing Workspace reducer and diffing consecutive states. Only these touch
+ * the directory, the policies, the request to turn policies off or
+ * `revision`, so the replay must end exactly at the stored state; when it
+ * does not, the history is not served.
  */
 import type {
   DirectoryChange,
@@ -19,6 +21,7 @@ import type {
 } from "../../billing/protocol.js";
 import { BillingWorkspace } from "../../document-models/billing-workspace/index.js";
 import type { DirectoryOperation, WorkspaceState } from "./documents.js";
+import { FORMER_MEMBER_NAME } from "./view.js";
 
 /** Directory operations read for one history at most; over it, UNAVAILABLE. */
 export const HISTORY_OPERATIONS_MAX = 10_000;
@@ -33,7 +36,7 @@ const POLICY_NAMES: readonly PolicyName[] = [
 type Snapshot = Pick<
   WorkspaceState,
   "organization" | "members" | "policies" | "revision"
->;
+> & { policyRequest: WorkspaceState["policyRequest"] };
 
 const lower = (address: string) => address.toLowerCase();
 
@@ -45,7 +48,59 @@ const snapshotOf = (state: Snapshot): Snapshot => ({
   members: state.members,
   policies: state.policies,
   revision: state.revision,
+  // A document stored before ADR 0013 has no request field.
+  policyRequest: state.policyRequest ?? null,
 });
+
+type Request = NonNullable<Snapshot["policyRequest"]>;
+
+const requestedPolicies = (request: Request): PolicyName[] =>
+  POLICY_NAMES.filter((policy) => request.turnOff[policy]);
+
+/** A request's policies and its requester, named as the directory had them. */
+function requestOf(request: Request, members: readonly Member[]) {
+  const requestedBy = lower(request.requestedBy);
+  return {
+    policies: requestedPolicies(request),
+    requestedBy,
+    requestedByName:
+      members.find((m) => lower(m.address) === requestedBy)?.name ??
+      FORMER_MEMBER_NAME,
+  };
+}
+
+/** ADR 0013: the request asked for, confirmed or cancelled by an operation. */
+function requestChanges(
+  type: string,
+  before: Snapshot,
+  after: Snapshot,
+): DirectoryChange[] {
+  if (type === "REQUEST_POLICY_OFF" && after.policyRequest) {
+    return [
+      {
+        kind: "policyOffRequested",
+        policies: requestedPolicies(after.policyRequest),
+      },
+    ];
+  }
+  if (type === "CONFIRM_POLICY_OFF" && before.policyRequest) {
+    return [
+      {
+        kind: "policyOffConfirmed",
+        ...requestOf(before.policyRequest, before.members),
+      },
+    ];
+  }
+  if (type === "CANCEL_POLICY_OFF" && before.policyRequest) {
+    return [
+      {
+        kind: "policyOffCancelled",
+        ...requestOf(before.policyRequest, before.members),
+      },
+    ];
+  }
+  return [];
+}
 
 function memberChanges(
   before: readonly Member[],
@@ -112,7 +167,7 @@ function changesOf(
       })),
     ];
   }
-  const changes: DirectoryChange[] = [];
+  const changes = requestChanges(type, before, after);
   const from = before.organization;
   const to = after.organization;
   if (from && to && from.name !== to.name) {
@@ -154,7 +209,16 @@ const sameSnapshot = (a: Snapshot, b: Snapshot) =>
   }) &&
   POLICY_NAMES.every((policy) => a.policies[policy] === b.policies[policy]) &&
   (a.policies.updatedAt ?? null) === (b.policies.updatedAt ?? null) &&
-  (a.policies.updatedBy ?? null) === (b.policies.updatedBy ?? null);
+  (a.policies.updatedBy ?? null) === (b.policies.updatedBy ?? null) &&
+  sameRequest(a.policyRequest ?? null, b.policyRequest ?? null);
+
+const sameRequest = (a: Request | null, b: Request | null) =>
+  a === null || b === null
+    ? a === b
+    : a.id === b.id &&
+      lower(a.requestedBy) === lower(b.requestedBy) &&
+      a.requestedAt === b.requestedAt &&
+      POLICY_NAMES.every((policy) => a.turnOff[policy] === b.turnOff[policy]);
 
 /**
  * Every change, oldest first, or null when the applied operations do not

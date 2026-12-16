@@ -14,3 +14,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0010. One workspace document, separate production identities, visible directory history](0010-workspace-identities-and-history.md)
 - [0011. A dedicated billing key anchors each organization's workspace](0011-workspace-trust-anchor.md)
 - [0012. The device keeps only trust ids in browser storage](0012-device-trust-ids-in-browser-storage.md)
+- [0013. Turning a policy off needs a second administrator](0013-turning-a-policy-off-needs-a-second-admin.md)

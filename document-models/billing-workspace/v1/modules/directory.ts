@@ -2,7 +2,9 @@
  * Directory: the organization's members, roles, activation and policies.
  * Each SAVE_DIRECTORY and SET_POLICIES input is a full snapshot with its actor
  * and time, so the administrators' change history (A11) is the diff of
- * consecutive applied operations.
+ * consecutive applied operations. Turning a policy off is a request that
+ * another administrator confirms (ADR 0013): REQUEST_POLICY_OFF,
+ * CONFIRM_POLICY_OFF and CANCEL_POLICY_OFF, each with its actor and time.
  */
 import { ph } from "document-model";
 import { billingWorkspaceModel, Role } from "../definition.js";
@@ -14,6 +16,7 @@ import {
   hasRole,
   memberOf,
   ROLES,
+  sameAddress,
   validName,
   ZERO_ADDRESS,
   type Member,
@@ -56,7 +59,49 @@ export const SetPoliciesInput = ph.input({
   },
 });
 
+export const RequestPolicyOffInput = ph.input({
+  fields: {
+    /** The request's id, created by the caller. */
+    id: ph.OID({ required: true }),
+    /** True for each policy to turn off; at least one. */
+    separateApproverAndPayer: ph.Boolean({ required: true }),
+    adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
+    actor: ph.EthereumAddress({ required: true }),
+    at: ph.DateTime({ required: true }),
+  },
+});
+
+export const ConfirmPolicyOffInput = ph.input({
+  fields: {
+    /** The open request's id. */
+    id: ph.OID({ required: true }),
+    actor: ph.EthereumAddress({ required: true }),
+    at: ph.DateTime({ required: true }),
+  },
+});
+
+export const CancelPolicyOffInput = ph.input({
+  fields: {
+    /** The open request's id. */
+    id: ph.OID({ required: true }),
+    actor: ph.EthereumAddress({ required: true }),
+    at: ph.DateTime({ required: true }),
+  },
+});
+
 export const MEMBERS_MAX = 500;
+
+const POLICY_NAMES = [
+  "separateApproverAndPayer",
+  "adminRoleChangesNeedAnotherAdmin",
+] as const;
+
+/** ADR 0013: the refusal of a policy turned off by one administrator. */
+export const SECOND_ADMIN_MESSAGE =
+  "Turning a policy off needs another administrator to confirm.";
+
+const REQUEST_GONE =
+  "This request to turn a policy off is no longer open. Reload to see the current one.";
 
 const sameRoles = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((role) => b.includes(role));
@@ -195,7 +240,12 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
         description:
           "Set both organization policies (ADR 0002, 0003). Administrators only.",
         input: SetPoliciesInput,
-        errors: errorsOf("InvalidState", "Forbidden", "StaleRevision"),
+        errors: errorsOf(
+          "InvalidState",
+          "Forbidden",
+          "StaleRevision",
+          "SecondAdminRequired",
+        ),
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           if (!hasRole(state.members, input.actor, "admin")) {
@@ -210,6 +260,14 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
               "Access changed since you loaded it. Reload and try again.",
             );
           }
+          // ADR 0013: turning on applies at once; turning off is a request.
+          if (
+            POLICY_NAMES.some(
+              (policy) => state.policies[policy] && !input[policy],
+            )
+          ) {
+            fail(errors.SecondAdminRequired, SECOND_ADMIN_MESSAGE);
+          }
           state.policies = {
             separateApproverAndPayer: input.separateApproverAndPayer,
             adminRoleChangesNeedAnotherAdmin:
@@ -218,6 +276,130 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
             updatedBy: input.actor.toLowerCase(),
           };
           state.revision += 1;
+        },
+      }),
+
+      requestPolicyOff: global({
+        description:
+          "Ask to turn one or both policies off; another administrator confirms (ADR 0013).",
+        input: RequestPolicyOffInput,
+        errors: errorsOf(
+          "InvalidState",
+          "Forbidden",
+          "InvalidInput",
+          "SecondAdminRequired",
+        ),
+        reduce(state, input, { errors }) {
+          assertLive(state.organization, errors.InvalidState);
+          if (!hasRole(state.members, input.actor, "admin")) {
+            fail(
+              errors.Forbidden,
+              "Only an administrator can ask to turn a policy off.",
+            );
+          }
+          if (state.policyRequest) {
+            fail(
+              errors.InvalidState,
+              "A request to turn a policy off is already waiting. Confirm or cancel it first.",
+            );
+          }
+          const named = POLICY_NAMES.filter((policy) => input[policy]);
+          if (named.length === 0) {
+            fail(
+              errors.InvalidInput,
+              "Choose a policy to turn off.",
+              "turnOff",
+            );
+          }
+          for (const policy of named) {
+            if (!state.policies[policy]) {
+              fail(
+                errors.InvalidInput,
+                "This policy is already off.",
+                `turnOff.${policy}`,
+              );
+            }
+          }
+          const otherAdmin = state.members.some(
+            (member) =>
+              member.roles.includes("admin") &&
+              !sameAddress(member.address, input.actor),
+          );
+          if (!otherAdmin) {
+            fail(
+              errors.SecondAdminRequired,
+              `${SECOND_ADMIN_MESSAGE} Add another administrator first.`,
+            );
+          }
+          state.policyRequest = {
+            id: input.id,
+            turnOff: {
+              separateApproverAndPayer: input.separateApproverAndPayer,
+              adminRoleChangesNeedAnotherAdmin:
+                input.adminRoleChangesNeedAnotherAdmin,
+            },
+            requestedBy: input.actor.toLowerCase(),
+            requestedAt: input.at,
+          };
+        },
+      }),
+
+      confirmPolicyOff: global({
+        description:
+          "Another administrator confirms the open request: its policies turn off (ADR 0013).",
+        input: ConfirmPolicyOffInput,
+        errors: errorsOf(
+          "InvalidState",
+          "Forbidden",
+          "NotFound",
+          "SecondAdminRequired",
+        ),
+        reduce(state, input, { errors }) {
+          assertLive(state.organization, errors.InvalidState);
+          if (!hasRole(state.members, input.actor, "admin")) {
+            fail(
+              errors.Forbidden,
+              "Only an administrator can confirm turning a policy off.",
+            );
+          }
+          const request = state.policyRequest;
+          if (!request || request.id !== input.id) {
+            return fail(errors.NotFound, REQUEST_GONE);
+          }
+          if (sameAddress(request.requestedBy, input.actor)) {
+            fail(
+              errors.SecondAdminRequired,
+              "You asked to turn this off, so another administrator has to confirm it.",
+            );
+          }
+          // Only the named policies; the other stays as it is now.
+          for (const policy of POLICY_NAMES) {
+            if (request.turnOff[policy]) state.policies[policy] = false;
+          }
+          state.policies.updatedAt = input.at;
+          state.policies.updatedBy = input.actor.toLowerCase();
+          state.policyRequest = null;
+          state.revision += 1;
+        },
+      }),
+
+      cancelPolicyOff: global({
+        description:
+          "Withdraw or decline the open request to turn policies off (ADR 0013).",
+        input: CancelPolicyOffInput,
+        errors: errorsOf("InvalidState", "Forbidden", "NotFound"),
+        reduce(state, input, { errors }) {
+          assertLive(state.organization, errors.InvalidState);
+          if (!hasRole(state.members, input.actor, "admin")) {
+            fail(
+              errors.Forbidden,
+              "Only an administrator can cancel a request to turn a policy off.",
+            );
+          }
+          if (state.policyRequest?.id !== input.id) {
+            fail(errors.NotFound, REQUEST_GONE);
+          }
+          state.policyRequest = null;
         },
       }),
     }),

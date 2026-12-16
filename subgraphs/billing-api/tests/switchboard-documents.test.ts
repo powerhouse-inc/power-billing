@@ -794,7 +794,14 @@ describe("Switchboard adapter: readers (07e)", () => {
     ]);
     const view = JSON.stringify({ branch: "main", scopes: ["global"] });
     const filter = JSON.stringify({
-      actionTypes: ["BOOTSTRAP", "SAVE_DIRECTORY", "SET_POLICIES"],
+      actionTypes: [
+        "BOOTSTRAP",
+        "SAVE_DIRECTORY",
+        "SET_POLICIES",
+        "REQUEST_POLICY_OFF",
+        "CONFIRM_POLICY_OFF",
+        "CANCEL_POLICY_OFF",
+      ],
     });
     expect(calls.filter((call) => call.startsWith("getOperations "))).toEqual([
       `getOperations view=${view} filter=${filter} paging=${JSON.stringify({ cursor: "0", limit: 11 })}`,

@@ -103,6 +103,28 @@ export const Policies = ph.object("Policies", {
   },
 });
 
+/** The policies a request would turn off (ADR 0013): at least one is true. */
+export const PolicyTurnOff = ph.object("PolicyTurnOff", {
+  fields: {
+    separateApproverAndPayer: ph.Boolean({ required: true }),
+    adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
+  },
+});
+
+/**
+ * ADR 0013: an administrator's open request to turn policies off. Another
+ * administrator confirms it (the policies turn off) or any administrator
+ * cancels it; at most one is open.
+ */
+export const PolicyRequest = ph.object("PolicyRequest", {
+  fields: {
+    id: ph.OID({ required: true }),
+    turnOff: ph.ref(PolicyTurnOff, { required: true }),
+    requestedBy: ph.EthereumAddress({ required: true }),
+    requestedAt: ph.DateTime({ required: true }),
+  },
+});
+
 export const SubmissionSummary = ph.object("SubmissionSummary", {
   fields: {
     invoiceNo: ph.String({ required: true }),
@@ -235,6 +257,8 @@ export const billingWorkspaceModel = defineDocumentModel({
             required: true,
           }),
           policies: ph.ref(Policies, { required: true }),
+          /** ADR 0013: the open request to turn policies off, if any. */
+          policyRequest: ph.ref(PolicyRequest),
           submissions: ph.list(ph.ref(SubmissionRecord, { required: true }), {
             required: true,
           }),
@@ -250,6 +274,7 @@ export const billingWorkspaceModel = defineDocumentModel({
           updatedAt: null,
           updatedBy: null,
         },
+        policyRequest: null,
         submissions: [],
       },
     },

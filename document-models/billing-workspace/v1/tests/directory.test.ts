@@ -343,7 +343,7 @@ describe("Billing Workspace directory: SET_POLICIES", () => {
     expectRefused(apply(document, setPolicies(document, {})), "INVALID_STATE");
   });
 
-  it("lets an administrator turn the own-roles policy off again", () => {
+  it("refuses turning a policy off: that needs another administrator (ADR 0013)", () => {
     const team = activeTeam();
     const first = apply(
       team,
@@ -351,13 +351,345 @@ describe("Billing Workspace directory: SET_POLICIES", () => {
     );
     const document = apply(
       first,
-      setPolicies(first, { adminRoleChangesNeedAnotherAdmin: false }, ADMIN, 3),
+      setPolicies(
+        first,
+        {
+          adminRoleChangesNeedAnotherAdmin: false,
+          separateApproverAndPayer: true,
+        },
+        ADMIN,
+        3,
+      ),
+    );
+    expectRefused(document, "SECOND_ADMIN_REQUIRED");
+    expect(lastMessage(document)).toBe(
+      "SECOND_ADMIN_REQUIRED: Turning a policy off needs another administrator to confirm.",
+    );
+    expect(document.state.global.policies).toStrictEqual(
+      first.state.global.policies,
+    );
+    expect(document.state.global.revision).toBe(3);
+  });
+
+  it("turns a policy on at once while the other stays on", () => {
+    const team = activeTeam();
+    const first = apply(
+      team,
+      setPolicies(team, { adminRoleChangesNeedAnotherAdmin: true }),
+    );
+    const document = apply(
+      first,
+      setPolicies(
+        first,
+        {
+          adminRoleChangesNeedAnotherAdmin: true,
+          separateApproverAndPayer: true,
+        },
+        ADMIN,
+        3,
+      ),
     );
     expectApplied(document);
-    expect(
-      document.state.global.policies.adminRoleChangesNeedAnotherAdmin,
-    ).toBe(false);
+    expect(document.state.global.policies).toMatchObject({
+      separateApproverAndPayer: true,
+      adminRoleChangesNeedAnotherAdmin: true,
+      updatedAt: at(3),
+    });
     expect(document.state.global.revision).toBe(4);
+  });
+});
+
+describe("Billing Workspace directory: turning a policy off (ADR 0013)", () => {
+  /** ADMIN and ADMIN2 administer the active team; both policies are on. */
+  function bothOn(): WorkspaceDocument {
+    let document = activeTeam();
+    document = apply(
+      document,
+      saveDirectory(document, {
+        members: [
+          ...document.state.global.members,
+          { address: ADMIN2, name: "Bea", roles: ["admin"] },
+        ],
+      }),
+    );
+    document = apply(
+      document,
+      setPolicies(document, {
+        separateApproverAndPayer: true,
+        adminRoleChangesNeedAnotherAdmin: true,
+      }),
+    );
+    expectApplied(document);
+    return document;
+  }
+
+  const request = (
+    turnOff: {
+      separateApproverAndPayer?: boolean;
+      adminRoleChangesNeedAnotherAdmin?: boolean;
+    },
+    actor = ADMIN,
+    id = "req-1",
+    minutes = 5,
+  ) =>
+    actions.requestPolicyOff({
+      id,
+      separateApproverAndPayer: turnOff.separateApproverAndPayer ?? false,
+      adminRoleChangesNeedAnotherAdmin:
+        turnOff.adminRoleChangesNeedAnotherAdmin ?? false,
+      actor,
+      at: at(minutes),
+    });
+
+  const confirm = (actor = ADMIN2, id = "req-1", minutes = 6) =>
+    actions.confirmPolicyOff({ id, actor, at: at(minutes) });
+
+  const cancel = (actor = ADMIN, id = "req-1", minutes = 6) =>
+    actions.cancelPolicyOff({ id, actor, at: at(minutes) });
+
+  it("records a request without changing the policies or the revision", () => {
+    const before = bothOn();
+    const document = apply(
+      before,
+      request(
+        { adminRoleChangesNeedAnotherAdmin: true },
+        ADMIN.toUpperCase().replace("0X", "0x"),
+      ),
+    );
+    expectApplied(document);
+    expect(document.state.global.policyRequest).toStrictEqual({
+      id: "req-1",
+      turnOff: {
+        separateApproverAndPayer: false,
+        adminRoleChangesNeedAnotherAdmin: true,
+      },
+      requestedBy: ADMIN,
+      requestedAt: at(5),
+    });
+    expect(document.state.global.policies).toStrictEqual(
+      before.state.global.policies,
+    );
+    expect(document.state.global.revision).toBe(before.state.global.revision);
+  });
+
+  it("another administrator confirms: only the named policy turns off, recorded with actor and time, and the revision moves", () => {
+    const before = bothOn();
+    const document = apply(
+      before,
+      request({ adminRoleChangesNeedAnotherAdmin: true }),
+      confirm(),
+    );
+    expectApplied(document);
+    expect(document.state.global.policies).toStrictEqual({
+      separateApproverAndPayer: true,
+      adminRoleChangesNeedAnotherAdmin: false,
+      updatedAt: at(6),
+      updatedBy: ADMIN2,
+    });
+    expect(document.state.global.policyRequest).toBeNull();
+    expect(document.state.global.revision).toBe(
+      before.state.global.revision + 1,
+    );
+  });
+
+  it("turns both off when the request names both", () => {
+    const document = apply(
+      bothOn(),
+      request({
+        separateApproverAndPayer: true,
+        adminRoleChangesNeedAnotherAdmin: true,
+      }),
+      confirm(),
+    );
+    expectApplied(document);
+    expect(document.state.global.policies).toMatchObject({
+      separateApproverAndPayer: false,
+      adminRoleChangesNeedAnotherAdmin: false,
+    });
+  });
+
+  it("leaves the other policy as it is at confirmation", () => {
+    let document = apply(
+      activeTeam(),
+      saveDirectory(activeTeam(), {
+        members: [...TEAM, { address: ADMIN2, name: "Bea", roles: ["admin"] }],
+      }),
+    );
+    document = apply(
+      document,
+      setPolicies(document, { adminRoleChangesNeedAnotherAdmin: true }),
+    );
+    document = apply(
+      document,
+      request({ adminRoleChangesNeedAnotherAdmin: true }),
+    );
+    // The other policy turns on while the request waits.
+    document = apply(
+      document,
+      setPolicies(
+        document,
+        {
+          separateApproverAndPayer: true,
+          adminRoleChangesNeedAnotherAdmin: true,
+        },
+        ADMIN2,
+        5,
+      ),
+    );
+    expectApplied(document);
+    document = apply(document, confirm());
+    expectApplied(document);
+    expect(document.state.global.policies).toMatchObject({
+      separateApproverAndPayer: true,
+      adminRoleChangesNeedAnotherAdmin: false,
+    });
+  });
+
+  it("refuses the requester's own confirmation", () => {
+    const requested = apply(
+      bothOn(),
+      request({ separateApproverAndPayer: true }),
+    );
+    const document = apply(requested, confirm(ADMIN));
+    expectRefused(document, "SECOND_ADMIN_REQUIRED");
+    expect(lastMessage(document)).toBe(
+      "SECOND_ADMIN_REQUIRED: You asked to turn this off, so another administrator has to confirm it.",
+    );
+    expect(document.state.global.policies.separateApproverAndPayer).toBe(true);
+    expect(document.state.global.policyRequest?.id).toBe("req-1");
+  });
+
+  it("refuses a request where nobody else could confirm it: one administrator", () => {
+    let document = activeTeam();
+    document = apply(
+      document,
+      setPolicies(document, { separateApproverAndPayer: true }),
+    );
+    document = apply(document, request({ separateApproverAndPayer: true }));
+    expectRefused(document, "SECOND_ADMIN_REQUIRED");
+    expect(lastMessage(document)).toBe(
+      "SECOND_ADMIN_REQUIRED: Turning a policy off needs another administrator to confirm. Add another administrator first.",
+    );
+    expect(document.state.global.policyRequest).toBeNull();
+  });
+
+  it("refuses a second request while one is open, from anyone", () => {
+    const requested = apply(
+      bothOn(),
+      request({ separateApproverAndPayer: true }),
+    );
+    for (const actor of [ADMIN, ADMIN2]) {
+      const document = apply(
+        requested,
+        request({ adminRoleChangesNeedAnotherAdmin: true }, actor, "req-2"),
+      );
+      expectRefused(document, "INVALID_STATE");
+      expect(document.state.global.policyRequest?.id).toBe("req-1");
+    }
+  });
+
+  it("refuses a request naming no policy, or a policy that is already off", () => {
+    let document = apply(bothOn(), request({}));
+    expectRefused(document, "INVALID_INPUT", "turnOff");
+    document = activeTeam();
+    document = apply(
+      document,
+      saveDirectory(document, {
+        members: [...TEAM, { address: ADMIN2, name: "Bea", roles: ["admin"] }],
+      }),
+    );
+    document = apply(
+      document,
+      setPolicies(document, { separateApproverAndPayer: true }),
+    );
+    document = apply(
+      document,
+      request({
+        separateApproverAndPayer: true,
+        adminRoleChangesNeedAnotherAdmin: true,
+      }),
+    );
+    expectRefused(
+      document,
+      "INVALID_INPUT",
+      "turnOff.adminRoleChangesNeedAnotherAdmin",
+    );
+    expect(document.state.global.policyRequest).toBeNull();
+  });
+
+  it("refuses members who are not administrators, for every step", () => {
+    const on = bothOn();
+    expectRefused(
+      apply(on, request({ separateApproverAndPayer: true }, DAVE)),
+      "FORBIDDEN",
+    );
+    const requested = apply(on, request({ separateApproverAndPayer: true }));
+    const confirmed = apply(requested, confirm(DAVE));
+    expectRefused(confirmed, "FORBIDDEN");
+    expect(confirmed.state.global.policies.separateApproverAndPayer).toBe(true);
+    const cancelled = apply(requested, cancel(ALICE));
+    expectRefused(cancelled, "FORBIDDEN");
+    expect(cancelled.state.global.policyRequest?.id).toBe("req-1");
+  });
+
+  it("refuses an unknown or stale request id", () => {
+    const on = bothOn();
+    expectRefused(apply(on, confirm()), "NOT_FOUND");
+    expectRefused(apply(on, cancel()), "NOT_FOUND");
+    const requested = apply(on, request({ separateApproverAndPayer: true }));
+    expectRefused(apply(requested, confirm(ADMIN2, "req-0")), "NOT_FOUND");
+    expectRefused(apply(requested, cancel(ADMIN, "req-0")), "NOT_FOUND");
+    // A cancelled request cannot be confirmed afterwards.
+    const stale = apply(requested, cancel(ADMIN2), confirm(ADMIN2));
+    expectRefused(stale, "NOT_FOUND");
+    expect(lastMessage(stale)).toBe(
+      "NOT_FOUND: This request to turn a policy off is no longer open. Reload to see the current one.",
+    );
+    expect(stale.state.global.policies.separateApproverAndPayer).toBe(true);
+  });
+
+  it("the requester withdraws, or another administrator declines; nothing changes", () => {
+    const on = bothOn();
+    const requested = apply(on, request({ separateApproverAndPayer: true }));
+    for (const actor of [ADMIN, ADMIN2]) {
+      const document = apply(requested, cancel(actor));
+      expectApplied(document);
+      expect(document.state.global.policyRequest).toBeNull();
+      expect(document.state.global.policies).toStrictEqual(
+        on.state.global.policies,
+      );
+      expect(document.state.global.revision).toBe(on.state.global.revision);
+      // A new request may follow.
+      expectApplied(
+        apply(
+          document,
+          request({ separateApproverAndPayer: true }, ADMIN2, "req-2"),
+        ),
+      );
+    }
+  });
+
+  it("refuses every step before bootstrap", () => {
+    const empty = utils.createDocument();
+    expectRefused(
+      apply(empty, request({ separateApproverAndPayer: true })),
+      "INVALID_STATE",
+    );
+    expectRefused(apply(empty, confirm()), "INVALID_STATE");
+    expectRefused(apply(empty, cancel()), "INVALID_STATE");
+  });
+
+  it("reads a document stored before the request existed (no policyRequest)", () => {
+    const on = bothOn();
+    const legacy: WorkspaceDocument = {
+      ...on,
+      state: {
+        ...on.state,
+        global: { ...on.state.global, policyRequest: undefined },
+      },
+    };
+    expectRefused(apply(legacy, confirm()), "NOT_FOUND");
+    expectApplied(apply(legacy, request({ separateApproverAndPayer: true })));
   });
 });
 

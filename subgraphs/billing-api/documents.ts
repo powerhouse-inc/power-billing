@@ -77,11 +77,17 @@ export type DirectoryOperationsRead = {
   complete: boolean;
 };
 
-/** The action types the directory history is built from (A11), BOOTSTRAP as its start. */
+/**
+ * The action types the directory history is built from (A11), BOOTSTRAP as
+ * its start; ADR 0013 adds the request to turn policies off and its end.
+ */
 export const DIRECTORY_ACTION_TYPES = [
   "BOOTSTRAP",
   "SAVE_DIRECTORY",
   "SET_POLICIES",
+  "REQUEST_POLICY_OFF",
+  "CONFIRM_POLICY_OFF",
+  "CANCEL_POLICY_OFF",
 ] as const;
 
 export type ActionOutcome =
@@ -147,8 +153,8 @@ export interface BillingDocuments {
   ): Promise<WorkspaceState>;
 
   /**
-   * The workspace's BOOTSTRAP, SAVE_DIRECTORY and SET_POLICIES operations on
-   * branch `main`, oldest first, read as `readWorkspace` reads (07i). Stops
+   * The workspace's DIRECTORY_ACTION_TYPES operations on branch `main`,
+   * oldest first, read as `readWorkspace` reads (07i). Stops
    * after `max` operations with `complete: false`.
    */
   readDirectoryOperations(

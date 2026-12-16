@@ -511,6 +511,9 @@ const TYPES = [
   "closePayment",
   "setPolicies",
   "directoryHistory",
+  "requestPolicyOff",
+  "confirmPolicyOff",
+  "cancelPolicyOff",
 ] as const satisfies readonly Command["type"][];
 
 function flag(value: unknown, field: string): boolean {
@@ -702,5 +705,10 @@ export function parseCommand(value: unknown): Command {
       };
     case "directoryHistory":
       return { type, ...historyPaging(input) };
+    case "requestPolicyOff":
+      return { type, turnOff: policies(input.turnOff, "turnOff") };
+    case "confirmPolicyOff":
+    case "cancelPolicyOff":
+      return { type, requestId: id(input.requestId, "requestId") };
   }
 }

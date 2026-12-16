@@ -12,6 +12,7 @@ import {
   type HistoryKind,
   type Member,
   type PaymentProblemAction,
+  type PolicyRequest,
   type Role,
   type SubmissionAction,
   type SubmissionChanges,
@@ -489,7 +490,32 @@ export function workspaceView(
               ws.policies.adminRoleChangesNeedAnotherAdmin,
           }
         : null,
+    // ADR 0013: whoever reads the policies reads the request to turn some off.
+    policyRequest: organization && ws && member ? policyRequestView(ws) : null,
     can: organization && ws ? workspaceAbilities(viewer, ws) : [],
+  };
+}
+
+/** The name the view gives a requester no longer in the directory. */
+export const FORMER_MEMBER_NAME = "Former member";
+
+/** The open request to turn policies off (ADR 0013), or null. */
+function policyRequestView(ws: WorkspaceState): PolicyRequest | null {
+  const request = ws.policyRequest ?? null;
+  if (!request) return null;
+  const requester = ws.members.find(
+    (m) => m.address.toLowerCase() === request.requestedBy.toLowerCase(),
+  );
+  return {
+    id: request.id,
+    turnOff: {
+      separateApproverAndPayer: request.turnOff.separateApproverAndPayer,
+      adminRoleChangesNeedAnotherAdmin:
+        request.turnOff.adminRoleChangesNeedAnotherAdmin,
+    },
+    requestedBy: request.requestedBy.toLowerCase(),
+    requestedByName: requester?.name ?? FORMER_MEMBER_NAME,
+    requestedAt: request.requestedAt,
   };
 }
 
@@ -505,5 +531,23 @@ function workspaceAbilities(
     "directoryHistory",
   ];
   if (!ws.policies.adminRoleChangesNeedAnotherAdmin) out.push("changeOwnRoles");
+  // ADR 0013: turning a policy off takes a second administrator.
+  const request = ws.policyRequest ?? null;
+  if (request) {
+    if (request.requestedBy.toLowerCase() !== viewer.address.toLowerCase()) {
+      out.push("confirmPolicyOff");
+    }
+    out.push("cancelPolicyOff");
+  } else if (
+    (ws.policies.separateApproverAndPayer ||
+      ws.policies.adminRoleChangesNeedAnotherAdmin) &&
+    ws.members.some(
+      (m) =>
+        m.roles.includes("admin") &&
+        m.address.toLowerCase() !== viewer.address.toLowerCase(),
+    )
+  ) {
+    out.push("requestPolicyOff");
+  }
   return out;
 }

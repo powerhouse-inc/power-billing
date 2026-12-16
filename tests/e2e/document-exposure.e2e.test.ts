@@ -1638,5 +1638,111 @@ describe.skipIf(!enabled)(
         }
       });
     });
+
+    // -----------------------------------------------------------------------
+    // ADR 0013: turning a policy off needs a second administrator
+    // -----------------------------------------------------------------------
+    describe("turning a policy off needs a second administrator (ADR 0013, ticket 15)", () => {
+      const OWN_ROLES = "adminRoleChangesNeedAnotherAdmin" as const;
+
+      it("the administrator asks, their own confirmation is refused, and Claire confirms", async () => {
+        // Claire administers this organization without finance roles.
+        const claire = (await ws("admin")).directory!.members.find(
+          (m) => m.address.toLowerCase() === S.addresses.claire.toLowerCase(),
+        );
+        expect(claire?.roles).toEqual(["admin"]);
+
+        // Turning "Only another admin can change your roles" on is immediate.
+        const before = await ws("admin");
+        const on = await ok("admin", {
+          type: "setPolicies",
+          revision: before.directory!.revision,
+          policies: { ...before.policies!, [OWN_ROLES]: true },
+        });
+        expect(on.workspace.policies?.[OWN_ROLES]).toBe(true);
+
+        // One administrator cannot turn it off alone.
+        const alone = await refused("admin", {
+          type: "setPolicies",
+          revision: on.workspace.directory!.revision,
+          policies: { ...on.workspace.policies!, [OWN_ROLES]: false },
+        });
+        expect(alone.code).toBe("SECOND_ADMIN_REQUIRED");
+
+        const asked = await ok("admin", {
+          type: "requestPolicyOff",
+          turnOff: {
+            separateApproverAndPayer: false,
+            adminRoleChangesNeedAnotherAdmin: true,
+          },
+        });
+        const request = asked.workspace.policyRequest!;
+        expect(request).toMatchObject({
+          turnOff: {
+            separateApproverAndPayer: false,
+            adminRoleChangesNeedAnotherAdmin: true,
+          },
+          requestedBy: S.addresses.admin.toLowerCase(),
+          requestedByName: "Operator Admin",
+        });
+        expect(asked.workspace.policies?.[OWN_ROLES]).toBe(true);
+        expect(asked.workspace.can).toContain("cancelPolicyOff");
+        expect(asked.workspace.can).not.toContain("confirmPolicyOff");
+
+        const own = await refused("admin", {
+          type: "confirmPolicyOff",
+          requestId: request.id,
+        });
+        expect(own).toEqual({
+          code: "SECOND_ADMIN_REQUIRED",
+          message:
+            "You asked to turn this off, so another administrator has to confirm it.",
+        });
+        expect((await ws("admin")).policies?.[OWN_ROLES]).toBe(true);
+
+        // Members see the request; only administrators act on it.
+        const alice = await ws("alice");
+        expect(alice.policyRequest?.id).toBe(request.id);
+        expect(
+          (
+            await refused("alice", {
+              type: "confirmPolicyOff",
+              requestId: request.id,
+            })
+          ).code,
+        ).toBe("FORBIDDEN");
+
+        const claireView = await ws("claire");
+        expect(claireView.policyRequest?.id).toBe(request.id);
+        expect(claireView.can).toContain("confirmPolicyOff");
+        const confirmed = await ok("claire", {
+          type: "confirmPolicyOff",
+          requestId: request.id,
+        });
+        expect(confirmed.workspace.policies?.[OWN_ROLES]).toBe(false);
+        expect(confirmed.workspace.policyRequest).toBeNull();
+        expect((await ws("admin")).policies?.[OWN_ROLES]).toBe(false);
+
+        // The change history names who asked and who confirmed.
+        const history = (
+          await ok("admin", { type: "directoryHistory", limit: 3 })
+        ).directoryHistory!.entries;
+        expect(history[0]).toMatchObject({
+          actor: S.addresses.claire.toLowerCase(),
+          changes: [
+            {
+              kind: "policyOffConfirmed",
+              policies: [OWN_ROLES],
+              requestedBy: S.addresses.admin.toLowerCase(),
+            },
+            { kind: "policyChanged", policy: OWN_ROLES, enabled: false },
+          ],
+        });
+        expect(history[1]).toMatchObject({
+          actor: S.addresses.admin.toLowerCase(),
+          changes: [{ kind: "policyOffRequested", policies: [OWN_ROLES] }],
+        });
+      });
+    });
   },
 );

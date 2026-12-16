@@ -129,6 +129,9 @@ const HISTORY_PAGE_FIELDS = `
       ... on BillingApiMemberRenamed { kind address before after }
       ... on BillingApiRolesChanged { kind address name added removed }
       ... on BillingApiPolicyChanged { kind policy enabled }
+      ... on BillingApiPolicyOffRequested { kind policies }
+      ... on BillingApiPolicyOffConfirmed { kind policies requestedBy requestedByName }
+      ... on BillingApiPolicyOffCancelled { kind policies requestedBy requestedByName }
     }
   }
   nextBefore
@@ -152,6 +155,13 @@ const WORKSPACE_FRAGMENTS = /* GraphQL */ `
     decided { ...BillingApiSummaryFields }
     serverTime
     policies { separateApproverAndPayer adminRoleChangesNeedAnotherAdmin }
+    policyRequest {
+      id
+      turnOff { separateApproverAndPayer adminRoleChangesNeedAnotherAdmin }
+      requestedBy
+      requestedByName
+      requestedAt
+    }
     can
   }
 `;
@@ -215,6 +225,9 @@ export const COMMAND_TYPES = Object.keys({
   closePayment: true,
   setPolicies: true,
   directoryHistory: true,
+  requestPolicyOff: true,
+  confirmPolicyOff: true,
+  cancelPolicyOff: true,
 } satisfies Record<CommandType, true>) as CommandType[];
 
 export type BillingRequestBody = {
@@ -336,6 +349,14 @@ export const COMMAND_INPUT_SHAPES: Record<CommandType, InputShape> = {
     },
   },
   directoryHistory: { before: true, limit: true },
+  requestPolicyOff: {
+    turnOff: {
+      separateApproverAndPayer: true,
+      adminRoleChangesNeedAnotherAdmin: true,
+    },
+  },
+  confirmPolicyOff: { requestId: true },
+  cancelPolicyOff: { requestId: true },
 };
 
 /** `value` with only the fields `shape` declares (lists item by item). */
@@ -479,6 +500,12 @@ export type Workspace = {
    */
   policies?: Policies | null;
   /**
+   * Added 2026-12-16 (ADR 0013): the open request to turn policies off, for
+   * every member who reads `policies`; null when none is open, and for
+   * anyone who does not read `policies`. Absent from older servers.
+   */
+  policyRequest?: PolicyRequest | null;
+  /**
    * Added 2026-12-16 (07i): the server's prediction of the workspace-level
    * commands the caller may run now (see `WorkspaceAbility`). The server
    * still checks every command. Absent from older servers.
@@ -509,17 +536,51 @@ export type Policies = {
 export type PolicyName = keyof Policies;
 
 /**
+ * Added 2026-12-16 (ADR 0013): the policies a request turns off, true for
+ * each one; at least one is true.
+ */
+export type PolicyTurnOff = {
+  separateApproverAndPayer: boolean;
+  adminRoleChangesNeedAnotherAdmin: boolean;
+};
+
+/**
+ * Added 2026-12-16 (ADR 0013): an administrator's request to turn policies
+ * off. Nothing changes until another administrator confirms it with
+ * `confirmPolicyOff`; any administrator cancels it with `cancelPolicyOff`.
+ * At most one is open.
+ */
+export type PolicyRequest = {
+  /** Pass as `requestId` to confirm or cancel it. */
+  id: string;
+  turnOff: PolicyTurnOff;
+  /** The administrator who asked. Informational only. */
+  requestedBy: Address;
+  /** Their name in the directory now, or "Former member" once removed. */
+  requestedByName: string;
+  /** Server time of the request, ISO 8601. */
+  requestedAt: string;
+};
+
+/**
  * Added 2026-12-16 (07i). `saveDirectory`, `setPolicies`,
  * `directoryHistory`: administrators while the phase is `setup` or `active`.
  * `changeOwnRoles`: an administrator who may change their own non-admin
  * roles in `saveDirectory` (absent while `adminRoleChangesNeedAnotherAdmin`
  * is on; nobody may drop their own administrator role either way).
+ * Added 2026-12-16 (ADR 0013), administrators while the phase is `setup` or
+ * `active`: `requestPolicyOff` while no request is open, a policy is on and
+ * another administrator exists; `confirmPolicyOff` while a request is open
+ * and the caller did not ask; `cancelPolicyOff` while a request is open.
  */
 export type WorkspaceAbility =
   | "saveDirectory"
   | "setPolicies"
   | "directoryHistory"
-  | "changeOwnRoles";
+  | "changeOwnRoles"
+  | "requestPolicyOff"
+  | "confirmPolicyOff"
+  | "cancelPolicyOff";
 
 /**
  * Added 2026-12-16 (07i, A11): one change in a directory history entry.
@@ -546,11 +607,36 @@ export type DirectoryChange =
       added: Role[];
       removed: Role[];
     }
-  | { kind: "policyChanged"; policy: PolicyName; enabled: boolean };
+  | { kind: "policyChanged"; policy: PolicyName; enabled: boolean }
+  /** Added 2026-12-16 (ADR 0013): the actor asked to turn these off. */
+  | { kind: "policyOffRequested"; policies: PolicyName[] }
+  /**
+   * Added 2026-12-16 (ADR 0013): the actor confirmed the request of
+   * `requestedBy` (named as in the directory then); the entry also lists a
+   * `policyChanged` for each policy that turned off.
+   */
+  | {
+      kind: "policyOffConfirmed";
+      policies: PolicyName[];
+      requestedBy: Address;
+      requestedByName: string;
+    }
+  /**
+   * Added 2026-12-16 (ADR 0013): the actor cancelled the request of
+   * `requestedBy`: withdrawn when the actor is `requestedBy`, declined
+   * otherwise. Nothing turned off.
+   */
+  | {
+      kind: "policyOffCancelled";
+      policies: PolicyName[];
+      requestedBy: Address;
+      requestedByName: string;
+    };
 
 /**
  * Added 2026-12-16 (07i, A11): one applied setup, `saveDirectory` or
- * `setPolicies`, with what it changed. Refused commands and saves that
+ * `setPolicies`, or (ADR 0013) a request to turn policies off, its
+ * confirmation or its cancellation, with what it changed. Refused commands and saves that
  * changed nothing are not listed.
  */
 export type DirectoryHistoryEntry = {
@@ -939,6 +1025,37 @@ export type Command =
    * records the caller and its own time.
    */
   | { type: "setPolicies"; revision: number; policies: Policies }
+  /*
+   * ADR 0013 (added 2026-12-16): `setPolicies` turns a policy on at once,
+   * and refuses turning one off (`SECOND_ADMIN_REQUIRED`); that takes the
+   * three commands below.
+   */
+  /**
+   * Added 2026-12-16 (ADR 0013). Administrator only, phase `setup` or
+   * `active`: asks to turn off each policy that `turnOff` marks true (at
+   * least one; each must be on, `INVALID_INPUT` on `turnOff.<policy>`
+   * otherwise). Nothing changes until another administrator confirms.
+   * Refused with `INVALID_STATE` while a request is open, and with
+   * `SECOND_ADMIN_REQUIRED` when there is no other administrator. The
+   * server records the caller, its own time and a new request id
+   * (`policyRequest.id`). Does not move `directory.revision`.
+   */
+  | { type: "requestPolicyOff"; turnOff: PolicyTurnOff }
+  /**
+   * Added 2026-12-16 (ADR 0013). Administrator only, not the one who asked
+   * (`SECOND_ADMIN_REQUIRED`): turns off the policies the open request
+   * names, leaves the other as it is, increments `directory.revision` and
+   * closes the request. `requestId` must name the open request
+   * (`NOT_FOUND` otherwise).
+   */
+  | { type: "confirmPolicyOff"; requestId: string }
+  /**
+   * Added 2026-12-16 (ADR 0013). Administrator only: closes the open request
+   * without changing a policy. The requester withdraws it; another
+   * administrator declines it. `requestId` must name the open request
+   * (`NOT_FOUND` otherwise). Does not move `directory.revision`.
+   */
+  | { type: "cancelPolicyOff"; requestId: string }
   /**
    * Added 2026-12-16 (07i, A11). Administrator only: the directory's change
    * history, newest first, `limit` entries (default 50, 1–200) older than
@@ -986,7 +1103,14 @@ export type BillingErrorCode =
   /** Added 2026-12-15: too many submissions of yours are waiting for review. */
   | "LIMIT_REACHED"
   /** Added 2026-12-15: an attached evidence file is not available yet; retry the same command. */
-  | "EVIDENCE_PENDING";
+  | "EVIDENCE_PENDING"
+  /**
+   * Added 2026-12-16 (ADR 0013): turning a policy off needs a second
+   * administrator. `setPolicies` refuses turning one off, the requester
+   * cannot confirm their own request, and a request needs another
+   * administrator to confirm it.
+   */
+  | "SECOND_ADMIN_REQUIRED";
 
 export type BillingError = {
   code: BillingErrorCode;
@@ -1020,6 +1144,7 @@ export const BILLING_ERROR_CODES = Object.keys({
   UNAVAILABLE: true,
   LIMIT_REACHED: true,
   EVIDENCE_PENDING: true,
+  SECOND_ADMIN_REQUIRED: true,
 } satisfies Record<BillingErrorCode, true>) as BillingErrorCode[];
 
 export function isBillingErrorCode(value: unknown): value is BillingErrorCode {

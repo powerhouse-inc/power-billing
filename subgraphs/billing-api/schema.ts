@@ -38,6 +38,9 @@ export const BillingApiWorkspaceAbility = ph.enum(
       "setPolicies",
       "directoryHistory",
       "changeOwnRoles",
+      "requestPolicyOff",
+      "confirmPolicyOff",
+      "cancelPolicyOff",
     ],
   },
 );
@@ -135,6 +138,9 @@ export const BillingApiDirectoryChangeKind = ph.enum(
       "memberRenamed",
       "rolesChanged",
       "policyChanged",
+      "policyOffRequested",
+      "policyOffConfirmed",
+      "policyOffCancelled",
     ],
   },
 );
@@ -387,6 +393,27 @@ export const BillingApiPoliciesInput = ph.input("BillingApiPoliciesInput", {
   fields: policiesFields,
 });
 
+/** ADR 0013: true for each policy a request turns off. */
+export const BillingApiPolicyTurnOff = ph.object("BillingApiPolicyTurnOff", {
+  fields: policiesFields,
+});
+
+export const BillingApiPolicyTurnOffInput = ph.input(
+  "BillingApiPolicyTurnOffInput",
+  { fields: policiesFields },
+);
+
+/** ADR 0013: the open request to turn policies off. */
+export const BillingApiPolicyRequest = ph.object("BillingApiPolicyRequest", {
+  fields: {
+    id: ph.String({ required: true }),
+    turnOff: ph.ref(BillingApiPolicyTurnOff, { required: true }),
+    requestedBy: ph.String({ required: true }),
+    requestedByName: ph.String({ required: true }),
+    requestedAt: ph.String({ required: true }),
+  },
+});
+
 // ---------------------------------------------------------------------------
 // Directory history (07i)
 // ---------------------------------------------------------------------------
@@ -401,6 +428,11 @@ function changeKind<const K extends DirectoryChange["kind"]>(_kind: K) {
     required: true,
   }) as unknown as ReferenceDescriptor<K, K, K, true, false>;
 }
+
+const policyNames = () =>
+  ph.list(ph.ref(BillingApiPolicyName, { required: true }), {
+    required: true,
+  });
 
 /** The union members by `kind`; resolveType reads this table. */
 export const BillingApiDirectoryChangeMembers = {
@@ -460,6 +492,28 @@ export const BillingApiDirectoryChangeMembers = {
       enabled: ph.Boolean({ required: true }),
     },
   }),
+  policyOffRequested: ph.object("BillingApiPolicyOffRequested", {
+    fields: {
+      kind: changeKind("policyOffRequested"),
+      policies: policyNames(),
+    },
+  }),
+  policyOffConfirmed: ph.object("BillingApiPolicyOffConfirmed", {
+    fields: {
+      kind: changeKind("policyOffConfirmed"),
+      policies: policyNames(),
+      requestedBy: ph.String({ required: true }),
+      requestedByName: ph.String({ required: true }),
+    },
+  }),
+  policyOffCancelled: ph.object("BillingApiPolicyOffCancelled", {
+    fields: {
+      kind: changeKind("policyOffCancelled"),
+      policies: policyNames(),
+      requestedBy: ph.String({ required: true }),
+      requestedByName: ph.String({ required: true }),
+    },
+  }),
 } as const;
 
 const changes = BillingApiDirectoryChangeMembers;
@@ -474,6 +528,9 @@ export const BillingApiDirectoryChange = ph.union("BillingApiDirectoryChange", {
     changes.memberRenamed,
     changes.rolesChanged,
     changes.policyChanged,
+    changes.policyOffRequested,
+    changes.policyOffConfirmed,
+    changes.policyOffCancelled,
   ],
 });
 
@@ -761,6 +818,7 @@ export const BillingApiWorkspace = ph.object("BillingApiWorkspace", {
     decided: summaries(false),
     serverTime: ph.String({ required: true }),
     policies: ph.ref(BillingApiPolicies),
+    policyRequest: ph.ref(BillingApiPolicyRequest),
     can: ph.list(ph.ref(BillingApiWorkspaceAbility, { required: true })),
   },
 });
@@ -967,6 +1025,29 @@ export const BillingApiDirectoryHistoryInput = ph.input(
   },
 );
 
+export const BillingApiRequestPolicyOffInput = ph.input(
+  "BillingApiRequestPolicyOffInput",
+  {
+    fields: {
+      turnOff: ph.ref(BillingApiPolicyTurnOffInput, { required: true }),
+    },
+  },
+);
+
+export const BillingApiConfirmPolicyOffInput = ph.input(
+  "BillingApiConfirmPolicyOffInput",
+  {
+    fields: { requestId: ph.String({ required: true }) },
+  },
+);
+
+export const BillingApiCancelPolicyOffInput = ph.input(
+  "BillingApiCancelPolicyOffInput",
+  {
+    fields: { requestId: ph.String({ required: true }) },
+  },
+);
+
 /**
  * Each command's input type, keyed by `Command["type"]`. The mutation for
  * command `t` is `billing` + `T` (see `billingCommandField` in protocol.ts).
@@ -986,6 +1067,9 @@ export const BillingApiCommandInputs: {
   readonly closePayment: typeof BillingApiClosePaymentInput;
   readonly setPolicies: typeof BillingApiSetPoliciesInput;
   readonly directoryHistory: typeof BillingApiDirectoryHistoryInput;
+  readonly requestPolicyOff: typeof BillingApiRequestPolicyOffInput;
+  readonly confirmPolicyOff: typeof BillingApiConfirmPolicyOffInput;
+  readonly cancelPolicyOff: typeof BillingApiCancelPolicyOffInput;
 } = {
   bootstrap: BillingApiBootstrapInput,
   saveDirectory: BillingApiSaveDirectoryInput,
@@ -1001,4 +1085,7 @@ export const BillingApiCommandInputs: {
   closePayment: BillingApiClosePaymentInput,
   setPolicies: BillingApiSetPoliciesInput,
   directoryHistory: BillingApiDirectoryHistoryInput,
+  requestPolicyOff: BillingApiRequestPolicyOffInput,
+  confirmPolicyOff: BillingApiConfirmPolicyOffInput,
+  cancelPolicyOff: BillingApiCancelPolicyOffInput,
 };

@@ -187,8 +187,31 @@ export function formatDirectoryChange(
           : { label: "Policy off", tone: "amber" },
       };
     }
+    // ADR 0013 (ticket 15): plain text until the UI half of the ticket.
+    case "policyOffRequested":
+      return {
+        text: `Asked to turn off ${policyLabels(change.policies)}`,
+        badge: { label: "Policy off asked", tone: "amber" },
+      };
+    case "policyOffConfirmed":
+      return {
+        text: `Confirmed ${change.requestedByName}'s request to turn off ${policyLabels(change.policies)}`,
+        badge: { label: "Policy off confirmed", tone: "amber" },
+      };
+    case "policyOffCancelled":
+      return {
+        text:
+          actorAddress !== null &&
+          change.requestedBy.toLowerCase() === actorAddress.toLowerCase()
+            ? `Withdrew the request to turn off ${policyLabels(change.policies)}`
+            : `Declined ${change.requestedByName}'s request to turn off ${policyLabels(change.policies)}`,
+        badge: { label: "Request cancelled", tone: "slate" },
+      };
   }
 }
+
+const policyLabels = (policies: readonly PolicyName[]) =>
+  policies.map((policy) => `"${POLICY_META[policy].label}"`).join(" and ");
 
 export function formatDirectoryHistoryEntry(
   entry: DirectoryHistoryEntry,

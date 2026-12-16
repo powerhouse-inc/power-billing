@@ -73,6 +73,11 @@ export const WORKSPACE_ERRORS = {
     code: "LIMIT_REACHED",
     description: "Too many of the contributor's submissions wait for review.",
   },
+  SecondAdminRequired: {
+    code: "SECOND_ADMIN_REQUIRED",
+    description:
+      "Turning a policy off needs a second administrator to confirm (ADR 0013).",
+  },
 } as const;
 
 export type WorkspaceErrorKey = keyof typeof WORKSPACE_ERRORS;

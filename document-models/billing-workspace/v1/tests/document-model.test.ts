@@ -32,6 +32,7 @@ describe("Billing Workspace v1", () => {
         updatedAt: null,
         updatedBy: null,
       },
+      policyRequest: null,
       submissions: [],
     });
   });
