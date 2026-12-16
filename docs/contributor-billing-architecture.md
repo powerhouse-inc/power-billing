@@ -112,6 +112,8 @@ Two-document writes (workspace gate plus invoice action) use `BEGIN_TRANSITION` 
 
 Keep the app drive protected and empty. Its readers can read child documents and sync its collection. The ledger has no link to it. The operator must set `DEFAULT_PROTECTION=true` or protect the drive explicitly. Billing checks drive access but does not check the protection setting itself.
 
+Billing does check that the app drive is empty (ticket 23b). While the drive has any `child` edge, bootstrap and directory saves that add a member answer `INVALID_STATE`, and reader syncs grant nobody on the drive. They still revoke rows of non-members. A bootstrap grants its administrator only after the index confirms its workspace; during index lag the sweep does it. A directory save that finds the sweep holding the drive answers "try again" at once.
+
 The reader sweep repairs missing grants and removes stale managed rows. To end membership, remove the directory entry. While drive access is missing, `readersOf` withholds finance access. Former members can still use the API with the canonical drive id for their own published invoices (ADR 0008).
 
 | Actor                    | Private drafts                   | App drive         | Published invoices                                                                                                                                                              |

@@ -925,6 +925,9 @@ export function BootstrapView({
         Only a listed Switchboard operator can start setup. The selected
         administrator signs in to add the team and activate Billing.
       </p>
+      <p className="bl-note">
+        Use an empty drive. Every member can read what the drive holds.
+      </p>
       <label>
         Organization name
         <input

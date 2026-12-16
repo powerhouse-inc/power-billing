@@ -247,9 +247,10 @@ Administrators by role alone receive no invoice `READ` grants. Host operators in
 
 ### Manage host permissions
 
-[ADR 0014](docs/adr/0014-app-drive-read-follows-membership.md) replaces manual member grants. Bootstrap gives the first administrator access. Every directory save grants app-drive `READ` to all current members, even before activation. Share the app-drive URL with them. For an existing directory, save it again or wait for the background sweep.
+[ADR 0014](docs/adr/0014-app-drive-read-follows-membership.md) replaces manual member grants. Bootstrap gives the first administrator access. Every directory save grants app-drive `READ` to all current members, even before activation. Share the app-drive URL with them. For an existing directory, save it again or wait for the background sweep. If the billing index has not listed the new workspace when bootstrap finishes, the first administrator gets access from the next sweep (within `BILLING_READER_SWEEP_MS`) instead. That way a losing concurrent bootstrap never grants its administrator.
 
 - Keep the app drive empty. Readers can see its metadata, read child documents and sync its collection. Never link the ledger or workspace to it. Never grant members `WRITE` or `ADMIN`.
+- `billing-api` checks this. While the app drive holds any document (any `child` edge), it refuses setup and any directory save that adds a member with `INVALID_STATE`: "This drive holds documents, and every Billing member could read them. Move the documents out of this drive, then start setup again." for setup, and "…so Billing cannot add anyone. Ask the Switchboard operator to move the documents out of this drive, then try again." for a save. Removals and role changes still work. Billing grants no app-drive `READ` on such a drive, still revokes rows of removed members, and the sweep reports it as `notEmpty` and logs `APP_DRIVE_NOT_EMPTY: app drive <id> holds documents`. To fix it, move the documents to another drive. Then save the directory again or wait for the next sweep. Members who already had `READ` keep it and can read what was in the drive, so check what they could have seen.
 - Keep the app drive protected. `billing-api` checks `assertCanRead` on the app drive, but it never checks whether the app drive itself is protected. If `DEFAULT_PROTECTION` is unset or `false` and the app drive has no explicit protection row, any authenticated wallet passes `assertCanRead`, learns the organization's `phase`, and revoking a removed member's app-drive `READ` grant has no effect. Keep `DEFAULT_PROTECTION=true`, or set explicit protection with `setDocumentProtection(documentIdOrSlug: $drive, protected: true)` on `/graphql/auth` (or `/graphql`). Check protection as a host operator:
 
   ```graphql
@@ -274,6 +275,8 @@ Remove members in **Settings > People and access**. Deleting a grant alone does 
 Former members keep their own published invoices (ADR 0008). With the trusted Billing endpoint and canonical app-drive id they can read those invoices, confirm receipt and report a payment problem. They cannot submit or see other organization data. Drive discovery and slug lookup still require drive access.
 
 `billing-api` removes its app-drive and invoice `READ` grants before dispatching the workspace change that ends them. If removal fails, the command answers `UNAVAILABLE` and writes nothing to the workspace. If a post-write revocation fails, the command also answers `UNAVAILABLE`, and the reader sweep retries automatically. It also repairs missed grants after a crash or a failed grant.
+
+A directory save or bootstrap that arrives while this process's reader sweep is working on the same drive answers `UNAVAILABLE` at once: "Billing is checking access to this drive right now. Try again in a minute." Nothing is written, so retrying is safe. The app drive is outside `sweepBudget`, so the sweep always finishes its second check of the drive and revokes a member removed on another replica during the pass.
 
 In a multi-replica deployment, Switchboard caches document permissions for 30 s by default (`DOCUMENT_PERMISSION_CACHE_TTL_MS`). Another replica may still serve a revoked reader through generic paths for up to that TTL.
 
@@ -350,23 +353,24 @@ A subgraph has no document write client outside a request (`06-subgraphs/03-read
 Whenever any counter other than `workspaces` and `documents` is non-zero, Switchboard logs:
 
 ```text
-[billing-api] reader sweep { workspaces, due, documents, granted, revoked, foreign, legacy, errors, deferred }
+[billing-api] reader sweep { workspaces, due, documents, granted, revoked, foreign, legacy, errors, notEmpty, deferred }
 ```
 
-| Field      | Meaning                                                                                                                                   |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `due`      | Records waiting for the next repair pass on their workspace to repair them. Non-zero on an idle organization signals pending repairs.     |
-| `foreign`  | Permission rows granted by someone other than Billing, left untouched.                                                                    |
-| `legacy`   | Permission rows granted by a rotated billing key that were rewritten under the current key or revoked. This counter covers one pass only. |
-| `deferred` | Checks postponed to the next sweep because this sweep reached `sweepBudget`.                                                              |
-| `errors`   | Read or permission write errors during the sweep. Check the `[billing-api]` error lines above it.                                         |
+| Field      | Meaning                                                                                                                                      |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `due`      | Records waiting for the next repair pass on their workspace to repair them. Non-zero on an idle organization signals pending repairs.        |
+| `foreign`  | Permission rows granted by someone other than Billing, left untouched.                                                                       |
+| `legacy`   | Permission rows granted by a rotated billing key that were rewritten under the current key or revoked. This counter covers one pass only.    |
+| `notEmpty` | App drives that hold documents. Billing grants no app-drive `READ` there until the documents are moved out (see "Keep the app drive empty"). |
+| `deferred` | Checks postponed to the next sweep because this sweep reached `sweepBudget`.                                                                 |
+| `errors`   | Read or permission write errors during the sweep. Check the `[billing-api]` error lines above it.                                            |
 
 ### Sweep and repair budgets
 
 | Setting                   | Default           | Scope      | Meaning                                                                                                                                              |
 | ------------------------- | ----------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `BILLING_READER_SWEEP_MS` | `300000` (5 min)  | Env var    | Interval between reader sweeps.                                                                                                                      |
-| `sweepBudget`             | `500`             | API option | Maximum host permission and drift reads per sweep. Leftovers run first next sweep and are reported as `deferred`.                                    |
+| `sweepBudget`             | `500`             | API option | Maximum host permission and drift reads per sweep, app drives excluded. Leftovers run first next sweep and are reported as `deferred`.               |
 | `sweepRecheckMs`          | `3600000` (1 h)   | API option | How long a document whose rows matched and whose readers did not change is skipped by the sweep.                                                     |
 | `repairsPerCommand`       | `5`               | API option | Maximum stale or drifting records repaired before one command, oldest first.                                                                         |
 | `staleAfterMs`            | `600000` (10 min) | API option | Age after which an unanswered decision or `PUBLISHING` claim is treated as stale.                                                                    |

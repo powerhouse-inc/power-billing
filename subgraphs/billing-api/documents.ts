@@ -311,6 +311,13 @@ export interface BillingDocuments {
   /** Ids of the documents under a ledger drive (`child` edges), for the orphan check (07e). */
   listLedger(ledgerDriveId: string): Promise<string[]>;
 
+  /**
+   * Whether the drive holds anything: any outgoing `child` edge, which is
+   * what host READ is inherited down (ADR 0014, 23b M1). One host read of at
+   * most two edges.
+   */
+  hasChildren(driveId: string): Promise<boolean>;
+
   /** The app drives K bootstrapped a workspace for, per the index (the 07e sweep). */
   listAppDrives(): Promise<string[]>;
 }
@@ -1046,6 +1053,20 @@ export function createSwitchboardDocuments(
           { cursor: page.nextCursor, limit: page.options.limit },
         );
       }
+    },
+
+    async hasChildren(driveId) {
+      // reactor dist/index.js:1783 (client, gated by the host key's read
+      // gate) over dist/index.js:14742 and document-indexer-Dvatvj56.js:1901
+      // (one indexed query, LIMIT limit + 1). A gated page can be shorter
+      // than it was (index.js:1572-1577), so a next cursor counts too.
+      const page = await deps
+        .hostRead()
+        .getOutgoingRelationshipEdges(driveId, "child", undefined, {
+          cursor: "0",
+          limit: 1,
+        });
+      return page.results.length > 0 || !!page.nextCursor;
     },
 
     listAppDrives() {

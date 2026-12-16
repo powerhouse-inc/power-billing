@@ -848,6 +848,14 @@ export function createFakeBillingDocuments(
       );
     },
 
+    hasChildren(driveId) {
+      return Promise.resolve(
+        [...hosts.values()].some((record) =>
+          parentsOf(record.id).includes(driveId),
+        ),
+      );
+    },
+
     async listAppDrives() {
       await index();
       return indexedAppDrives(relationalDb);
