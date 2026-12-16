@@ -577,6 +577,8 @@ export const BillingApiRejection = ph.object("BillingApiRejection", {
   fields: {
     reason: ph.String({ required: true }),
     final: ph.Boolean({ required: true }),
+    by: ph.String(),
+    byName: ph.String(),
   },
 });
 

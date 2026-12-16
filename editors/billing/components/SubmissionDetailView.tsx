@@ -9,6 +9,7 @@ import {
   CircleCheck,
   FilePlus2,
   LockKeyhole,
+  PencilLine,
   RotateCcw,
   Send,
   Undo2,
@@ -100,6 +101,7 @@ export function SubmissionDetailView({
   onBack,
   onRunCommand,
   onStartCorrectionDraft,
+  hasLinkedDraft = false,
   onOpenSubmission,
 }: {
   detail: SubmissionDetail;
@@ -118,6 +120,8 @@ export function SubmissionDetailView({
     replacesSubmissionId: string,
     returnedBy?: string | null,
   ) => void;
+  /** True when the private draft this invoice was submitted from is on this device (ADR 0007 §2). */
+  hasLinkedDraft?: boolean;
   onOpenSubmission?: (submissionId: string) => void;
 }) {
   const [activeForm, setActiveForm] = useState<ActiveActionForm | null>(null);
@@ -417,8 +421,14 @@ export function SubmissionDetailView({
               disabled={busy || loading}
               onClick={() => onStartCorrectionDraft(detail.id, returnedBy)}
             >
-              <FilePlus2 aria-hidden="true" />
-              Create corrected draft
+              {hasLinkedDraft ? (
+                <PencilLine aria-hidden="true" />
+              ) : (
+                <FilePlus2 aria-hidden="true" />
+              )}
+              {hasLinkedDraft
+                ? "Open draft to correct"
+                : "Create corrected draft"}
             </Button>
           ) : null}
 

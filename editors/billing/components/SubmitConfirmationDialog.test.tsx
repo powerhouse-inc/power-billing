@@ -857,6 +857,168 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
     expect(resubmitBtn?.disabled).toBe(true);
   });
 
+  it("stays editable after a refusal before any claim (INVALID_INPUT, DUPLICATE_INVOICE) and sends the edited payload (C3, ticket 21)", async () => {
+    const { client } = makeFakeAttachmentClient();
+    const sent: Array<{ submissionKey: string; changeNote?: string | null }> =
+      [];
+    const onConfirm = vi
+      .fn()
+      .mockImplementationOnce((payload: (typeof sent)[number]) => {
+        sent.push(payload);
+        return Promise.reject(
+          new BillingCommandError({
+            code: "INVALID_INPUT",
+            field: "changeNote",
+            message: "Say what changed.",
+          }),
+        );
+      })
+      .mockImplementationOnce((payload: (typeof sent)[number]) => {
+        sent.push(payload);
+        return Promise.reject(
+          new BillingCommandError({
+            code: "DUPLICATE_INVOICE",
+            message: "This invoice number is already used.",
+          }),
+        );
+      })
+      .mockImplementationOnce((payload: (typeof sent)[number]) => {
+        sent.push(payload);
+        return Promise.resolve();
+      });
+    const unlocked: number[] = [];
+    const returnedSub = {
+      id: "sub-returned-c3",
+      contributor: {
+        address: "0x1111111111111111111111111111111111111111",
+        name: "Alice",
+      },
+      invoiceNo: "INV-07G-1",
+      issuerName: "Alice Consulting",
+      currency: "USD",
+      total: 2000,
+      status: "REJECTED" as const,
+      submittedAt: "2026-12-14T10:00:00.000Z",
+      updatedAt: "2026-12-14T11:00:00.000Z",
+      payAfter: null,
+      rejection: { reason: "Clarify scope", final: false },
+      replaces: null,
+      replacedBy: null,
+      can: [],
+    };
+
+    mounted = mountReact(
+      <SubmitConfirmationDialog
+        draftId="draft-c3"
+        draftRevision={5}
+        state={makeDraftState()}
+        organizationName="Powerhouse"
+        sourceLabel="Saved on this device"
+        endpointUrl="https://org.example/graphql/billing-api"
+        rejectedSubmissions={[returnedSub]}
+        initialReplacesId="sub-returned-c3"
+        attachmentClientOverride={client}
+        pendingRetryDelaysMs={[]}
+        onSubmissionLocked={vi.fn()}
+        onSubmissionUnlocked={(revision) => unlocked.push(revision)}
+        onConfirm={onConfirm}
+        onClose={vi.fn()}
+      />,
+    );
+    const noteInput = () =>
+      mounted?.container.findOne(
+        (el) => el.tagName === "INPUT" && el.type === "text",
+      );
+    act(() => {
+      noteInput()?.setInputValue("Fixed");
+    });
+    await act(async () => {
+      clickButton(mounted as MountedTree, "Resubmit correction")?.click();
+      await flushAsync();
+    });
+
+    expect(mounted.container.textContent).toContain("Say what changed.");
+    expect(mounted.container.textContent).not.toContain("Resume submission");
+    expect(noteInput()?.disabled).toBe(false);
+    expect(fileInputs(mounted).length).toBeGreaterThan(0);
+    expect(unlocked).toEqual([5]);
+
+    act(() => {
+      noteInput()?.setInputValue("Fixed the hours on line 1");
+    });
+    await act(async () => {
+      clickButton(mounted as MountedTree, "Resubmit correction")?.click();
+      await flushAsync();
+    });
+    expect(sent[1]?.changeNote).toBe("Fixed the hours on line 1");
+    expect(sent[1]?.submissionKey).toBe(sent[0]?.submissionKey);
+    // DUPLICATE_INVOICE is refused before the claim too.
+    expect(noteInput()?.disabled).toBe(false);
+    expect(fileInputs(mounted).length).toBeGreaterThan(0);
+    expect(unlocked).toEqual([5, 5]);
+
+    await act(async () => {
+      clickButton(mounted as MountedTree, "Resubmit correction")?.click();
+      await flushAsync();
+    });
+    expect(onConfirm).toHaveBeenCalledTimes(3);
+  });
+
+  it("stays locked when a claim may exist (UNAVAILABLE), even if a later retry is refused (C3, ticket 21)", async () => {
+    const { client } = makeFakeAttachmentClient();
+    const onConfirm = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.reject(
+          new BillingCommandError({
+            code: "UNAVAILABLE",
+            message: "The invoice could not be published yet.",
+          }),
+        ),
+      )
+      .mockImplementationOnce(() =>
+        Promise.reject(
+          new BillingCommandError({
+            code: "INVALID_INPUT",
+            message: "Refused.",
+          }),
+        ),
+      );
+    const onSubmissionUnlocked = vi.fn();
+
+    mounted = mountReact(
+      <SubmitConfirmationDialog
+        draftId="draft-c3-lock"
+        draftRevision={2}
+        state={makeDraftState()}
+        organizationName="Powerhouse"
+        sourceLabel="Saved on this device"
+        endpointUrl="https://org.example/graphql/billing-api"
+        rejectedSubmissions={[]}
+        attachmentClientOverride={client}
+        pendingRetryDelaysMs={[]}
+        onSubmissionUnlocked={onSubmissionUnlocked}
+        onConfirm={onConfirm}
+        onClose={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      clickButton(mounted as MountedTree, "Submit for payment")?.click();
+      await flushAsync();
+    });
+    expect(mounted.container.textContent).toContain("Resume submission");
+    expect(fileInputs(mounted)).toHaveLength(0);
+
+    await act(async () => {
+      clickButton(mounted as MountedTree, "Resume submission")?.click();
+      await flushAsync();
+    });
+    expect(onConfirm).toHaveBeenCalledTimes(2);
+    expect(mounted.container.textContent).toContain("Resume submission");
+    expect(fileInputs(mounted)).toHaveLength(0);
+    expect(onSubmissionUnlocked).not.toHaveBeenCalled();
+  });
+
   it("shows server INVALID_INPUT on changeNote inline and keeps counter outside the label via aria-describedby (M5, L2)", async () => {
     const onConfirm = vi.fn(() =>
       Promise.reject(

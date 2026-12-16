@@ -301,7 +301,13 @@ export function summary(
     updatedAt: s.updatedAt,
     payAfter: s.payAfter ?? null,
     rejection: s.rejection
-      ? { reason: s.rejection.reason, final: s.rejection.final }
+      ? {
+          reason: s.rejection.reason,
+          final: s.rejection.final,
+          // Who returned or rejected it (ADR 0007 §2).
+          by: s.rejection.by,
+          byName: nameOf(ws.members, s.rejection.by),
+        }
       : null,
     replaces: previous?.id ?? null,
     // A correction still being published is not shown yet.

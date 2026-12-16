@@ -310,6 +310,11 @@ describe("billing API: return and resubmit", () => {
     expect(ok(await t.workspace(ALICE)).mine[0]?.rejection?.reason).toBe(
       "Missing PO number",
     );
+    // The contributor's draft shows who returned it (ADR 0007 §2).
+    expect(ok(await t.workspace(ALICE)).mine[0]?.rejection).toMatchObject({
+      by: REVIEWER,
+      byName: "Rita Reviewer",
+    });
 
     const fixed = ok(
       await t.command(

@@ -10,6 +10,10 @@ import type {
   SubmissionSummary,
 } from "../../../billing/protocol.js";
 import { lockedSubmissionId } from "../lib/evidence.js";
+import {
+  findReturnedSubmission,
+  formatReturner,
+} from "../lib/roleViewModel.js";
 import type { LockedSubmission } from "../lib/evidence.js";
 import { resolveDraftHeaderTitle } from "../lib/policiesAndHistory.js";
 import { DraftEditor } from "../private/index.js";
@@ -119,9 +123,18 @@ export function DraftPageShell({
     [onSubmitDraft],
   );
 
-  const replacingSubmission = initialReplacesId
-    ? (rejectedSubmissions.find((s) => s.id === initialReplacesId) ?? null)
+  // ADR 0007 §2: a draft whose submission was returned is open for the
+  // correction again, whether it was opened from the invoice or from Drafts.
+  const returnedSubmission = findReturnedSubmission(
+    linkedSubmission?.submissionId,
+    rejectedSubmissions,
+  );
+  const replacesId = initialReplacesId || returnedSubmission?.id || null;
+  const replacingSubmission = replacesId
+    ? (rejectedSubmissions.find((s) => s.id === replacesId) ?? null)
     : null;
+  const returnerLabel =
+    returnedBy || formatReturner(replacingSubmission?.rejection ?? null);
 
   const currentGlobal = draftDoc?.state.global;
   const isDraftUnavailable = !draftDoc;
@@ -155,6 +168,8 @@ export function DraftPageShell({
                 <span className="bl-badge" data-tone="slate">
                   Unavailable
                 </span>
+              ) : replacingSubmission ? (
+                <Status value="REJECTED" />
               ) : (
                 <Status value="DRAFT" />
               )}
@@ -193,18 +208,27 @@ export function DraftPageShell({
 
       {replacingSubmission ? (
         <div className="bl-callout" data-tone="amber">
-          <div>
-            <strong>
-              Correcting returned invoice {replacingSubmission.invoiceNo}
-              {returnedBy ? ` (returned by ${returnedBy})` : ""}:
-            </strong>{" "}
-            {replacingSubmission.rejection?.reason ||
-              "Update this draft keeping the same invoice number, then resubmit with a one-line change note."}
+          <div className="bl-between bl-flex-1">
+            <span>
+              <strong>
+                Correcting returned invoice {replacingSubmission.invoiceNo}
+                {returnerLabel ? ` (returned by ${returnerLabel})` : ""}:
+              </strong>{" "}
+              {replacingSubmission.rejection?.reason ||
+                "Update this draft keeping the same invoice number, then resubmit with a one-line change note."}
+            </span>
+            <Button
+              kind="quiet"
+              onClick={() => onOpenSubmission(replacingSubmission.id)}
+            >
+              View returned invoice
+              <ChevronRight aria-hidden="true" />
+            </Button>
           </div>
         </div>
       ) : null}
 
-      {linkedSubmission ? (
+      {linkedSubmission && !returnedSubmission ? (
         <div className="bl-callout" data-tone="blue">
           <Send aria-hidden="true" />
           <div className="bl-between bl-flex-1">
@@ -252,7 +276,7 @@ export function DraftPageShell({
           sourceLabel={draftLocationLabel}
           endpointUrl={endpointUrl}
           rejectedSubmissions={rejectedSubmissions}
-          initialReplacesId={initialReplacesId}
+          initialReplacesId={replacesId}
           lockedSubmission={
             lockedSubmissions[lockedSubmissionId(draftId, draftRevision)] ??
             null
@@ -262,6 +286,13 @@ export function DraftPageShell({
               ...prev,
               [lockedSubmissionId(draftId, locked.revision)]: locked,
             }))
+          }
+          onSubmissionUnlocked={(revision) =>
+            setLockedSubmissions((prev) => {
+              const next = { ...prev };
+              delete next[lockedSubmissionId(draftId, revision)];
+              return next;
+            })
           }
           onConfirm={handleConfirmSubmit}
           onClose={closeConfirm}

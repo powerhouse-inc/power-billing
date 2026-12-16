@@ -53,7 +53,7 @@ const SUMMARY_FIELDS = `
   submittedAt
   updatedAt
   payAfter
-  rejection { reason final }
+  rejection { reason final by byName }
   replaces
   replacedBy
   can
@@ -749,8 +749,17 @@ export type SubmissionSummary = {
   updatedAt: string;
   /** ISO datetime set on accept. */
   payAfter: string | null;
-  /** Latest rejection, if any. */
-  rejection: { reason: string; final: boolean } | null;
+  /**
+   * Latest rejection, if any. Added 2026-12-16 (ADR 0007 §2): `by`, the
+   * reviewer's address, and `byName`, their directory name (null once they
+   * left). Absent from older servers.
+   */
+  rejection: {
+    reason: string;
+    final: boolean;
+    by?: Address | null;
+    byName?: string | null;
+  } | null;
   /**
    * Submission this one replaces (a resubmission after a non-final rejection).
    * Null as well when the caller may not open that submission (2026-12-15).

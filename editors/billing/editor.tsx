@@ -51,6 +51,7 @@ import {
 import {
   buildWorkspaceCollections,
   deriveRoleViewModel,
+  findDraftForSubmission,
   formatDraftLocation,
   getEntriesForPage,
 } from "./lib/roleViewModel.js";
@@ -345,6 +346,51 @@ function AuthenticatedBillingApp({
       }
     },
     [creatingDraft, hasOpenDocument, privateWs, selectedNode, setSelectedNode],
+  );
+
+  // ADR 0007 §2: correcting a returned invoice reopens the private draft it
+  // was submitted from, so its history continues. A new draft is made only
+  // when that draft is not on this device.
+  const linkedCorrectionDraftId = useMemo(() => {
+    if (openItem?.kind !== "submission") return null;
+    const draftId = findDraftForSubmission(draftLinks, openItem.submissionId);
+    return draftId && privateWs.drafts.some((d) => d.header.id === draftId)
+      ? draftId
+      : null;
+  }, [openItem, draftLinks, privateWs.drafts]);
+
+  const handleStartCorrection = useCallback(
+    (replacesSubmissionId: string, returnedBy?: string | null) => {
+      const draftId = findDraftForSubmission(draftLinks, replacesSubmissionId);
+      const draftDoc = draftId
+        ? privateWs.drafts.find((d) => d.header.id === draftId)
+        : undefined;
+      if (!draftId || !draftDoc) {
+        void handleCreateDraft(replacesSubmissionId, returnedBy);
+        return;
+      }
+      if (hasOpenDocument || selectedNode) {
+        setSelectedNode(undefined);
+      }
+      setNotice("");
+      setDraftActionError(null);
+      setOpenItem({
+        kind: "draft",
+        draftId,
+        replacesSubmissionId,
+        returnedBy: returnedBy ?? null,
+        initialTitle: draftDoc.state.global.invoiceNo.trim() || null,
+      });
+      focusContentHeading();
+    },
+    [
+      draftLinks,
+      privateWs.drafts,
+      handleCreateDraft,
+      hasOpenDocument,
+      selectedNode,
+      setSelectedNode,
+    ],
   );
 
   const handleBootstrap = useCallback(
@@ -741,11 +787,9 @@ function AuthenticatedBillingApp({
             setOpenItem({ kind: "submission", submissionId: subId });
           }}
           onStartCorrectionDraft={
-            viewModel?.canCreateDraft
-              ? (replacesId, returnedBy) =>
-                  void handleCreateDraft(replacesId, returnedBy)
-              : undefined
+            viewModel?.canCreateDraft ? handleStartCorrection : undefined
           }
+          hasLinkedDraft={linkedCorrectionDraftId !== null}
         />
       );
     }

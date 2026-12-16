@@ -17,6 +17,7 @@ import {
 import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
 import { useAttachments } from "@powerhousedao/reactor-browser";
 import type {
+  BillingErrorCode,
   Evidence,
   EvidenceKind,
   InvoiceSnapshot,
@@ -50,6 +51,15 @@ import { OrgAttachmentScope } from "./OrgAttachmentScope.js";
 import { Button, Dialog } from "./Primitives.js";
 
 const DEFAULT_PENDING_RETRY_DELAYS_MS: readonly number[] = [1500, 3000, 5000];
+
+/**
+ * Refusals the server makes before it claims a submission key (design 07 D7:
+ * the claim's dry run), so nothing is held for the key afterwards.
+ */
+const PRE_CLAIM_REFUSALS: ReadonlySet<BillingErrorCode> = new Set([
+  "INVALID_INPUT",
+  "DUPLICATE_INVOICE",
+]);
 
 function summarizePaymentRouting(state: InvoiceState): string {
   const wallet = state.issuer.paymentRouting?.wallet;
@@ -130,6 +140,11 @@ export interface SubmitConfirmationDialogProps {
   lockedSubmission?: LockedSubmission | null;
   /** Called once, right before the first `submit` call for this draft revision. */
   onSubmissionLocked?: (locked: LockedSubmission) => void;
+  /**
+   * Called when the server refused that first `submit` before claiming
+   * anything (`INVALID_INPUT`, `DUPLICATE_INVOICE`), so the lock is released.
+   */
+  onSubmissionUnlocked?: (revision: number) => void;
   onConfirm: (payload: {
     draftId: string;
     revision: number;
@@ -162,6 +177,7 @@ function SubmitConfirmationDialogBody({
   pendingRetryDelaysMs = DEFAULT_PENDING_RETRY_DELAYS_MS,
   lockedSubmission,
   onSubmissionLocked,
+  onSubmissionUnlocked,
   onConfirm,
   onClose,
 }: SubmitConfirmationDialogProps) {
@@ -194,6 +210,11 @@ function SubmitConfirmationDialogBody({
   const abortRef = useRef<AbortController | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lockedRef = useRef<LockedSubmission | null>(lockedSubmission ?? null);
+  // True once a `submit` under the locked key may have left a server claim:
+  // a lock handed back from an earlier dialog, or an attempt that ended in
+  // EVIDENCE_PENDING, UNAVAILABLE or any other answer that is not a
+  // refusal before the claim.
+  const claimMayExistRef = useRef(lockedSubmission != null);
   const inFlightRef = useRef(false);
   const onConfirmRef = useRef(onConfirm);
   useEffect(() => {
@@ -430,6 +451,7 @@ function SubmitConfirmationDialogBody({
         err instanceof BillingCommandError &&
         err.code === "EVIDENCE_PENDING"
       ) {
+        claimMayExistRef.current = true;
         const maxAutoRetries = pendingRetryDelaysMs.length + 1;
         const nextAttempt = pendingAttemptRef.current + 1;
         pendingAttemptRef.current = nextAttempt;
@@ -459,6 +481,19 @@ function SubmitConfirmationDialogBody({
       }
 
       clearPendingRetry();
+      if (
+        err instanceof BillingCommandError &&
+        PRE_CLAIM_REFUSALS.has(err.code) &&
+        !claimMayExistRef.current
+      ) {
+        // Refused before any claim: nothing is held for this key, so the
+        // contributor may fix the note, the replaced invoice or the files.
+        lockedRef.current = null;
+        setLocked(null);
+        onSubmissionUnlocked?.(payload.revision);
+      } else {
+        claimMayExistRef.current = true;
+      }
       if (err instanceof BillingCommandError) {
         if (err.field === "changeNote") {
           setChangeNoteError(err.message);
