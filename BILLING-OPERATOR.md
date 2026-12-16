@@ -44,7 +44,7 @@ Use this setup for any host that another person or machine can reach.
    cp .env.example .env
    ```
 
-   Keep the other settings in `.env.example`. They select `DOCUMENT_PERMISSIONS` with `DEFAULT_PROTECTION=true`, reject anonymous callers with HTTP `401`, and turn off MCP, workflows, per-model subgraphs (`/graphql/invoice`, `/graphql/document-drive`), and the inspection subgraph. `hosts/switchboard/host.js` does not load the workflows plugin, and `PH_WORKFLOWS_ENABLED=false` adds a second guard. Connect sync keeps working without per-model subgraphs because `GET /d/<drive>` and `/graphql/r` always stay on.
+   Keep the other settings in `.env.example`. They select `DOCUMENT_PERMISSIONS` with `DEFAULT_PROTECTION=true`, reject anonymous callers with HTTP `401`, and turn off MCP, workflows, per-model subgraphs (`/graphql/invoice`, `/graphql/document-drive`), and the inspection subgraphs. `hosts/switchboard/host.js` omits the workflows plugin and scopes `@powerhousedao/switchboard/plugins/mcp` to `verbs: ["dev"]`, so `ph run switchboard` (`run` and `serve`) does not mount `/mcp` even if `MCP_ENABLED` is unset, while `ph vetra` (`dev`) keeps `/mcp` for `reactor-mcp`. `MCP_ENABLED=false` and `PH_WORKFLOWS_ENABLED=false` stay in `.env.example` as second guards. Connect sync keeps working without per-model subgraphs because `GET /d/<drive>` and `/graphql/r` always stay on.
 
 2. Create the billing key (see [Create and store the billing key](#create-and-store-the-billing-key)):
 
@@ -117,22 +117,24 @@ Provide the key to the Switchboard process through one of these variables:
 | `BILLING_SIGNER_KEYPAIR`       | Path to a key file, relative to the working directory. Default `.billing/signer-keypair.json`. On Unix it must be mode `600`, and the path must stay outside `.ph/`. |
 | `BILLING_SIGNER_PREVIOUS_DIDS` | Comma-separated dids of earlier billing keys. Leave empty unless you rotated keys.                                                                                   |
 
-At load time, Switchboard checks that the key signs and verifies a probe action and that its did differs from the Switchboard host key did recorded by `BillingIndex`. Loader failures report a code (`SIGNER_MISSING`, `SIGNER_INVALID`, `SIGNER_IS_HOST_KEY`, `SIGNER_PATH_UNSAFE`, or `SIGNER_FILE_MODE`) and never print key material.
+At load time, Switchboard checks that the key signs and verifies a probe action and that its did differs from the Switchboard host key did recorded by `BillingIndex`. Loader failures report a code (`SIGNER_MISSING`, `SIGNER_INVALID`, `SIGNER_IS_HOST_KEY`, `SIGNER_PATH_UNSAFE`, or `SIGNER_FILE_MODE`) and never print key material. If Switchboard reports no host key (`module.host?.key` is undefined), `BillingIndex` does not load the billing key, trusts no keys, and logs `SIGNER_MISSING (HOST_KEY_UNKNOWN)`.
 
 ### Handle a missing billing key
 
-If Switchboard starts without a usable billing key, `BillingIndex` logs `[billing-index] SIGNER_MISSING (<code>)`, `billing-api` answers `UNAVAILABLE` ("Billing needs its signing key on this Switchboard. Ask the operator."), and nobody can bootstrap or open workspaces.
+If Switchboard starts without a usable billing key or without reporting its own host key, `BillingIndex` logs `[billing-index] SIGNER_MISSING (<code>)` (including `HOST_KEY_UNKNOWN` when the host reports no key), `billing-api` answers `UNAVAILABLE` ("Billing needs its signing key on this Switchboard. Ask the operator."), and nobody can bootstrap or open workspaces.
 
-Set the key and restart Switchboard. `BillingIndex` still records validly v2-signed `BOOTSTRAP` and `RETIRE_WORKSPACE` operations while the key is missing and evaluates trust at query time, so no replay is needed once the key is restored.
+Set the billing key (or restore the host key) and restart Switchboard. `BillingIndex` still records validly v2-signed `BOOTSTRAP` and `RETIRE_WORKSPACE` operations while no key is trusted and evaluates trust at query time, so no replay is needed once the key is restored.
 
 ### Back up the billing key
 
-Back up the billing key pair in your secret store. Losing it stops new organizations from bootstrapping until you generate a new key. Existing organizations keep working as long as the lost key's did stays in `BILLING_SIGNER_PREVIOUS_DIDS`.
+Back up the billing key pair in your secret store and record its did alongside the backup. Losing the billing key takes every organization on the Switchboard down (`UNAVAILABLE`) and stops new bootstraps. `BillingIndex` loads the current billing key before reading `BILLING_SIGNER_PREVIOUS_DIDS`, so without a usable current key it trusts no keys and `billing-api` answers `UNAVAILABLE` for every organization.
+
+Existing organizations come back only after you generate and install a new billing key, add the lost key's did to `BILLING_SIGNER_PREVIOUS_DIDS`, and restart Switchboard.
 
 ### Rotate the billing key
 
 1. Record the current key's did. If `.env` holds the key, `node scripts/billing-signer-key.mjs` prints its did without changing the file.
-2. Generate a new key pair and set it in `BILLING_SIGNER_PRIVATE_KEY` (or your key file).
+2. Generate a new key pair and set it in `BILLING_SIGNER_PRIVATE_KEY` (or your key file). If you use `node scripts/billing-signer-key.mjs` with `.env`, clear `BILLING_SIGNER_PRIVATE_KEY` (empty its value or remove the line) before rerunning the script, because it refuses to overwrite an existing value.
 3. Add the old did to `BILLING_SIGNER_PREVIOUS_DIDS`.
 4. Restart Switchboard. New organizations bootstrap with the new key, and the reader sweep moves billing-managed `READ` rows from the old did to the new did.
 
@@ -163,10 +165,35 @@ Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
 
 `BillingIndex` is a derived read model and can be rebuilt from the reactor store:
 
-1. Temporarily set `INSPECTION_ADMIN_ENABLED=true` and restart Switchboard.
-2. As a host operator listed in `ADMINS`, call `inspectionRerunProcessor(<BillingIndex processor id>, true)` on the `inspection-admin` subgraph.
-3. Call `inspectionRetryProcessor(<processor id>)` on any other `BillingIndex` processors that share the `BillingIndex` namespace if they entered an error state.
-4. Set `INSPECTION_ADMIN_ENABLED=false` (or unset it) and restart Switchboard.
+1. Temporarily set both `INSPECTION_ENABLED=true` and `INSPECTION_ADMIN_ENABLED=true` and restart Switchboard. `reactor-api` mounts the `inspection-admin` subgraph only when `INSPECTION_ENABLED` is also `true`.
+2. As a host operator listed in `ADMINS`, query `inspection` on `/graphql/inspection` (or `/graphql`) to find a `BillingIndex` processor id:
+
+   ```graphql
+   query Processors {
+     inspection {
+       processors {
+         processorId
+         factoryId
+         driveId
+         status
+         lastOrdinal
+       }
+     }
+   }
+   ```
+
+   To match by class name (`"BillingIndex"`), query `inspection { processorTiming { processors { processorId name factoryId driveId phase lastOrdinal } } }`.
+
+3. Call `inspectionRerunProcessor` on `/graphql/inspection-admin` (or `/graphql`) with named arguments. The GraphQL schema requires `fromOrdinal`, even though `clear: true` clears the processor and every processor sharing the `BillingIndex` namespace and replays them from their floor:
+
+   ```graphql
+   mutation RerunBillingIndex($id: String!) {
+     inspectionRerunProcessor(processorId: $id, clear: true, fromOrdinal: 0)
+   }
+   ```
+
+4. Query `inspection { processors { processorId status lastOrdinal lastError } }` to confirm catch-up. If any other `BillingIndex` processor sharing the `BillingIndex` namespace entered an error state, call `inspectionRetryProcessor(processorId: $id)` on `/graphql/inspection-admin`.
+5. Set both `INSPECTION_ENABLED=false` and `INSPECTION_ADMIN_ENABLED=false` (or unset `INSPECTION_ADMIN_ENABLED`) and restart Switchboard.
 
 ## Bootstrap the first administrator
 
@@ -182,16 +209,16 @@ Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
 
 Two permission layers govern Billing. Host operators grant `READ` on the app drive. `billing-api` manages `READ` rows on published invoice documents automatically and never grants `WRITE` or `ADMIN`.
 
-| Document                                                                                           | Protection                      | Owner         | Grants                                                                                                                                                                                                                            |
-| -------------------------------------------------------------------------------------------------- | ------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| App drive                                                                                          | Protected (in `.env.example`)   | Host operator | Members: `READ` (granted by host operator, never `WRITE`). Holds no billing documents.                                                                                                                                            |
-| Ledger drive                                                                                       | Explicit `true` before creation | None          | None. No parent and no link to the app drive.                                                                                                                                                                                     |
-| Billing workspace                                                                                  | Explicit `true` before creation | None          | None. Only `child` parent is the ledger drive.                                                                                                                                                                                    |
-| Published invoice (`PUBLISHING` with evidence)                                                     | Explicit `true` before creation | None          | Contributor only, while they hold the `contributor` role, so the evidence check runs as them.                                                                                                                                     |
-| Published invoice (`ISSUED`, not replaced)                                                         | Explicit `true`                 | None          | Owner plus every reviewer except the owner. While a correction is `ISSUED`, every reviewer except the owner also holds `READ` on every earlier version in that correction chain (ADR 0007).                                       |
-| Published invoice (`ACCEPTED`, `PAYMENTSCHEDULED`, `PAYMENTSENT`, `PAYMENTISSUE`, `PAYMENTCLOSED`) | Explicit `true`                 | None          | Owner plus every payment operator except the owner, plus any reviewer who personally decided that version while they still hold the `reviewer` role (ADR 0004, ADR 0006).                                                         |
-| Published invoice (`REJECTED`, `PAYMENTRECEIVED`, or replaced)                                     | Explicit `true`                 | None          | Owner (including former members, ADR 0008), plus any reviewer who personally decided that version while they still hold the `reviewer` role (ADR 0006), plus reviewers if a newer correction in the chain is `ISSUED` (ADR 0007). |
-| `ABANDONED` claim or orphan document                                                               | Explicit `true`                 | None          | None.                                                                                                                                                                                                                             |
+| Document                                                                                           | Protection                                                                      | Owner         | Grants                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App drive                                                                                          | Protected (`DEFAULT_PROTECTION=true` or explicit; not checked by `billing-api`) | Host operator | Members: `READ` (granted by host operator, never `WRITE`). Holds no billing documents.                                                                                                                                            |
+| Ledger drive                                                                                       | Explicit `true` before creation                                                 | None          | None. No parent and no link to the app drive.                                                                                                                                                                                     |
+| Billing workspace                                                                                  | Explicit `true` before creation                                                 | None          | None. Only `child` parent is the ledger drive.                                                                                                                                                                                    |
+| Published invoice (`PUBLISHING` with evidence)                                                     | Explicit `true` before creation                                                 | None          | Contributor only, while they hold the `contributor` role, so the evidence check runs as them.                                                                                                                                     |
+| Published invoice (`ISSUED`, not replaced)                                                         | Explicit `true`                                                                 | None          | Owner plus every reviewer except the owner. While a correction is `ISSUED`, every reviewer except the owner also holds `READ` on every earlier version in that correction chain (ADR 0007).                                       |
+| Published invoice (`ACCEPTED`, `PAYMENTSCHEDULED`, `PAYMENTSENT`, `PAYMENTISSUE`, `PAYMENTCLOSED`) | Explicit `true`                                                                 | None          | Owner plus every payment operator except the owner, plus any reviewer who personally decided that version while they still hold the `reviewer` role (ADR 0004, ADR 0006).                                                         |
+| Published invoice (`REJECTED`, `PAYMENTRECEIVED`, or replaced)                                     | Explicit `true`                                                                 | None          | Owner (including former members, ADR 0008), plus any reviewer who personally decided that version while they still hold the `reviewer` role (ADR 0006), plus reviewers if a newer correction in the chain is `ISSUED` (ADR 0007). |
+| `ABANDONED` claim or orphan document                                                               | Explicit `true`                                                                 | None          | None.                                                                                                                                                                                                                             |
 
 Administrators by role alone receive no invoice `READ` grants. Host operators in `ADMINS` bypass every document check on the Switchboard.
 
@@ -213,9 +240,23 @@ mutation Grant($drive: String!, $member: String!) {
 }
 ```
 
+- Keep the app drive protected. `billing-api` checks `assertCanRead` on the app drive, but it never checks whether the app drive itself is protected. If `DEFAULT_PROTECTION` is unset or `false` and the app drive has no explicit protection row, any authenticated wallet passes `assertCanRead`, learns the organization's `phase`, and revoking a removed member's app-drive `READ` grant has no effect. Keep `DEFAULT_PROTECTION=true`, or set explicit protection with `setDocumentProtection(documentIdOrSlug: $drive, protected: true)` on `/graphql/auth` (or `/graphql`). Check protection as a host operator:
+
+  ```graphql
+  query CheckAppDriveProtection($drive: String!) {
+    documentProtection(documentIdOrSlug: $drive) {
+      documentId
+      protected
+      ownerAddress
+    }
+  }
+  ```
+
+  Confirm that `protected` is `true`.
+
 - Grant `READ` on the app drive and nothing more. Never grant `WRITE` to members. Generic write paths (`/graphql/r` `execute`, or `/graphql/invoice` if `DOCUMENT_MODEL_SUBGRAPHS_ENABLED` is not `false`) check host grants, not Billing roles.
 - Inspect and revoke app-drive grants with `documentAccess`, `revokeDocumentPermission`, and `canExecuteOperation`.
-- When an administrator removes a member from the directory, also revoke that member's `READ` grant on the app drive. Under ADR 0008, a former member who owns published invoices can still read their own submissions, confirm receipt, and report a payment problem through `billing-api` even without app-drive `READ`. They cannot submit new invoices or see anything else in the organization.
+- When an administrator removes a member from the directory, also revoke that member's `READ` grant on the app drive. Revoking app-drive `READ` causes `billing-api` to drop that member's billing-managed `READ` grants on every published invoice except their own submissions at the next sync (reader sweep or command). Removing the member from the directory in **Access** is still the step that ends their Billing roles. Under ADR 0008, a former member who owns published invoices can still read their own submissions, confirm receipt, and report a payment problem through `billing-api` even without app-drive `READ`. They cannot submit new invoices or see anything else in the organization.
 - Do not add manual grants on published invoice documents. `reactor-api` has no conditional write on permission rows (`grantPermission` upserts and `revokePermission` deletes regardless of `grantedBy`). `billing-api` re-reads each user's row right before writing or deleting it and leaves other granters' rows untouched. A manual grant that lands during that last database round trip can still be replaced by Billing's `READ` or deleted, which only narrows access. The reader sweep logs other granters' rows as `foreign`.
 
 ### Revocations and permission cache
@@ -270,10 +311,11 @@ Switchboard's `attachments` plugin (`@powerhousedao/switchboard/plugins/attachme
 
 ### How submission evidence works
 
-1. On submit, Connect uploads selected evidence bytes to the organization Switchboard and sends their `attachment://v1:<sha256>` refs in `evidence`. Any ref already used in another contributor's submission is refused (`INVALID_INPUT`).
-2. `billing-api` dispatches the invoice's attachment actions (`setBaseInvoice`, `setTimeTrackingReport`, `addLineItemReceipt`), grants the contributor `READ` on the `PUBLISHING` invoice, and checks each ref as the contributor for up to 2 s (retrying every 200 ms) so Switchboard's reference index can catch up.
-3. If any file is still pending or not yet indexed, the submission stays in `PUBLISHING` and `billing-api` returns `EVIDENCE_PENDING`. Retrying with the same `submissionKey` resumes publication without re-creating the invoice.
-4. Once published, `SubmissionDetail.documentId` identifies the published `powerhouse/invoice` document in the ledger drive. Connect downloads and previews evidence with `useAttachments` and `useAttachmentPreview` using `documentId`, and Switchboard serves bytes only to current `READ` holders of that document.
+1. Connect hashes and uploads selected evidence bytes to the organization Switchboard only when the contributor selects **Submit for payment** (selecting **Back to draft** after picking files hashes and uploads nothing). Connect then sends the resulting `attachment://v1:<sha256>` refs in `evidence`. `CLAIM_SUBMISSION` refuses any ref already used in another contributor's submission (`INVALID_INPUT`).
+2. If the organization Switchboard refuses the submission after files upload (for example `DUPLICATE_INVOICE`, `NOT_ACTIVE`, or a lost role), those uploaded bytes remain in the Switchboard's attachment storage. The installed attachment client (`IAttachmentClient`) has no cancel or delete method. Per Switchboard's attachment rules, unreferenced bytes are served to no one, including the uploader, unless a document later references them (such as a later submission of the same file). Uncommitted upload reservations expire after 24 hours, while committed bytes do not expire and remain visible to the host operator in storage.
+3. `billing-api` dispatches the invoice's attachment actions (`setBaseInvoice`, `setTimeTrackingReport`, `addLineItemReceipt`), grants the contributor `READ` on the `PUBLISHING` invoice, and checks each ref as the contributor for up to 2 s (retrying every 200 ms) so Switchboard's reference index can catch up.
+4. If any file is still pending or not yet indexed, the submission stays in `PUBLISHING` and `billing-api` returns `EVIDENCE_PENDING`. Retrying with the same `submissionKey` resumes publication without re-creating the invoice. If evidence stays unreadable past `attachmentReservationMs` (default 24 hours), repair abandons the `PUBLISHING` claim.
+5. Once published, `SubmissionDetail.documentId` identifies the published `powerhouse/invoice` document in the ledger drive. Connect downloads and previews evidence with `useAttachments` and `useAttachmentPreview` using `documentId`, and Switchboard serves bytes only to current `READ` holders of that document.
 
 ## Monitor the background sweep and repair
 
@@ -317,6 +359,77 @@ Whenever any counter other than `workspaces` and `documents` is non-zero, Switch
 
 Drift flags, recently checked marks, repair backoffs, one-time operator error reports, and the 2-minute bootstrap write-through cache live in memory per Switchboard process. A restart or another replica re-checks cleanly because every check is idempotent, and one-time error reports repeat once per process.
 
+### Resolve a stuck submission (`needs an operator`)
+
+When automatic reconcile cannot align a submission record with its published invoice, Switchboard logs once per process:
+
+```text
+[billing-api] Error: Submission <id> needs an operator: its invoice is <status> and the registry refuses to record that (<reason>).
+```
+
+This means one of two things happened:
+
+- The published invoice moved out of band to `ACCEPTED`, `REJECTED`, `DRAFT`, or `CANCELLED`. `SYNC_STATUS` always refuses those four statuses.
+- The published invoice drifted while an unsettled `failed` decision is still held on the submission record and its job is not present in the invoice's operations, so automatic reconcile cannot settle or dismiss `failed`.
+
+**What members see.** While a `failed` decision is held on a submission, `can` and `problemActions` offer nothing to any member other than `failed.actor`, who can only retry that same decision. Any other member who sends a command gets `UNAVAILABLE`: `"An earlier decision on this invoice has not been confirmed yet. Try again shortly."` Members resolve that state by waiting or having the original actor retry the same decision. Once reconcile refuses drift and logs `needs an operator`, commands on that submission answer `UNAVAILABLE`: `"This invoice needs repair before it can change. Ask the operator."`
+
+To recover a stuck submission as a host operator listed in `ADMINS`:
+
+1. Read the organization's `billing/workspace` document on `/graphql/r` with `document(idOrSlug: $workspaceId)`. Locate the submission in `state.global.submissions` and note its `documentId`, `status`, and `failed` (`transitionId`, `action`, `actor`, `at`, and `invoiceActionIds`).
+2. Read the published invoice's operations on `/graphql/r` with `documentOperations`:
+
+   ```graphql
+   query InvoiceOperations($id: String!) {
+     documentOperations(
+       filter: { documentIdOrSlug: $id, scopes: ["global"] }
+       paging: { limit: 100 }
+     ) {
+       items {
+         index
+         error
+         deniedReason
+         action {
+           id
+           type
+           input
+         }
+       }
+       hasNextPage
+       cursor
+     }
+   }
+   ```
+
+   Match every id in `failed.invoiceActionIds` against `action.id`.
+
+3. Choose the recovery step from the invoice operations:
+   - **Every id in `failed.invoiceActionIds` has `error` or `deniedReason`.** All jobs for the failed decision were refused. The next command on that submission dismisses `failed` automatically. Because the reader sweep flags only status drift and the UI offers no buttons to other members while `failed` is set, if the original actor is unavailable or lost their role, dispatch `DISMISS_FAILED_TRANSITION` yourself using the action below.
+   - **A job is absent from the invoice's operations.** Confirm that the Switchboard host restarted after `failed.at`, or restart Switchboard first so any queued in-memory job (`InMemoryQueue`) is discarded and cannot apply later. Never dismiss `failed` while the original process may still run that job. Once the host has restarted after `failed.at` and the job is still absent, dispatch `DISMISS_FAILED_TRANSITION` to the Billing workspace via `execute` on `/graphql/r`:
+
+     ```json
+     {
+       "id": "<workspaceId>",
+       "actions": [
+         {
+           "id": "<unique-action-id>",
+           "type": "DISMISS_FAILED_TRANSITION",
+           "timestampUtcMs": "<current-iso-timestamp>",
+           "scope": "global",
+           "input": {
+             "id": "<submissionId>",
+             "transitionId": "<failed.transitionId>",
+             "actor": "<host-operator-lowercase-0x-address>",
+             "at": "<current-iso-timestamp>"
+           }
+         }
+       ]
+     }
+     ```
+
+   - **The invoice reached `failed`'s target status (for example `ACCEPTED` or `REJECTED`) from the late job.** Reconcile dispatches `SETTLE_LATE_TRANSITION` automatically on the next member command on that workspace (after the reader sweep flags the drift). To settle it manually, dispatch `SETTLE_LATE_TRANSITION` via `execute` on `/graphql/r` with `scope: "global"` and input `{ id, transitionId, actor, at }`. Include `payAfter` for `ACCEPT`, `rejection: { reason, final }` for `REJECT`, and optional `detail`. The reducer keeps `failed.actor` on the recorded event.
+   - **The invoice moved out of band without a matching `failed` decision.** Inspect the invoice's operations to see what changed. `powerhouse/invoice` does not permit every reverse transition, so recovery may require restoring the reactor store from backup rather than dispatching another invoice action.
+
 ## Spot orphan documents
 
 A crash during bootstrap or submission can leave an unreferenced ledger drive, Billing workspace, or invoice document in the ledger drive. Orphans are harmless: `billing-api` marks every ledger drive, workspace, and invoice `protected` with no owner before creating it, and the reader sweep strips any billing-managed `READ` rows from unreferenced documents in the ledger drive. Orphan invoice documents are not deleted.
@@ -345,8 +458,9 @@ Compare those ids with the `documentId` values in `state.global.submissions` of 
 Private drafts stay outside the organization in the contributor's local reactor (Connect in the browser) or on an optional personal Switchboard they control.
 
 - **Device-only drafts (ADR 0005).** Drafts created without a connected personal Switchboard live only in the contributor's browser storage. Clearing site data loses them, and this release does not move them to a personal Switchboard. The UI warns plainly and offers **Download .phd** per draft for backup and re-import. Submitted invoices remain safe in the organization's ledger drive.
-- **Private index and device trust anchor (ADR 0012).** Settings and draft-to-submission links live in one `billing/private-index` document in the device-only drafts drive, never in the app drive, the ledger drive, or a personal Switchboard. A personal Switchboard needs no Billing model installed. Browser storage holds only the ids of the `billing/private-index` documents this device created, under `ph-billing:device-index:v1:<account>`. Billing ignores any index that arrived by sync, and keeps the private space closed if browser storage is unavailable.
-- **Detection, not prevention.** Connect lets a user attach a sync remote to any local drive. Billing checks sync remotes right before every draft edit, on `onSyncStatusChange`, and every 2 s. If a device-only drive gains any remote, if the personal drive syncs with the organization's host or an unidentifiable host, or if a private draft or index also appears in another drive, Billing stops editing open drafts ("Billing stopped editing this draft") and closes the private space. This is detection, not prevention: documents already in that drive sync out as soon as the remote is added.
+- **Private index and device trust anchor (ADR 0012).** Settings and draft-to-submission links live in one `billing/private-index` document in the device-only drafts drive, never in the app drive, the ledger drive, or a personal Switchboard. A personal Switchboard needs no Billing model installed. Browser storage holds the ids of the `billing/private-index` documents this device created under `ph-billing:device-index:v1:<account>`. Billing ignores any index that arrived by sync and keeps the private space closed if browser storage is unavailable.
+- **Remembered organization hosts.** Browser storage also keeps a device-wide list of every organization drive Billing has opened and its sync origins under `ph-billing:organization-hosts:v1`. That list spans all accounts on the device, holds only drive ids and origins, and is never forgotten (not even by **Reset**). Opening Billing on an account's own private drive never adds its host. Every personal Switchboard check (on connect, load, create, draft edit, and sync check) refuses the open organization's origins, every remembered organization drive's origins, and every remembered origin, whichever organization is open. Billing cannot detect an organization Switchboard that this device has never opened Billing from. It also cannot detect another DNS name or IP address of a known organization host, because Billing does not resolve DNS.
+- **Detection, not prevention.** Connect lets a user attach a sync remote to any local drive. Billing checks sync remotes right before every draft edit, on `onSyncStatusChange`, and every 2 s. If a device-only drive gains any remote, if the personal drive syncs with any known organization host or an unidentifiable host, or if a private draft or index also appears in another drive, Billing stops editing open drafts ("Billing stopped editing this draft") and closes the private space. This is detection, not prevention: documents already in that drive sync out as soon as the remote is added.
 - **Reset.** In **Settings > Private workspace**, **Reset** retires this device's index anchors (so Billing no longer reads them, while keeping retired drives watched for any sync with the organization's host) and clears legacy browser-storage entries. The next draft starts a fresh device-only drafts drive. Older drafts are no longer listed in Billing but remain in Connect until browser storage is cleared. Reset is disabled while a private drive is actively syncing with the organization's host so the warning stays visible until that sync remote is removed in Connect.
 
 ### Configure a contributor's personal Switchboard (optional)
@@ -373,7 +487,7 @@ This guard covers `ph run switchboard`, `ph vetra`, and the `cli` and `desktop` 
 
 Never put the add-on's provider credentials in Billing's environment or `.env`: `REQUEST_FINANCE_API_KEY`, `REQUEST_FINANCE_EMAIL`, `CLAUDE_API_KEY`, `ALCHEMY_API_KEY`, `SIGNER_PRIVATE_KEY`, `SAFE_API_KEY`, `PRODUCTION_SAFE_ADDRESS`, `DEV_STAGING_SAFE_ADDRESS`. Billing moves no real money.
 
-The embedded stock invoice editor still renders PDF-import and payment buttons. Inside Billing, `DraftEditor` blocks add-on requests and status or payment actions, and refuses private-draft file attachments so nothing uploads to the organization before submission.
+The embedded stock invoice editor still renders PDF-import and payment buttons. Inside Billing, `DraftEditor` blocks add-on requests and status or payment actions, and refuses private-draft file attachments so nothing uploads to the organization before submission. In addition, `BillingShell` wraps any Connect-rendered document editor (`children`) in `GuardedConnectDocument`, which arms the add-on network guard and the refusing attachment service before the child mounts on every drive.
 
 ## Check Connect settings
 
