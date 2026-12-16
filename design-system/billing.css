@@ -740,6 +740,26 @@
   text-overflow: ellipsis;
 }
 
+.billing .ba-sync[data-tone="warn"] {
+  color: var(--bl-amber);
+}
+
+.billing .ba-sync[data-tone="error"] {
+  color: var(--bl-red);
+}
+
+/* Sign-in and offline notices sit above every Billing view and open
+   document (B4). */
+.billing .bl-shell-banner {
+  padding: 22px clamp(20px, 5cqw, 76px) 0;
+  max-width: 1360px;
+  margin: 0 auto;
+}
+
+.billing .bl-shell-banner .bl-callout {
+  margin: 0;
+}
+
 .billing .ba-star {
   display: inline-grid;
   place-items: center;
@@ -814,6 +834,15 @@
   border-radius: 14px;
   background: linear-gradient(112deg, var(--bl-tint) 25%, var(--bl-tint-end));
   padding: 24px 0;
+}
+
+/* A reviewer-only or payments-only user sees only the tiles for their queue. */
+.billing .bl-summary[data-tiles="2"] {
+  grid-template-columns: 1fr 1fr;
+}
+
+.billing .bl-summary[data-tiles="1"] {
+  grid-template-columns: 1fr;
 }
 
 .billing .bl-lines {
@@ -1159,15 +1188,21 @@
   background: var(--bl-surface);
   border: 1px solid var(--bl-line);
   border-radius: var(--bl-radius-lg);
-  /* The invoice editor's line-item table has a fixed minimum width: scroll
-     it sideways on a narrow screen rather than cutting it off. */
-  overflow-x: auto;
-  overflow-y: hidden;
+  /* Clip to the rounded corners without making a scroll container, so the
+     draft toolbar (.bp-draft-bar) stays sticky against the page scroll. */
+  overflow: clip;
   min-height: 360px;
   /* The invoice package is laid out for normal wrapping; Billing's
      overflow-wrap: anywhere split its buttons letter by letter. */
   overflow-wrap: normal;
   word-break: normal;
+}
+
+/* The invoice editor's line-item table has a fixed minimum width: scroll it
+   sideways on a narrow screen below the toolbar rather than cutting it off. */
+.billing .bl-invoice-embed .bp-draft-body {
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .billing .bl-invoice-embed button {
@@ -2542,6 +2577,9 @@
 @container work (max-width: 740px) {
   .billing .ba-scroll .bl-content {
     padding: 16px;
+  }
+  .billing .bl-shell-banner {
+    padding: 16px 16px 0;
   }
   .billing .bl-content .bl-title h1,
   .billing .bl-settings h1 {

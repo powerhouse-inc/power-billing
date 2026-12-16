@@ -1,11 +1,10 @@
 import { useEffect, useMemo } from "react";
 import {
   DriveCollectionId,
-  useDispatch,
+  setDriveMetadata,
   useSyncList,
   useUserPermissions,
 } from "@powerhousedao/reactor-browser";
-import { setDriveIcon } from "@powerhousedao/shared/document-drive";
 import type { PHDocument } from "document-model";
 import { BILLING_DRIVE_ICON } from "../lib/billing-icon.js";
 
@@ -14,10 +13,11 @@ const BILLING_APP_ID = "billing";
 /** Drive ids already tried this session; a refusal is never retried. */
 const attemptedDriveIds = new Set<string>();
 
-type DispatchLike = (
-  action: ReturnType<typeof setDriveIcon>,
-  onErrors?: (errors: Error[]) => void,
-) => void;
+/** Writes a drive's icon; `setDriveMetadata` from reactor-browser in Connect. */
+type SetDriveIcon = (driveId: string, icon: string) => Promise<unknown>;
+
+const setIconWithReactorBrowser: SetDriveIcon = (driveId, icon) =>
+  setDriveMetadata(driveId, { icon });
 
 /**
  * Gives a drive that opens in the Billing app (and has no icon yet) the
@@ -25,12 +25,17 @@ type DispatchLike = (
  * A drive synced with a remote (an organization's app drive) is skipped: its
  * icon is set where it is served, and a local write a member may not make
  * would leave this device's copy disagreeing with the Switchboard.
+ *
+ * The write goes through `setDriveMetadata` from
+ * `@powerhousedao/reactor-browser`, not a drive action creator from
+ * `@powerhousedao/shared`, which a project lists as a dev dependency only
+ * (docs: Drive apps > Build the drive app, "Change the drive").
  */
 export function ensureBillingDriveIcon(
   document: PHDocument | undefined,
-  dispatch: DispatchLike,
   canEdit: boolean,
   isSynced: boolean,
+  setIcon: SetDriveIcon = setIconWithReactorBrowser,
   attempted: Set<string> = attemptedDriveIds,
 ): void {
   if (!document || !canEdit || isSynced) return;
@@ -42,8 +47,8 @@ export function ensureBillingDriveIcon(
   if (!driveId || attempted.has(driveId)) return;
   attempted.add(driveId);
   try {
-    dispatch(setDriveIcon({ icon: BILLING_DRIVE_ICON }), (errors) => {
-      console.debug("Billing drive icon not set", errors);
+    void setIcon(driveId, BILLING_DRIVE_ICON).catch((error: unknown) => {
+      console.debug("Billing drive icon not set", error);
     });
   } catch (error) {
     console.debug("Billing drive icon not set", error);
@@ -51,7 +56,6 @@ export function ensureBillingDriveIcon(
 }
 
 export function useBillingDriveIcon(document: PHDocument | undefined): void {
-  const [, dispatch] = useDispatch(document);
   const { isAllowedToEditDocuments } = useUserPermissions();
   const remotes = useSyncList();
   const driveId = document?.header.id;
@@ -64,11 +68,6 @@ export function useBillingDriveIcon(document: PHDocument | undefined): void {
     [remotes, driveId],
   );
   useEffect(() => {
-    ensureBillingDriveIcon(
-      document,
-      dispatch,
-      isAllowedToEditDocuments,
-      isSynced,
-    );
-  }, [document, dispatch, isAllowedToEditDocuments, isSynced]);
+    ensureBillingDriveIcon(document, isAllowedToEditDocuments, isSynced);
+  }, [document, isAllowedToEditDocuments, isSynced]);
 }

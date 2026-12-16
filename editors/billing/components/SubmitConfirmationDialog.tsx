@@ -1087,7 +1087,8 @@ function SubmitConfirmationDialogBody({
           <Send aria-hidden="true" />
           <div>
             Files you choose and check are hashed and uploaded to{" "}
-            {organizationName} only when you select Submit for payment. Your
+            {organizationName} only when you select{" "}
+            {isCorrection ? "Resubmit correction" : "Submit for payment"}. Your
             private drive, notes, draft edit history, and unchecked files stay
             private.{" "}
             {`If ${organizationName} refuses the submission, files already uploaded stay on its Switchboard. No one can download them there, you included, unless a document there refers to them (as a later submission of the same file does), but Billing cannot delete them, and whoever runs that host can see its storage.`}

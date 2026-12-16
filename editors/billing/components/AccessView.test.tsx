@@ -44,6 +44,103 @@ function findButton(tree: MountedTree, text: string) {
   );
 }
 
+function isMemberButton(
+  el: { tagName: string; className: string; textContent: string },
+  name: string,
+) {
+  return (
+    el.tagName === "BUTTON" &&
+    el.className === "bm-member" &&
+    el.textContent.includes(name)
+  );
+}
+
+describe("AccessView member rows (C15, D5) and setup notices (D12)", () => {
+  let mounted: MountedTree | null = null;
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+  });
+
+  it("names each editable member row by its text (person, wallet, roles) and makes Step 3 review rows plain rows", () => {
+    mounted = mountReact(
+      <AccessView
+        directory={makeDirectory({ active: false })}
+        me={ALICE}
+        onCommit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    const rows = mounted.container.findAll(
+      (el) => el.className === "bm-member",
+    );
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.tagName).toBe("BUTTON");
+      // No aria-label override: the accessible name comes from the content.
+      expect(row.getAttribute("aria-label")).toBeNull();
+    }
+    const bob = rows.find((row) => row.textContent.includes("Bob Finance"))!;
+    expect(bob.textContent).toContain("Edit access:");
+    expect(bob.textContent).toContain("0x2222");
+    expect(bob.textContent).toContain("Reviewer");
+    expect(bob.textContent).toContain("Payment operator");
+    expect(
+      bob.findOne((el) => el.className === "bl-sr-only")?.textContent,
+    ).toBe("Edit access: ");
+
+    act(() => findButton(mounted!, "Review setup")?.click());
+    expect(mounted.container.textContent).toContain("Review and activate");
+    const reviewRows = mounted.container.findAll(
+      (el) => el.className === "bm-member",
+    );
+    expect(reviewRows).toHaveLength(2);
+    for (const row of reviewRows) {
+      expect(row.tagName).toBe("DIV");
+      expect(row.textContent).not.toContain("Edit access");
+    }
+  });
+
+  it("renders rows without a control when the directory cannot be saved", () => {
+    mounted = mountReact(
+      <AccessView
+        directory={makeDirectory()}
+        me={ALICE}
+        can={["directoryHistory"]}
+        onCommit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    const rows = mounted.container.findAll(
+      (el) => el.className === "bm-member",
+    );
+    expect(rows.map((row) => row.tagName)).toEqual(["DIV", "DIV"]);
+  });
+
+  it("shows the notice from setup step 1, and hands the activation message to the screen the administrator lands on", async () => {
+    const onActivated = vi.fn();
+    mounted = mountReact(
+      <AccessView
+        directory={makeDirectory({ active: false })}
+        me={ALICE}
+        setupNotice="Administrator assigned for Powerhouse. Now add your team."
+        onCommit={vi.fn(() => Promise.resolve())}
+        onActivated={onActivated}
+      />,
+    );
+    expect(mounted.container.textContent).toContain(
+      "Administrator assigned for Powerhouse. Now add your team.",
+    );
+    act(() => findButton(mounted!, "Review setup")?.click());
+    await act(async () => {
+      findButton(mounted!, "Activate Billing")?.click();
+      await Promise.resolve();
+    });
+    expect(onActivated).toHaveBeenCalledWith(
+      "Billing is active. Contributors can now submit invoices.",
+    );
+  });
+});
+
 describe("AccessView and SettingsView (07i policies & directory history)", () => {
   let mounted: MountedTree | null = null;
 
@@ -181,7 +278,7 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
     mounted = mountReact(render(makeDirectory()));
     act(() =>
       mounted!.container
-        .findOne((el) => el.getAttribute("aria-label") === "Edit Bob Finance")
+        .findOne((el) => isMemberButton(el, "Bob Finance"))
         ?.click(),
     );
     mounted.rerender(
@@ -214,8 +311,8 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
     );
 
     // Open own member dialog (Alice)
-    const editAlice = mounted.container.findOne(
-      (el) => el.getAttribute("aria-label") === "Edit Alice Admin",
+    const editAlice = mounted.container.findOne((el) =>
+      isMemberButton(el, "Alice Admin"),
     );
     act(() => {
       editAlice?.click();
@@ -234,8 +331,8 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
     act(() => {
       findButton(mounted!, "Cancel")?.click();
     });
-    const editBob = mounted.container.findOne(
-      (el) => el.getAttribute("aria-label") === "Edit Bob Finance",
+    const editBob = mounted.container.findOne((el) =>
+      isMemberButton(el, "Bob Finance"),
     );
     act(() => {
       editBob?.click();

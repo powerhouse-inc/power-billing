@@ -333,7 +333,10 @@ export class FakeElement extends FakeNode {
   }
 
   get type(): string {
-    return this.attributes.get("type") ?? "";
+    // Like the DOM, an <input> without a type attribute is a text input.
+    return (
+      this.attributes.get("type") ?? (this.tagName === "INPUT" ? "text" : "")
+    );
   }
 
   set type(value: string) {

@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect } from "react";
+import { act, useEffect, useLayoutEffect } from "react";
+import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -35,8 +36,11 @@ function renderShell(overrides?: {
       counts={{ "My invoices": 2, Drafts: 1 }}
       page="My invoices"
       crumbTitle="My invoices"
-      sourceLabel="Saved on this device"
-      isSyncedStorage={false}
+      sync={{
+        label: "Device only",
+        detail: "Saved on this device",
+        tone: "device",
+      }}
       scopeLabel="Alice · Personal workspace"
       hasContributorAccess={true}
       hasFinanceAccess={false}
@@ -117,8 +121,11 @@ describe("BillingShell", () => {
         counts={{}}
         page="Drafts"
         crumbTitle="Drafts"
-        sourceLabel="Saved on this device"
-        isSyncedStorage={false}
+        sync={{
+          label: "Device only",
+          detail: "Saved on this device",
+          tone: "device",
+        }}
         scopeLabel="Alice · Personal workspace"
         hasContributorAccess={true}
         hasFinanceAccess={false}
@@ -149,4 +156,119 @@ describe("BillingShell", () => {
     }
     expect(mockAttachments.service).toBe(organizationService);
   });
+
+  it("shows the banner above Billing's views and above an open drive document (B4)", () => {
+    const banner = <div role="alert">Sign in with Renown</div>;
+    const view = renderToStaticMarkup(
+      <BillingShell {...shellProps()} banner={banner} />,
+    );
+    expect(view).toContain('class="bl-shell-banner"');
+    expect(view).toContain("Sign in with Renown");
+    const doc = renderToStaticMarkup(
+      <BillingShell {...shellProps()} banner={banner}>
+        <article>Open document</article>
+      </BillingShell>,
+    );
+    expect(doc).toContain("Open document");
+    expect(doc).toContain("Sign in with Renown");
+  });
+
+  it("shows the real sync state with its tone and a spoken detail (D7)", () => {
+    const html = renderToStaticMarkup(
+      <BillingShell
+        {...shellProps()}
+        sync={{
+          label: "Offline",
+          detail: "Your personal Switchboard is not reachable.",
+          tone: "warn",
+        }}
+      />,
+    );
+    expect(html).toContain('data-tone="warn"');
+    expect(html).toContain("Offline");
+    expect(html).toContain(
+      'title="Your personal Switchboard is not reachable."',
+    );
+    expect(html).toContain(
+      '<span class="bl-sr-only">. Your personal Switchboard is not reachable.</span>',
+    );
+    expect(html).not.toContain("Up to date");
+  });
+
+  it("clears the agent conversation when the roles or storage key changes, even with the same label (D2), and offers prompts for the actual roles (D13)", () => {
+    const reviewerOnly = {
+      isContributor: false,
+      isReviewer: true,
+      isPayments: false,
+      isFormerMember: false,
+    };
+    const mounted = mountReact(
+      <BillingShell
+        {...shellProps()}
+        hasFinanceAccess
+        hasContributorAccess={false}
+        agentRoles={reviewerOnly}
+        chatScopeKey="reviewer|device"
+      />,
+    );
+    try {
+      act(() =>
+        mounted.container
+          .findOne((el) => el.getAttribute("aria-label") === "Ask the agent")
+          ?.click(),
+      );
+      const text = mounted.container.textContent;
+      expect(text).toContain("What needs review?");
+      expect(text).not.toContain("Which invoices can I schedule?");
+      const box = () =>
+        mounted.container.findOne((el) => el.tagName === "TEXTAREA");
+      act(() => box()?.setInputValue("Who is owed money?"));
+      expect(box()?.value).toBe("Who is owed money?");
+
+      // Same label, same roles: the text stays.
+      mounted.rerender(
+        <BillingShell
+          {...shellProps()}
+          hasFinanceAccess
+          hasContributorAccess={false}
+          agentRoles={reviewerOnly}
+          chatScopeKey="reviewer|device"
+        />,
+      );
+      expect(box()?.value).toBe("Who is owed money?");
+
+      // A role or storage change with the same label clears it.
+      mounted.rerender(
+        <BillingShell
+          {...shellProps()}
+          hasFinanceAccess
+          hasContributorAccess={false}
+          agentRoles={{ ...reviewerOnly, isPayments: true }}
+          chatScopeKey="reviewer,payments|device"
+        />,
+      );
+      expect(box()?.value).toBe("");
+    } finally {
+      mounted.unmount();
+    }
+  });
 });
+
+function shellProps(): ComponentProps<typeof BillingShell> {
+  return {
+    navSections: NAV_SECTIONS,
+    entries: [],
+    counts: {},
+    page: "My invoices",
+    crumbTitle: "My invoices",
+    sync: { label: "Device only", detail: "This device", tone: "device" },
+    scopeLabel: "Alice · Personal workspace",
+    hasContributorAccess: true,
+    hasFinanceAccess: false,
+    canCreateDraft: true,
+    onNavigate: vi.fn(),
+    onOpenEntry: vi.fn(),
+    onCreateDraft: vi.fn(),
+    view: <div>Billing Register</div>,
+  };
+}

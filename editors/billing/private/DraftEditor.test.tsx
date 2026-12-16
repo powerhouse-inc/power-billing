@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { utils } from "@powerhousedao/invoice/document-models/invoice";
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import type { DocumentDispatch } from "@powerhousedao/reactor-browser";
@@ -209,6 +211,52 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     expect(errorCallout?.getAttribute("role")).toBe("alert");
     expect(errorCallout?.textContent).toContain(
       "Browser blocked the download.",
+    );
+  });
+
+  it("keeps the toolbar outside the sideways-scrolling body so it stays sticky above the invoice editor (C14)", () => {
+    const draft = makeInvoiceDraft("draft-sticky-1", "INV-303");
+    mockDraftLocations.set("draft-sticky-1", "device");
+    mockDocumentById.mockReturnValue([draft, vi.fn()]);
+
+    mounted = mountReact(
+      <DraftEditor
+        id="draft-sticky-1"
+        embedded
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+
+    const body = mounted.container.findOne(
+      (el) => el.className === "bp-draft-body",
+    );
+    const bar = mounted.container.findOne(
+      (el) => el.className === "bp-draft-bar",
+    );
+    expect(body).not.toBeNull();
+    expect(bar).not.toBeNull();
+    expect(body!.contains(bar)).toBe(false);
+    expect(
+      body!.findOne(
+        (el) => el.getAttribute("data-testid") === "mock-invoice-editor",
+      ),
+    ).not.toBeNull();
+
+    const css = readFileSync(
+      resolve(import.meta.dirname, "../../../design-system/billing.css"),
+      "utf8",
+    );
+    const embed =
+      /\.billing \.bl-invoice-embed \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(embed).toContain("overflow: clip;");
+    expect(embed).not.toMatch(/overflow-(x|y):/);
+    expect(css).toMatch(
+      /\.billing \.bl-invoice-embed \.bp-draft-body \{[^}]*overflow-x: auto;/,
+    );
+    // The approved full-width, no-wrap layout stays (commit cacd90e).
+    expect(css).toMatch(
+      /\.billing \.bl-invoice-embed button \{\s*white-space: nowrap;/,
     );
   });
 

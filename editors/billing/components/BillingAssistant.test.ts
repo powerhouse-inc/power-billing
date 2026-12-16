@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { SubmissionSummary } from "../../../billing/protocol.js";
 import { submissionToBillingEntry } from "../lib/roleViewModel.js";
 import { formatMoney, groupTotalsByCurrency } from "../vocabulary.js";
-import { answerBillingQuestion } from "./BillingAssistant.js";
+import {
+  answerBillingQuestion,
+  suggestedAgentPrompts,
+} from "./BillingAssistant.js";
 
 function makeSub(overrides: Partial<SubmissionSummary>): SubmissionSummary {
   return {
@@ -101,5 +104,52 @@ describe("answerBillingQuestion (local read-only assistant)", () => {
     const hidden = answerBillingQuestion("INV-999", entries, false);
     expect(hidden.entryKeys).toEqual([]);
     expect(hidden.answer).toContain("couldn’t find");
+  });
+});
+
+describe("suggestedAgentPrompts (D13)", () => {
+  const none = {
+    isContributor: false,
+    isReviewer: false,
+    isPayments: false,
+    isFormerMember: false,
+  };
+
+  it("offers each role only prompts about records it can see", () => {
+    const reviewer = suggestedAgentPrompts({ ...none, isReviewer: true });
+    expect(reviewer).toContain("What needs review?");
+    expect(reviewer.join(" ")).not.toMatch(/schedul|draft/i);
+
+    const payments = suggestedAgentPrompts({ ...none, isPayments: true });
+    expect(payments).toEqual([
+      "Which invoices can I schedule?",
+      "Show scheduled payments",
+      "Which payments have a problem?",
+    ]);
+    expect(payments).not.toContain("What needs review?");
+
+    const former = suggestedAgentPrompts({ ...none, isFormerMember: true });
+    expect(former.join(" ")).not.toMatch(/draft/i);
+
+    expect(suggestedAgentPrompts(none)).toEqual(["Show my private drafts"]);
+    expect(suggestedAgentPrompts({ ...none, isContributor: true })).toEqual([
+      "How much is outstanding?",
+      "Show my private drafts",
+      "Which payments need confirmation?",
+    ]);
+    expect(
+      suggestedAgentPrompts({ ...none, isContributor: true, isPayments: true }),
+    ).toEqual([
+      "Which invoices can I schedule?",
+      "How much is outstanding?",
+      "Show my private drafts",
+    ]);
+    expect(
+      suggestedAgentPrompts({ ...none, isReviewer: true, isPayments: true }),
+    ).toEqual([
+      "What needs review?",
+      "Which invoices were returned?",
+      "Which invoices can I schedule?",
+    ]);
   });
 });

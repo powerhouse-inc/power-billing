@@ -3,9 +3,10 @@
  * Keeps `function Editor` declaration so Powerhouse codegen preserves this file.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import {
   AlertCircle,
+  CircleCheck,
   Loader2,
   LockKeyhole,
   RefreshCw,
@@ -14,8 +15,10 @@ import {
 import {
   useCloseNode,
   useRenownAuthAsync,
+  useSearchParams,
   useSelectedNode,
   useSetPHAppConfig,
+  useSetSearchParams,
   useSetSelectedNode,
 } from "@powerhousedao/reactor-browser";
 import type { EditorProps } from "document-model";
@@ -42,7 +45,16 @@ import { SubmissionDetailView } from "./components/SubmissionDetailView.js";
 import { editorConfig } from "./config.js";
 import { useBillingDriveIcon } from "./hooks/useBillingDriveIcon.js";
 import { useBillingWorkspace } from "./hooks/useBillingWorkspace.js";
+import { useSyncIndicator } from "./hooks/useSyncIndicator.js";
 import { BillingCommandError } from "./lib/billingClient.js";
+import {
+  DEFAULT_PAYMENTS_TAB,
+  DEFAULT_REVIEW_TAB,
+  billingRouteSearch,
+  definedSearch,
+  readBillingRoute,
+} from "./lib/billingRoute.js";
+import type { BillingRoute, BillingRouteItem } from "./lib/billingRoute.js";
 import { computeSubmissionKey } from "./lib/draftLinks.js";
 import {
   hasPendingPolicyRequestForAdmin,
@@ -68,6 +80,30 @@ type OpenItem =
       initialTitle?: string | null;
     }
   | { kind: "submission"; submissionId: string };
+
+/** What the URL cannot carry about an open draft: kept for this session. */
+interface DraftExtras {
+  returnedBy?: string | null;
+  initialTitle?: string | null;
+}
+
+/** Keys typed into a field must not close the invoice. */
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return (
+    el.tagName === "INPUT" ||
+    el.tagName === "TEXTAREA" ||
+    el.tagName === "SELECT" ||
+    el.isContentEditable === true
+  );
+}
+
+/** True when the view holds a form field or an open dialog (not read-only). */
+function hasOpenFormOrDialog(root: HTMLElement): boolean {
+  if (typeof root.querySelector !== "function") return false;
+  return root.querySelector("input, textarea, select, dialog[open]") !== null;
+}
 
 /** Move keyboard/screen-reader focus to the active screen's heading after view transitions (M4). */
 function focusContentHeading() {
@@ -105,10 +141,32 @@ function AuthenticatedBillingApp({
   const hasOpenDocument =
     children !== null && children !== undefined && children !== false;
 
-  const [selectedPage, setSelectedPage] = useState<BillingPage | null>(null);
-  const [reviewTab, setReviewTab] = useState<ReviewTab>("Waiting for review");
-  const [paymentsTab, setPaymentsTab] = useState<PaymentsTab>("Payment queue");
-  const [openItem, setOpenItem] = useState<OpenItem | null>(null);
+  // C10: the page, list tab and open invoice live in the URL, through
+  // Connect's router, so Back, Forward, reload and deep links keep them.
+  const searchParams = useSearchParams();
+  const setSearchParams = useSetSearchParams();
+  const route = useMemo(() => readBillingRoute(searchParams), [searchParams]);
+  const selectedPage = route.page;
+  const reviewTab: ReviewTab = route.reviewTab;
+  const paymentsTab: PaymentsTab = route.paymentsTab;
+  const [draftExtras, setDraftExtras] = useState<
+    Readonly<Partial<Record<string, DraftExtras>>>
+  >({});
+  // A10: the register row (or button) that opened the current invoice.
+  const [returnFocusKey, setReturnFocusKey] = useState<string | null>(null);
+  const openItem: OpenItem | null = useMemo(() => {
+    const open = route.open;
+    if (!open) return null;
+    if (open.kind === "submission") return open;
+    const extras = draftExtras[open.draftId];
+    return {
+      kind: "draft",
+      draftId: open.draftId,
+      replacesSubmissionId: open.replacesSubmissionId,
+      returnedBy: extras?.returnedBy ?? null,
+      initialTitle: extras?.initialTitle ?? null,
+    };
+  }, [route.open, draftExtras]);
   const [lastKnownDraftTitles, setLastKnownDraftTitles] = useState<
     Readonly<Record<string, string | undefined>>
   >({});
@@ -185,6 +243,24 @@ function AuthenticatedBillingApp({
       ? JSON.stringify([billingWs.endpointUrl, billingWs.workspace.me.roles])
       : undefined;
 
+  // A9: the open invoice's row in the workspace; when its updatedAt moves
+  // (a background refresh saw a change), the detail is fetched again.
+  const openSubmissionUpdatedAt = useMemo(() => {
+    const ws = billingWs.workspace;
+    if (!openSubmissionId || !ws) return null;
+    for (const list of [
+      ws.mine,
+      ws.review,
+      ws.decided ?? [],
+      ws.payments,
+      ws.closedPayments ?? [],
+    ]) {
+      const row = list.find((s) => s.id === openSubmissionId);
+      if (row) return row.updatedAt;
+    }
+    return null;
+  }, [billingWs.workspace, openSubmissionId]);
+
   useEffect(() => {
     if (!openSubmissionId || !detailScope) return;
 
@@ -225,7 +301,7 @@ function AuthenticatedBillingApp({
     return () => {
       cancelled = true;
     };
-  }, [openSubmissionId, runCommand, detailScope]);
+  }, [openSubmissionId, runCommand, detailScope, openSubmissionUpdatedAt]);
 
   const activeDetail =
     detailScope &&
@@ -252,18 +328,67 @@ function AuthenticatedBillingApp({
     focusContentHeading();
   }, [openSubmissionId, detailLoading, activeDetail?.id, detailError]);
 
+  /**
+   * Moves to `next` through the host's navigation (C10). From an open drive
+   * document, it returns to the app with the params, as the drive app docs
+   * describe for `setSelectedNode(undefined, { search })`.
+   */
+  const navigateTo = useCallback(
+    (next: BillingRoute, options?: { replace?: boolean }) => {
+      const search = billingRouteSearch(next);
+      if (hasOpenDocument || selectedNode) {
+        setSelectedNode(undefined, {
+          search: definedSearch(search),
+          ...(options?.replace ? { replace: true } : {}),
+        });
+      } else {
+        setSearchParams(search, options);
+      }
+    },
+    [hasOpenDocument, selectedNode, setSelectedNode, setSearchParams],
+  );
+
+  const openRouteItem = useCallback(
+    (item: BillingRouteItem) => {
+      navigateTo({ ...route, page: currentPage, open: item });
+    },
+    [navigateTo, route, currentPage],
+  );
+
   const handleNavigate = useCallback(
     (dest: BillingPage) => {
-      if (hasOpenDocument || selectedNode) {
-        setSelectedNode(undefined);
-      }
-      setSelectedPage(dest);
-      setOpenItem(null);
+      navigateTo({
+        page: dest,
+        reviewTab: DEFAULT_REVIEW_TAB,
+        paymentsTab: DEFAULT_PAYMENTS_TAB,
+        open: null,
+      });
+      setReturnFocusKey(null);
       setNotice("");
       setDraftActionError(null);
       focusContentHeading();
     },
-    [hasOpenDocument, selectedNode, setSelectedNode],
+    [navigateTo],
+  );
+
+  const handleReviewTabChange = useCallback(
+    (tab: ReviewTab) => {
+      navigateTo(
+        { ...route, page: currentPage, reviewTab: tab },
+        { replace: true },
+      );
+    },
+    [navigateTo, route, currentPage],
+  );
+
+  const handlePaymentsTabChange = useCallback(
+    (tab: PaymentsTab) => {
+      navigateTo(
+        { ...route, page: currentPage, paymentsTab: tab },
+        { replace: true },
+      );
+    },
+    [navigateTo, route, currentPage],
   );
 
   const handleCloseDocument = useCallback(() => {
@@ -276,43 +401,66 @@ function AuthenticatedBillingApp({
   }, [closeSelectedNode, selectedNode, setSelectedNode]);
 
   const handleCloseItem = useCallback(() => {
-    setOpenItem(null);
-    focusContentHeading();
-  }, []);
+    navigateTo({ ...route, open: null });
+    // The register focuses the row that opened the invoice (A10).
+    if (!returnFocusKey) focusContentHeading();
+  }, [navigateTo, route, returnFocusKey]);
+
+  const openDraft = useCallback(
+    (
+      draftId: string,
+      extras: DraftExtras & { replacesSubmissionId?: string | null },
+    ) => {
+      setDraftExtras((prev) => ({
+        ...prev,
+        [draftId]: {
+          returnedBy: extras.returnedBy ?? null,
+          initialTitle: extras.initialTitle ?? null,
+        },
+      }));
+      openRouteItem({
+        kind: "draft",
+        draftId,
+        replacesSubmissionId: extras.replacesSubmissionId ?? null,
+      });
+    },
+    [openRouteItem],
+  );
 
   const handleOpenEntry = useCallback(
     (entry: BillingEntry) => {
-      if (hasOpenDocument || selectedNode) {
-        setSelectedNode(undefined);
-      }
       setNotice("");
       setDraftActionError(null);
+      setReturnFocusKey(entry.key);
       if (entry.kind === "draft") {
         const entryTitle = entry.draftDoc.state.global.invoiceNo.trim() || null;
-        setOpenItem({
-          kind: "draft",
-          draftId: entry.id,
-          initialTitle: entryTitle,
-        });
+        openDraft(entry.id, { initialTitle: entryTitle });
       } else {
-        setOpenItem({ kind: "submission", submissionId: entry.id });
+        openRouteItem({ kind: "submission", submissionId: entry.id });
       }
       focusContentHeading();
     },
-    [hasOpenDocument, selectedNode, setSelectedNode],
+    [openDraft, openRouteItem],
   );
 
   const handleOpenSubmission = useCallback(
     (submissionId: string) => {
-      if (hasOpenDocument || selectedNode) {
-        setSelectedNode(undefined);
-      }
       setNotice("");
       setDraftActionError(null);
-      setOpenItem({ kind: "submission", submissionId });
+      setReturnFocusKey(`view:${submissionId}`);
+      openRouteItem({ kind: "submission", submissionId });
       focusContentHeading();
     },
-    [hasOpenDocument, selectedNode, setSelectedNode],
+    [openRouteItem],
+  );
+
+  /** Opens another invoice from inside an open one (links, replacements). */
+  const handleFollowSubmission = useCallback(
+    (submissionId: string) => {
+      setNotice("");
+      openRouteItem({ kind: "submission", submissionId });
+    },
+    [openRouteItem],
   );
 
   const handleCreateDraft = useCallback(
@@ -321,16 +469,11 @@ function AuthenticatedBillingApp({
       returnedBy?: string | null,
     ) => {
       if (creatingDraft) return;
-      if (hasOpenDocument || selectedNode) {
-        setSelectedNode(undefined);
-      }
       setCreatingDraft(true);
       setDraftActionError(null);
       try {
         const newDraftId = await privateWs.create();
-        setOpenItem({
-          kind: "draft",
-          draftId: newDraftId,
+        openDraft(newDraftId, {
           replacesSubmissionId: replacesSubmissionId ?? null,
           returnedBy: returnedBy ?? null,
         });
@@ -345,7 +488,7 @@ function AuthenticatedBillingApp({
         setCreatingDraft(false);
       }
     },
-    [creatingDraft, hasOpenDocument, privateWs, selectedNode, setSelectedNode],
+    [creatingDraft, privateWs, openDraft],
   );
 
   // ADR 0007 §2: correcting a returned invoice reopens the private draft it
@@ -369,28 +512,16 @@ function AuthenticatedBillingApp({
         void handleCreateDraft(replacesSubmissionId, returnedBy);
         return;
       }
-      if (hasOpenDocument || selectedNode) {
-        setSelectedNode(undefined);
-      }
       setNotice("");
       setDraftActionError(null);
-      setOpenItem({
-        kind: "draft",
-        draftId,
+      openDraft(draftId, {
         replacesSubmissionId,
         returnedBy: returnedBy ?? null,
         initialTitle: draftDoc.state.global.invoiceNo.trim() || null,
       });
       focusContentHeading();
     },
-    [
-      draftLinks,
-      privateWs.drafts,
-      handleCreateDraft,
-      hasOpenDocument,
-      selectedNode,
-      setSelectedNode,
-    ],
+    [draftLinks, privateWs.drafts, handleCreateDraft, openDraft],
   );
 
   const handleBootstrap = useCallback(
@@ -406,13 +537,22 @@ function AuthenticatedBillingApp({
       if (!result.ok) {
         throw new BillingCommandError(result.error);
       }
+      // D12: the notice appears on the screen this user lands on. Only the
+      // assigned administrator continues setup; anyone else is told who will.
       setNotice(
-        `Administrator assigned for ${input.name}. Continue setup in People and access.`,
+        input.admin.address.toLowerCase() === address
+          ? `Administrator assigned for ${input.name}. Now add your team and activate Billing.`
+          : `Administrator assigned for ${input.name}. ${input.admin.name} can now sign in to add the team and activate Billing.`,
       );
       focusContentHeading();
     },
-    [billingWs],
+    [billingWs, address],
   );
+
+  const handleActivated = useCallback((message: string) => {
+    setNotice(message);
+    focusContentHeading();
+  }, []);
 
   const handleCommitDirectory = useCallback(
     async (next: Directory) => {
@@ -559,19 +699,26 @@ function AuthenticatedBillingApp({
           error: null,
           errorCode: null,
         });
-        setOpenItem({ kind: "submission", submissionId: submission.id });
+        openRouteItem({ kind: "submission", submissionId: submission.id });
         setNotice(
           result.data.duplicate
             ? `${submission.invoiceNo} was already submitted; showing the published invoice.${linkProblem}`
             : `${submission.invoiceNo} submitted to ${billingWs.workspace?.organization?.name || "the organization"} for review.${linkProblem}`,
         );
       } else {
-        setOpenItem(null);
+        navigateTo({ ...route, open: null });
         setNotice("Invoice submitted for review.");
       }
       focusContentHeading();
     },
-    [billingWs, recordSubmission, detailScope],
+    [
+      billingWs,
+      recordSubmission,
+      detailScope,
+      openRouteItem,
+      navigateTo,
+      route,
+    ],
   );
 
   const handleRunSubmissionCommand = useCallback(
@@ -657,10 +804,88 @@ function AuthenticatedBillingApp({
         null)
       : null;
 
-  const isSyncedStorage =
-    (viewModel?.hasFinanceAccess ?? false) ||
-    privateWs.sourceLabel.startsWith("Personal Switchboard") ||
-    Object.values(privateWs.locations).includes("personal");
+  // D7: the top-bar sync state follows the real connection and errors.
+  const sync = useSyncIndicator({
+    sourceLabel: privateWs.sourceLabel,
+    privateError: privateWs.error,
+    personalDriveId: privateWs.personalDriveId ?? null,
+    billingError: billingWs.error,
+    billingCachedAt: billingWs.workspace ? billingWs.lastRefreshedAt : null,
+    usesOrganizationData: viewModel?.hasFinanceAccess ?? false,
+  });
+
+  // D2: the agent conversation is cleared when the exact roles or the
+  // private storage connection change, not only the scope label.
+  const chatScopeKey = JSON.stringify([
+    scopeLabel,
+    [...(billingWs.workspace?.me.roles ?? [])].sort(),
+    viewModel?.isFormerMember ?? false,
+    privateWs.sourceLabel,
+    privateWs.personalDriveId ?? null,
+    privateWs.error,
+  ]);
+  const agentRoles = {
+    isContributor: viewModel?.isContributor ?? false,
+    isReviewer: viewModel?.isReviewer ?? false,
+    isPayments: viewModel?.isPayments ?? false,
+    isFormerMember: viewModel?.isFormerMember ?? false,
+  };
+
+  // B4: sign-in and offline notices show above every view inside the shell.
+  const billingError = billingWs.error;
+  const billingBanner = billingError ? (
+    <div
+      className="bl-callout"
+      role="alert"
+      data-tone={billingError.code === "UNAUTHENTICATED" ? "amber" : "red"}
+    >
+      <ShieldAlert aria-hidden="true" />
+      <div className="bl-between" style={{ flex: 1 }}>
+        <span>
+          {billingError.message}
+          {billingError.code === "UNAVAILABLE" &&
+          billingWs.workspace &&
+          billingWs.lastRefreshedAt
+            ? ` Showing cached data from ${new Date(billingWs.lastRefreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
+            : ""}
+        </span>
+        <div className="bl-row">
+          {billingError.code === "UNAUTHENTICATED" ? (
+            <Button kind="primary" onClick={onSignInAgain}>
+              Sign in with Renown
+            </Button>
+          ) : (
+            <Button onClick={() => void billingWs.refresh()}>
+              <RefreshCw aria-hidden="true" />
+              Retry
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  // D12: a setup result shown on the Settings screen an administrator lands on.
+  const settingsNotice = (
+    <div role="status" aria-live="polite" className="bl-settings-narrow">
+      {notice ? (
+        <div className="bl-callout" data-tone="green">
+          <CircleCheck aria-hidden="true" />
+          {notice}
+        </div>
+      ) : null}
+    </div>
+  );
+
+  // A10: Escape on a read-only invoice closes it, unless a field or dialog
+  // is in use; focus returns to the row that opened it.
+  const handleReadOnlyKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (isTypingTarget(event.target)) return;
+    if (hasOpenFormOrDialog(event.currentTarget)) return;
+    event.preventDefault();
+    handleCloseItem();
+  };
 
   const shellLocked =
     viewModel !== null
@@ -682,6 +907,65 @@ function AuthenticatedBillingApp({
             ? "Set up your team"
             : "Set up Billing"
           : currentPage;
+
+  function renderSubmission() {
+    if (detailLoading && !activeDetail) {
+      return (
+        <div className="bl-empty">
+          <span className="bl-spin" aria-hidden="true">
+            <Loader2 aria-hidden="true" />
+          </span>
+          <h3>Loading submission…</h3>
+        </div>
+      );
+    }
+    if (detailError || !activeDetail) {
+      const isRefusal =
+        detailErrorCode === "FORBIDDEN" || detailErrorCode === "NOT_FOUND";
+      return (
+        <div className="bl-stack bl-settings-narrow">
+          <h1 tabIndex={-1}>
+            {isRefusal ? "Invoice not available" : "Could not load invoice"}
+          </h1>
+          {isRefusal ? (
+            <div className="bl-callout" data-tone="slate">
+              <LockKeyhole aria-hidden="true" />
+              This invoice is not available to you.
+            </div>
+          ) : (
+            <div className="bl-callout" role="alert" data-tone="red">
+              <AlertCircle aria-hidden="true" />
+              {detailError || "This submission could not be loaded."}
+            </div>
+          )}
+          <div>
+            <Button onClick={handleCloseItem}>Back to list</Button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <SubmissionDetailView
+        detail={activeDetail}
+        organizationName={billingWs.workspace?.organization?.name ?? null}
+        endpointUrl={billingWs.endpointUrl}
+        meAddress={billingWs.workspace?.me.address ?? address}
+        meRoles={billingWs.workspace?.me.roles ?? []}
+        separateApproverAndPayer={
+          billingWs.workspace?.policies?.separateApproverAndPayer ?? null
+        }
+        notice={notice}
+        loading={detailLoading}
+        onBack={handleCloseItem}
+        onRunCommand={handleRunSubmissionCommand}
+        onOpenSubmission={handleFollowSubmission}
+        onStartCorrectionDraft={
+          viewModel?.canCreateDraft ? handleStartCorrection : undefined
+        }
+        hasLinkedDraft={linkedCorrectionDraftId !== null}
+      />
+    );
+  }
 
   function renderMainContent() {
     // 1. Initial loading state before first workspace response
@@ -707,6 +991,7 @@ function AuthenticatedBillingApp({
       );
       return (
         <DraftPageShell
+          key={openItem.draftId}
           draftId={openItem.draftId}
           draftDoc={openDraftDoc}
           draftLocationLabel={draftLocationLabel}
@@ -722,10 +1007,7 @@ function AuthenticatedBillingApp({
           initialReplacesId={openItem.replacesSubmissionId}
           returnedBy={openItem.returnedBy ?? null}
           onBack={handleCloseItem}
-          onOpenSubmission={(subId) => {
-            setNotice("");
-            setOpenItem({ kind: "submission", submissionId: subId });
-          }}
+          onOpenSubmission={handleFollowSubmission}
           onSubmitDraft={handleSubmitDraft}
         />
       );
@@ -733,85 +1015,38 @@ function AuthenticatedBillingApp({
 
     // 3. Open published submission detail wrapped in Billing page shell
     if (!privateOnly && openItem?.kind === "submission") {
-      if (detailLoading && !activeDetail) {
-        return (
-          <div className="bl-empty">
-            <span className="bl-spin" aria-hidden="true">
-              <Loader2 aria-hidden="true" />
-            </span>
-            <h3>Loading submission…</h3>
-          </div>
-        );
-      }
-      if (detailError || !activeDetail) {
-        const isRefusal =
-          detailErrorCode === "FORBIDDEN" || detailErrorCode === "NOT_FOUND";
-        return (
-          <div className="bl-stack bl-settings-narrow">
-            <h1 tabIndex={-1}>
-              {isRefusal ? "Invoice not available" : "Could not load invoice"}
-            </h1>
-            {isRefusal ? (
-              <div className="bl-callout" data-tone="slate">
-                <LockKeyhole aria-hidden="true" />
-                This invoice is not available to you.
-              </div>
-            ) : (
-              <div className="bl-callout" role="alert" data-tone="red">
-                <AlertCircle aria-hidden="true" />
-                {detailError || "This submission could not be loaded."}
-              </div>
-            )}
-            <div>
-              <Button onClick={handleCloseItem}>Back to list</Button>
-            </div>
-          </div>
-        );
-      }
       return (
-        <SubmissionDetailView
-          detail={activeDetail}
-          organizationName={billingWs.workspace?.organization?.name ?? null}
-          endpointUrl={billingWs.endpointUrl}
-          meAddress={billingWs.workspace?.me.address ?? address}
-          meRoles={billingWs.workspace?.me.roles ?? []}
-          separateApproverAndPayer={
-            billingWs.workspace?.policies?.separateApproverAndPayer ?? null
-          }
-          notice={notice}
-          loading={detailLoading}
-          onBack={handleCloseItem}
-          onRunCommand={handleRunSubmissionCommand}
-          onOpenSubmission={(subId) => {
-            setNotice("");
-            setOpenItem({ kind: "submission", submissionId: subId });
-          }}
-          onStartCorrectionDraft={
-            viewModel?.canCreateDraft ? handleStartCorrection : undefined
-          }
-          hasLinkedDraft={linkedCorrectionDraftId !== null}
-        />
+        <div
+          className="bl-readonly-item"
+          style={{ display: "contents" }}
+          onKeyDown={handleReadOnlyKeyDown}
+        >
+          {renderSubmission()}
+        </div>
       );
     }
 
     // 4. Settings page (always reachable, includes Private workspace + Admin Access + Org info)
     if (currentPage === "Settings") {
       return (
-        <SettingsView
-          workspace={billingWs.workspace}
-          address={address}
-          displayName={displayName}
-          endpointUrl={billingWs.endpointUrl}
-          refreshing={billingWs.refreshing}
-          privateSettings={privateWs.settings}
-          onCommitDirectory={handleCommitDirectory}
-          onSetPolicies={handleSetPolicies}
-          onRequestPolicyOff={handleRequestPolicyOff}
-          onConfirmPolicyOff={handleConfirmPolicyOff}
-          onCancelPolicyOff={handleCancelPolicyOff}
-          onLoadDirectoryHistory={handleLoadDirectoryHistory}
-          onRefresh={() => billingWs.refresh()}
-        />
+        <>
+          {settingsNotice}
+          <SettingsView
+            workspace={billingWs.workspace}
+            address={address}
+            displayName={displayName}
+            endpointUrl={billingWs.endpointUrl}
+            refreshing={billingWs.refreshing}
+            privateSettings={privateWs.settings}
+            onCommitDirectory={handleCommitDirectory}
+            onSetPolicies={handleSetPolicies}
+            onRequestPolicyOff={handleRequestPolicyOff}
+            onConfirmPolicyOff={handleConfirmPolicyOff}
+            onCancelPolicyOff={handleCancelPolicyOff}
+            onLoadDirectoryHistory={handleLoadDirectoryHistory}
+            onRefresh={() => billingWs.refresh()}
+          />
+        </>
       );
     }
 
@@ -842,6 +1077,8 @@ function AuthenticatedBillingApp({
           onCancelPolicyOff={handleCancelPolicyOff}
           onLoadDirectoryHistory={handleLoadDirectoryHistory}
           onReloadWorkspace={() => billingWs.refresh()}
+          setupNotice={notice}
+          onActivated={handleActivated}
         />
       );
     }
@@ -849,62 +1086,30 @@ function AuthenticatedBillingApp({
     // 7. Admin-only in active mode (sees NO invoices; redirect cleanly to Settings)
     if (viewModel?.mode === "active" && !viewModel.canViewInvoices) {
       return (
-        <SettingsView
-          workspace={billingWs.workspace}
-          address={address}
-          displayName={displayName}
-          endpointUrl={billingWs.endpointUrl}
-          refreshing={billingWs.refreshing}
-          privateSettings={privateWs.settings}
-          onCommitDirectory={handleCommitDirectory}
-          onSetPolicies={handleSetPolicies}
-          onRequestPolicyOff={handleRequestPolicyOff}
-          onConfirmPolicyOff={handleConfirmPolicyOff}
-          onCancelPolicyOff={handleCancelPolicyOff}
-          onLoadDirectoryHistory={handleLoadDirectoryHistory}
-          onRefresh={() => billingWs.refresh()}
-        />
+        <>
+          {settingsNotice}
+          <SettingsView
+            workspace={billingWs.workspace}
+            address={address}
+            displayName={displayName}
+            endpointUrl={billingWs.endpointUrl}
+            refreshing={billingWs.refreshing}
+            privateSettings={privateWs.settings}
+            onCommitDirectory={handleCommitDirectory}
+            onSetPolicies={handleSetPolicies}
+            onRequestPolicyOff={handleRequestPolicyOff}
+            onConfirmPolicyOff={handleConfirmPolicyOff}
+            onCancelPolicyOff={handleCancelPolicyOff}
+            onLoadDirectoryHistory={handleLoadDirectoryHistory}
+            onRefresh={() => billingWs.refresh()}
+          />
+        </>
       );
     }
 
     // 8. Invoice register (active contributor/finance OR private drafts fallback on no-access/pending-setup/error)
     return (
       <>
-        {billingWs.error ? (
-          <div
-            className="bl-callout"
-            role="alert"
-            data-tone={
-              billingWs.error.code === "UNAUTHENTICATED" ? "amber" : "red"
-            }
-            style={{ marginBottom: "16px" }}
-          >
-            <ShieldAlert aria-hidden="true" />
-            <div className="bl-between" style={{ flex: 1 }}>
-              <span>
-                {billingWs.error.message}
-                {billingWs.error.code === "UNAVAILABLE" &&
-                billingWs.workspace &&
-                billingWs.lastRefreshedAt
-                  ? ` Showing cached data from ${new Date(billingWs.lastRefreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
-                  : ""}
-              </span>
-              <div className="bl-row">
-                {billingWs.error.code === "UNAUTHENTICATED" ? (
-                  <Button kind="primary" onClick={onSignInAgain}>
-                    Sign in with Renown
-                  </Button>
-                ) : (
-                  <Button onClick={() => void billingWs.refresh()}>
-                    <RefreshCw aria-hidden="true" />
-                    Retry
-                  </Button>
-                )}
-              </div>
-            </div>
-          </div>
-        ) : null}
-
         {viewModel?.mode === "unconfigured" ? (
           <div className="bl-callout" data-tone="blue">
             <LockKeyhole aria-hidden="true" />
@@ -963,6 +1168,7 @@ function AuthenticatedBillingApp({
         ) : null}
 
         <InvoiceRegister
+          key={currentPage}
           page={currentPage}
           headerNote={
             viewModel?.isFormerMember
@@ -976,9 +1182,9 @@ function AuthenticatedBillingApp({
           decidedEntries={collections.decidedEntries}
           closedPaymentEntries={collections.closedPaymentEntries}
           reviewTab={reviewTab}
-          onReviewTabChange={setReviewTab}
+          onReviewTabChange={handleReviewTabChange}
           paymentsTab={paymentsTab}
-          onPaymentsTabChange={setPaymentsTab}
+          onPaymentsTabChange={handlePaymentsTabChange}
           isFinancePage={isFinancePage}
           isFormerMember={viewModel?.isFormerMember ?? false}
           showSummary={
@@ -992,6 +1198,11 @@ function AuthenticatedBillingApp({
           onOpen={handleOpenEntry}
           onOpenSubmission={privateOnly ? undefined : handleOpenSubmission}
           onCreateDraft={() => void handleCreateDraft()}
+          financeQueues={{
+            review: viewModel?.isReviewer ?? false,
+            payments: viewModel?.isPayments ?? false,
+          }}
+          restoreFocusKey={returnFocusKey}
         />
       </>
     );
@@ -1005,9 +1216,11 @@ function AuthenticatedBillingApp({
       page={currentPage}
       crumbTitle={crumbTitle}
       documentTitle={selectedNode?.name || "Document"}
-      sourceLabel={privateWs.sourceLabel}
-      isSyncedStorage={isSyncedStorage}
+      sync={sync}
       scopeLabel={scopeLabel}
+      chatScopeKey={chatScopeKey}
+      agentRoles={agentRoles}
+      banner={billingBanner}
       locked={shellLocked}
       hasContributorAccess={viewModel?.canSubmitToOrg ?? false}
       hasFinanceAccess={!privateOnly && !!viewModel?.hasFinanceAccess}
