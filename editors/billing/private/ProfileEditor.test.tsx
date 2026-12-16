@@ -1,4 +1,6 @@
 import "./test-env.js";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountReact } from "./test-dom.js";
@@ -451,5 +453,39 @@ describe("ProfileEditor (My profile)", () => {
     await save(root);
     expect(onSave).not.toHaveBeenCalled();
     expect(root.textContent).toContain("Choose a country.");
+  });
+});
+
+describe("profile form styling contract", () => {
+  const read = (file: string) => readFileSync(resolve(__dirname, file), "utf8");
+  const css = read("../../../design-system/private.css");
+  const source = read("./ProfileEditor.tsx");
+  const rule = (selector: string) => {
+    const at = css.indexOf(`${selector} {`);
+    return at < 0 ? "" : css.slice(at, css.indexOf("}", at));
+  };
+
+  it("gives the select and the country picker a themed panel class", () => {
+    expect(source.match(/contentClassName="bp-select-panel"/g)).toHaveLength(1);
+    expect(source).toContain("{...PANEL_PROPS}");
+    const panel = rule(".bp-select-panel");
+    expect(panel).toContain("var(--popover");
+    expect(panel).toContain("!important");
+    expect(css).not.toContain("bp-profile-popover");
+    expect(css).not.toContain("bp-select-content");
+    expect(css).toContain(".bp-select-panel .select__list-item");
+  });
+
+  it("lays the checkbox row out in one line, beating the label grid", () => {
+    const row = rule(".billing .bp-private label.bp-check");
+    expect(row).toContain("display: flex");
+    expect(row).toContain("align-items: center");
+  });
+
+  it("gives the disclosure summary a chevron, a focus target and 44px", () => {
+    expect(rule(".bp-details > summary")).toContain("min-height: 44px");
+    expect(css).toContain(".bp-details > summary::-webkit-details-marker");
+    expect(rule(".bp-details > summary::before")).toContain("border-right");
+    expect(css).toContain(".bp-details[open] > summary::before");
   });
 });
