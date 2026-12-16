@@ -69,6 +69,21 @@ export function assertActionsApplied(
   }
 }
 
+/**
+ * Apollo adds `extensions.stacktrace` (absolute server paths) to every error
+ * unless NODE_ENV is production or test, and the subgraph cannot set its
+ * `formatError`. graphql-js copies a thrown error's `stack` onto the error it
+ * reports, so a stack that is only the name and message leaves nothing to show.
+ */
+function withoutStack<E extends Error>(error: E): E {
+  Object.defineProperty(error, "stack", {
+    value: `${error.name}: ${error.message}`,
+    configurable: true,
+    writable: true,
+  });
+  return error;
+}
+
 export class BillingFailure extends Error {
   readonly code: BillingErrorCode;
   readonly field?: string;
@@ -82,16 +97,20 @@ export class BillingFailure extends Error {
 
   /** The error a resolver throws. */
   toGraphQLError(): GraphQLError {
-    if (this.code === "FORBIDDEN") return new ForbiddenError(this.message);
-    if (this.code === "UNAUTHENTICATED") {
-      return new AuthenticationRequiredError(this.message);
+    if (this.code === "FORBIDDEN") {
+      return withoutStack(new ForbiddenError(this.message));
     }
-    return new GraphQLError(this.message, {
-      extensions:
-        this.field === undefined
-          ? { code: this.code }
-          : { code: this.code, field: this.field },
-    });
+    if (this.code === "UNAUTHENTICATED") {
+      return withoutStack(new AuthenticationRequiredError(this.message));
+    }
+    return withoutStack(
+      new GraphQLError(this.message, {
+        extensions:
+          this.field === undefined
+            ? { code: this.code }
+            : { code: this.code, field: this.field },
+      }),
+    );
   }
 
   toError(): BillingError {
@@ -136,9 +155,10 @@ export async function asGraphQL<T>(
   } catch (error) {
     if (error instanceof BillingFailure) throw error.toGraphQLError();
     onUnexpected?.(error);
-    throw new GraphQLError(
-      "The billing service could not complete the request.",
-      { extensions: { code: "UNAVAILABLE" satisfies BillingErrorCode } },
+    throw withoutStack(
+      new GraphQLError("The billing service could not complete the request.", {
+        extensions: { code: "UNAVAILABLE" satisfies BillingErrorCode },
+      }),
     );
   }
 }

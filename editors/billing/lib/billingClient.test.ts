@@ -425,8 +425,8 @@ describe("BillingApiClient", () => {
     expect(result).toEqual({
       ok: false,
       error: {
-        code: "UNAVAILABLE",
-        message: 'Billing API error: Variable "$input" got invalid value',
+        code: "INVALID_INPUT",
+        message: "The input is not valid.",
       },
     });
   });

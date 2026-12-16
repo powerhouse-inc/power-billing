@@ -376,16 +376,6 @@ export function billingCommandRequest(
   };
 }
 
-/**
- * @deprecated Ticket 13 replaced the JSON-string `billingCommand` field with
- * one typed mutation per command; use `billingCommandRequest`.
- */
-export const BILLING_COMMAND_MUTATION = /* GraphQL */ `
-  mutation BillingCommand($driveId: String!, $command: String!) {
-    billingCommand(driveId: $driveId, command: $command)
-  }
-`;
-
 // ---------------------------------------------------------------------------
 // Roles and directory (mirrors design-system/access.tsx)
 // ---------------------------------------------------------------------------
@@ -1031,14 +1021,42 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
 /**
- * One GraphQL error as a `BillingError`. An error without a billing code (a
- * host or GraphQL validation failure) is `UNAVAILABLE`.
+ * GraphQL refusing a variable's value (Apollo: `BAD_USER_INPUT`; graphql-js
+ * itself sends no code): `Variable "$input" got invalid value <value> at
+ * "input.a.b[0]"; <reason>`. The value and the reason are the caller's own
+ * input; they are not repeated, only the path is kept.
+ */
+const VARIABLE_REFUSAL = /^Variable "\$(\w+)" got invalid value/;
+
+function invalidVariable(raw: string, name: string): BillingError {
+  const at = /\bat "([^"]+)"/.exec(raw)?.[1];
+  const named = /;\s*Field "(\w+)" (?:of required type|is not defined)/.exec(
+    raw,
+  )?.[1];
+  const path = [at ?? name, named]
+    .filter((part): part is string => Boolean(part))
+    .join(".")
+    .replace(/\[(\d+)\]/g, ".$1")
+    .replace(/^input\.?/, "");
+  const field = path || (name === "input" ? undefined : name);
+  return field === undefined
+    ? { code: "INVALID_INPUT", message: "The input is not valid." }
+    : { code: "INVALID_INPUT", message: "This value is not valid.", field };
+}
+
+/**
+ * One GraphQL error as a `BillingError`. A refused variable is
+ * `INVALID_INPUT` (with `field` when GraphQL names the path); any other
+ * error without a billing code (a host or GraphQL validation failure) is
+ * `UNAVAILABLE`.
  */
 export function billingErrorOf(error: unknown): BillingError {
   const entry = isObject(error) ? error : {};
   const extensions = isObject(entry.extensions) ? entry.extensions : {};
   const raw = typeof entry.message === "string" ? entry.message.trim() : "";
   if (!isBillingErrorCode(extensions.code)) {
+    const refused = VARIABLE_REFUSAL.exec(raw);
+    if (refused) return invalidVariable(raw, refused[1]);
     return {
       code: "UNAVAILABLE",
       message: raw
@@ -1120,40 +1138,6 @@ export function readBillingResponse<T>(
     };
   }
   return { ok: true, data: withoutAbsent(value) as T };
-}
-
-/**
- * @deprecated The JSON-string transport ended with ticket 13; use
- * `readBillingResponse`.
- */
-export function decodeBillingResult<T>(json: string): BillingResult<T> {
-  try {
-    const value: unknown = JSON.parse(json);
-    if (
-      typeof value === "object" &&
-      value !== null &&
-      typeof (value as { ok?: unknown }).ok === "boolean"
-    ) {
-      return value as BillingResult<T>;
-    }
-  } catch {
-    // fall through
-  }
-  return {
-    ok: false,
-    error: {
-      code: "UNAVAILABLE",
-      message: "Unreadable response from the billing API.",
-    },
-  };
-}
-
-/**
- * @deprecated The JSON-string transport ended with ticket 13; use
- * `billingCommandRequest`.
- */
-export function encodeBillingCommand(command: Command): string {
-  return JSON.stringify(command);
 }
 
 /** Client-side validation hint; the server applies the same rule. */

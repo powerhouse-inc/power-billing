@@ -874,7 +874,7 @@ function toUploadErrorMessage(error: unknown): string {
 
 /**
  * Hash and upload every file in `plan.uploads` using Connect's `IAttachmentClient`,
- * returning the complete `Evidence[]` list ready for `billingCommand({ type: "submit" })`.
+ * returning the complete `Evidence[]` list ready for the `submit` command.
  */
 export async function uploadEvidencePlan(params: {
   client: OrgAttachmentClient;

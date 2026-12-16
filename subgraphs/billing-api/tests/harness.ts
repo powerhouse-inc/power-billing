@@ -128,8 +128,6 @@ export function setup(
     ...options,
     now: () => new Date(clock),
   });
-  /** Commands GraphQL refused by their shape and the service answered. */
-  const fallbacks: string[] = [];
   const schema = compileBillingSchema<BillingRequest>({
     resolveWorkspace: (driveId, request) =>
       api.workspace({ driveId }, request, host),
@@ -179,13 +177,13 @@ export function setup(
     );
     const body = await execute(schema, query, variables, as(who));
     const result = readBillingResponse<CommandOutput>(body, field);
-    // An error without a billing code is GraphQL refusing the input's
-    // shape: a test of the server's own validation (or a fixture the typed
-    // client could not send). The service answers it directly, and the
-    // refusal is recorded so a test can require that none happened.
+    // An error without a billing code is a transport or output failure
+    // (non-null violation, serialization, resolveType, HTTP 400): never
+    // answer it from the service, fail the test.
     if (!result.ok && result.error.message.startsWith("Billing API error:")) {
-      fallbacks.push(`${String(sent.type)}: ${result.error.message}`);
-      return direct(who, sent, driveId);
+      throw new Error(
+        `${String(sent.type)}: transport error without a billing code: ${result.error.message}`,
+      );
     }
     return result;
   };
@@ -197,7 +195,6 @@ export function setup(
     schema,
     workspace,
     command,
-    fallbacks,
   };
 }
 
@@ -293,6 +290,24 @@ export const REF = (n: number) =>
   `attachment://v1:${n.toString(16).padStart(64, "0")}`;
 
 /** A private invoice as the client holds it, including fields that must not be published. */
+/** A complete line item, as the typed client sends one. */
+export function lineItem(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "l1",
+    description: "Design work",
+    quantity: 1,
+    currency: "USD",
+    taxPercent: 0,
+    unitPriceTaxExcl: 1,
+    unitPriceTaxIncl: 1,
+    totalPriceTaxExcl: 1,
+    totalPriceTaxIncl: 1,
+    receipts: [],
+    lineItemTag: [],
+    ...overrides,
+  };
+}
+
 export function privateInvoice(overrides: Record<string, unknown> = {}) {
   return {
     invoiceNo: "INV-005",

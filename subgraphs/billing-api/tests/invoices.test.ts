@@ -29,6 +29,7 @@ import {
   privateInvoice,
   submitCommand,
   wallet,
+  lineItem,
 } from "./harness.js";
 
 type Team = Awaited<ReturnType<typeof activeTeam>>;
@@ -156,9 +157,7 @@ describe("07d: submit publishes an invoice document", () => {
           ALICE,
           submitCommand("k1", {
             currency: "USDC",
-            lineItems: [
-              { id: "l1", description: "x", quantity: 1, unitPriceTaxExcl: 1 },
-            ],
+            lineItems: [lineItem({ description: "x", currency: "USDC" })],
           }),
         ),
       ),
@@ -728,18 +727,12 @@ describe("A4: second review (ADR 0007)", () => {
           {
             dateDue: "2027-01-15",
             lineItems: [
-              {
-                id: "l1",
-                description: "Design work",
-                quantity: 8,
-                unitPriceTaxExcl: 500,
-              },
-              {
+              lineItem({ quantity: 8, unitPriceTaxExcl: 500 }),
+              lineItem({
                 id: "l2",
                 description: "Hosting",
-                quantity: 1,
                 unitPriceTaxExcl: 100,
-              },
+              }),
             ],
           },
           { replaces: t.id, changeNote: "Fewer hours, hosting added" },
@@ -1196,6 +1189,29 @@ describe("07k H1: the version that replaced one is named only to its readers", (
       }),
     );
     expect((await firstVersion(t, REVIEWER)).replacedBy).toBe(t.correction);
+  });
+
+  it("a payment operator reads the accepted correction with replaces: null, and the first version is not found", async () => {
+    const t = await correctionWaiting();
+    await withFiona(t);
+    ok(await t.command(PAYER, { type: "accept", submissionId: t.correction }));
+    const seen = ok(
+      await t.command(FIONA, {
+        type: "getSubmission",
+        submissionId: t.correction,
+      }),
+    ).submission!;
+    expect(seen.replaces).toBeNull();
+    expect(seen.previous).toBeNull();
+    expect(JSON.stringify(seen)).not.toContain(t.id);
+    expect(
+      code(
+        await t.command(FIONA, { type: "getSubmission", submissionId: t.id }),
+      ),
+    ).toBe("NOT_FOUND");
+    expect(
+      ok(await t.workspace(FIONA)).payments.find((s) => s.id === t.correction),
+    ).toMatchObject({ replaces: null });
   });
 
   it("an owner who left the organization keeps the link to their own correction", async () => {

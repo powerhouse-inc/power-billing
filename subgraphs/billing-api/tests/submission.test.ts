@@ -13,6 +13,7 @@ import {
   ok,
   setup,
   submitCommand,
+  lineItem,
 } from "./harness.js";
 
 describe("billing API: submit", () => {
@@ -54,6 +55,23 @@ describe("billing API: submit", () => {
     ]) {
       expect(json).not.toContain(secret);
     }
+  });
+
+  it("fractional quantities and prices cross the typed schema both ways", async () => {
+    const t = await activeTeam();
+    const out = ok(
+      await t.command(
+        ALICE,
+        submitCommand("k-frac", {
+          lineItems: [lineItem({ quantity: 1.5, unitPriceTaxExcl: 12.34 })],
+        }),
+      ),
+    ).submission!;
+    expect(out.invoice.lineItems[0]).toMatchObject({
+      quantity: 1.5,
+      unitPriceTaxExcl: 12.34,
+    });
+    expect(Number.isInteger(out.total)).toBe(false);
   });
 
   it("shows the submission to its owner and the review queue only", async () => {
@@ -171,9 +189,7 @@ describe("billing API: submit", () => {
     const bad = await t.command(
       ALICE,
       submitCommand("k1", {
-        lineItems: [
-          { id: "l1", description: "x", quantity: -1, unitPriceTaxExcl: 1 },
-        ],
+        lineItems: [lineItem({ description: "x", quantity: -1 })],
       }),
     );
     expect(bad).toMatchObject({
@@ -194,15 +210,7 @@ describe("billing API: submit", () => {
       ALICE,
       submitCommand("k1", {
         currency: "USDC",
-        lineItems: [
-          {
-            id: "l1",
-            description: "x",
-            quantity: 1,
-            currency: "USDC",
-            unitPriceTaxExcl: 1,
-          },
-        ],
+        lineItems: [lineItem({ description: "x", currency: "USDC" })],
       }),
     );
     expect(code(stablecoin)).toBe("INVALID_STATE");

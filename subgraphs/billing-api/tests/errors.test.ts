@@ -7,7 +7,7 @@ import {
   AuthenticationRequiredError,
   ForbiddenError,
 } from "@powerhousedao/reactor-api";
-import { GraphQLError } from "graphql";
+import { GraphQLError, graphql } from "graphql";
 import { describe, expect, it, vi } from "vitest";
 import {
   billingCommandRequest,
@@ -236,7 +236,97 @@ describe("errors on the wire", () => {
     expect(body.errors?.[0].message).toContain('"extra" is not defined');
     expect(readBillingResponse(body, "billingPayAgain")).toMatchObject({
       ok: false,
-      error: { code: "UNAVAILABLE" },
+      error: {
+        code: "INVALID_INPUT",
+        message: "This value is not valid.",
+        field: "extra",
+      },
     });
+  });
+
+  it("a value GraphQL refuses is INVALID_INPUT with the field's path, never the value", async () => {
+    const t = await activeTeam();
+    const refused = async (
+      input: Record<string, unknown>,
+      type: Command["type"],
+    ) => {
+      const { query, field } = billingCommandRequest(DRIVE, {
+        type,
+      } as Command);
+      const body = await execute(
+        t.schema,
+        query,
+        { driveId: DRIVE, input },
+        as(ADMIN),
+      );
+      return readBillingResponse(body, field);
+    };
+    // A non-integer revision, an unknown enum value, a missing required field.
+    expect(
+      await refused(
+        {
+          revision: 1.5,
+          policies: {
+            separateApproverAndPayer: true,
+            adminRoleChangesNeedAnotherAdmin: true,
+          },
+        },
+        "setPolicies",
+      ),
+    ).toEqual({
+      ok: false,
+      error: {
+        code: "INVALID_INPUT",
+        message: "This value is not valid.",
+        field: "revision",
+      },
+    });
+    expect(
+      await refused(
+        { submissionId: "s", reason: "SECRET-VALUE" },
+        "closePayment",
+      ),
+    ).toEqual({
+      ok: false,
+      error: {
+        code: "INVALID_INPUT",
+        message: "This value is not valid.",
+        field: "reason",
+      },
+    });
+    const missing = await refused(
+      { revision: 1, policies: { separateApproverAndPayer: true } },
+      "setPolicies",
+    );
+    expect(missing).toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_INPUT",
+        field: "policies.adminRoleChangesNeedAnotherAdmin",
+      },
+    });
+    expect(JSON.stringify(missing)).not.toContain("SECRET-VALUE");
+  });
+
+  it("an error leaves with no stack beyond its name and message, whatever NODE_ENV is", async () => {
+    const t = await activeTeam();
+    const { query, variables } = billingCommandRequest(DRIVE, {
+      type: "getSubmission",
+      submissionId: "x",
+    });
+    t.host.outage = new Error("db password hunter2");
+    for (const who of [undefined, STRANGER, ADMIN]) {
+      const result = await graphql({
+        schema: t.schema,
+        source: query,
+        variableValues: variables,
+        contextValue: as(who),
+      });
+      for (const error of result.errors ?? []) {
+        expect(error.stack ?? "").not.toMatch(/\n\s+at /);
+        expect(error.stack ?? "").not.toContain("hunter2");
+      }
+      expect(result.errors).toHaveLength(1);
+    }
   });
 });

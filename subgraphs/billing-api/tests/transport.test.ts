@@ -129,7 +129,5 @@ describe("the typed transport", () => {
       kind: "memberAdded",
       member: TEAM.find((m) => m.address === ALICE),
     });
-
-    expect(t.fallbacks).toEqual([]);
   });
 });

@@ -10,6 +10,7 @@ import {
   code,
   ok,
   submitCommand,
+  lineItem,
 } from "./harness.js";
 
 const wallet = (w: Record<string, unknown>) => ({
@@ -70,14 +71,7 @@ describe("review A fixes", () => {
       await t.command(
         BOB,
         submitCommand("k:4", {
-          lineItems: [
-            {
-              id: "l1",
-              description: "Fee ‮0005‬",
-              quantity: 1,
-              unitPriceTaxExcl: 1,
-            },
-          ],
+          lineItems: [lineItem({ description: "Fee ‮0005‬" })],
         }),
       ),
     );

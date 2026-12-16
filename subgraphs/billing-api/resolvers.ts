@@ -52,7 +52,7 @@ const COMMAND_DESCRIPTIONS: Record<CommandType, string> = {
     "Payment operator, or the owner after payment: reports a payment problem.",
   confirmReceipt: "Owner: confirms the payment was received.",
   payAgain:
-    "Payment operator: reopens a payment with a problem, or a closed one.",
+    "Payment operator: returns a payment with a problem, or a closed one, to Accepted for another try.",
   closePayment: "Payment operator: closes a payment with a reason.",
   setPolicies: "Administrator: sets the organization's two policies.",
   directoryHistory:

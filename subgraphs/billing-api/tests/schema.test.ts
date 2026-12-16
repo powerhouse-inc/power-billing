@@ -12,15 +12,18 @@
 import type { InputOf } from "document-model";
 import {
   getNamedType,
+  graphql,
   isInputObjectType,
   isObjectType,
   isUnionType,
+  isScalarType,
   parse,
   TypeInfo,
   validate,
   visit,
   visitWithTypeInfo,
   type GraphQLNamedType,
+  type GraphQLType,
   type GraphQLSchema,
 } from "graphql";
 import { describe, expect, it } from "vitest";
@@ -30,6 +33,7 @@ import {
   COMMAND_INPUT_SHAPES,
   type InputShape,
   billingCommandField,
+  billingCommandRequest,
   billingCommandInputType,
   billingCommandMutation,
   COMMAND_TYPES,
@@ -274,6 +278,100 @@ describe("billing-api schema", () => {
         COMMAND_INPUT_SHAPES[type],
       );
     }
+  });
+
+  /** `Type.field` of every field (output or input) whose named type is `scalar`. */
+  const fieldsOf = (scalar: string): string[] =>
+    Object.values(schema.getTypeMap())
+      .filter((type) => isObjectType(type) || isInputObjectType(type))
+      .flatMap((type) =>
+        (
+          Object.values(type.getFields()) as {
+            name: string;
+            type: GraphQLType;
+          }[]
+        )
+          .filter((field) => getNamedType(field.type).name === scalar)
+          .map((field) => `${type.name}.${field.name}`),
+      )
+      .sort();
+
+  // The compile-time check widens every number to `number`, so this is what
+  // tells an Int from a Float: a Float field made Int refuses 1234.56 on the
+  // way in and fails the whole response on the way out.
+  it("only counts and revisions are Int; every other number is Float", () => {
+    expect(fieldsOf("Int")).toEqual(
+      [
+        "BillingApiDirectory.revision",
+        "BillingApiDirectoryHistoryInput.limit",
+        "BillingApiDirectoryInput.revision",
+        "BillingApiSetPoliciesInput.revision",
+        "BillingApiSubmissionDetail.round",
+        "BillingApiSubmissionSummary.round",
+        "BillingApiWorkspace.protocol",
+      ].sort(),
+    );
+  });
+
+  it("the Float fields are the money amounts, quantities and tax rates", () => {
+    expect(
+      [...new Set(fieldsOf("Float").map((c) => c.split(".")[1]))].sort(),
+    ).toEqual(
+      [
+        "after",
+        "amount",
+        "before",
+        "quantity",
+        "taxPercent",
+        "total",
+        "totalPriceTaxExcl",
+        "totalPriceTaxIncl",
+        "unitPriceTaxExcl",
+        "unitPriceTaxIncl",
+      ].sort(),
+    );
+  });
+
+  it("no scalar other than the ones the protocol uses is declared", () => {
+    expect(
+      Object.values(schema.getTypeMap())
+        .filter((type) => isScalarType(type) && !type.name.startsWith("__"))
+        .map((type) => type.name)
+        .sort(),
+    ).toEqual(
+      ["AttachmentRef", "Boolean", "Float", "Int", "String", "Unknown"].sort(),
+    );
+  });
+
+  it("a fractional amount passes the compiled schema's input", async () => {
+    const received: unknown[] = [];
+    const typed = compileBillingSchema({
+      resolveWorkspace: () => Promise.reject(new Error("unused")),
+      resolveCommand: (_drive, command) => {
+        received.push(command);
+        return Promise.resolve({ duplicate: false } as CommandOutput);
+      },
+    });
+    const { query, variables, field } = billingCommandRequest("drive-1", {
+      type: "confirmReceipt",
+      submissionId: "s1",
+      paymentId: "p1",
+      amount: 1234.56,
+    });
+    const body = (await graphql({
+      schema: typed,
+      source: query,
+      variableValues: variables,
+      contextValue: {},
+    })) as { errors?: readonly { message: string }[] };
+    // The stub's output is not a whole workspace; only the input matters here.
+    expect(
+      (body.errors ?? []).filter((e) => e.message.startsWith("Variable")),
+    ).toEqual([]);
+    expect(received).toEqual([
+      expect.objectContaining({ type: "confirmReceipt", amount: 1234.56 }),
+    ]);
+    expect(field).toBe("billingConfirmReceipt");
   });
 
   it("each directory change kind names one union member", () => {
