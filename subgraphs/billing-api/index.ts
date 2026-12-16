@@ -130,6 +130,11 @@ export class BillingApiSubgraph
       });
       this.#api = createBillingApi(documents, {
         allowOpenPolicy,
+        // Test harness only (BILLING-OPERATOR.md): a shorter age for a step
+        // to count as stale. Unset keeps the 10 minute default.
+        ...(Number(process.env.BILLING_REPAIR_STALE_MS) > 0
+          ? { staleAfterMs: Number(process.env.BILLING_REPAIR_STALE_MS) }
+          : {}),
         // The billing signing key K (design 07 A12), loaded once per process.
         loadSigner: () => loadBillingSigner(),
         // The host key's did as BillingIndex recorded it: K must differ (07c
