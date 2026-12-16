@@ -126,7 +126,7 @@ export function submissionDetailToInvoiceState(
       timestamp: null,
       exportedLineItems: [],
     },
-    closureReason: null,
+    closureReason: detail.closureReason ?? null,
     baseInvoice: (detail.invoice.baseInvoice ??
       null) as InvoiceState["baseInvoice"],
     timeTrackingReport: (detail.invoice.timeTrackingReport ??

@@ -269,6 +269,7 @@ export interface LockedSubmission {
   invoice: InvoiceSnapshot;
   evidence: Evidence[];
   replaces: string | null;
+  changeNote?: string | null;
 }
 
 export const EVIDENCE_LOCKED_MESSAGE =

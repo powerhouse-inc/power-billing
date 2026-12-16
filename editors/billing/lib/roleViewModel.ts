@@ -1,5 +1,6 @@
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import type {
+  PaymentProblemAction,
   Role,
   SubmissionAction,
   SubmissionSummary,
@@ -26,6 +27,7 @@ export type WorkspaceScreenMode =
   | "unconfigured"
   | "pending-setup"
   | "no-access"
+  | "former"
   | "active";
 
 export interface RoleViewModel {
@@ -36,10 +38,11 @@ export interface RoleViewModel {
   isReviewer: boolean;
   isPayments: boolean;
   isMember: boolean;
+  isFormerMember: boolean;
   hasFinanceAccess: boolean;
-  /** True only when the user holds at least one invoice-reading role (contributor, reviewer, or payments). Admin alone is false. */
+  /** True only when the user holds at least one invoice-reading role (contributor, reviewer, payments) or is a former member with own submissions. Admin alone is false. */
   canViewInvoices: boolean;
-  /** True when the user can create private drafts (contributors, or private-only fallback when not admin-only). */
+  /** True when the user can create private drafts (contributors, or private-only fallback when not admin-only or former member). */
   canCreateDraft: boolean;
   /** True when the user can submit private drafts to the active organization workspace. */
   canSubmitToOrg: boolean;
@@ -51,8 +54,10 @@ export interface RoleViewModel {
 }
 
 export interface SubmissionActionPermissions {
-  /** Authorized commands the caller may execute right now (server `can` intersected with client defense-in-depth). */
+  /** Authorized standard commands the caller may execute right now (server `can` intersected with client defense-in-depth). */
   actions: SubmissionAction[];
+  /** Authorized payment-problem commands the caller may execute right now (server `problemActions` intersected with client defense-in-depth). */
+  problemActions: PaymentProblemAction[];
   /** True when the caller holds reviewer/payments roles on their own submission (self-approval / self-payment blocked). */
   selfActionBlocked: boolean;
 }
@@ -61,6 +66,7 @@ export interface SubmissionActionPermissions {
  * Pure role & navigation view model derived from the server `Workspace`.
  * Enforces:
  * - Admin role alone grants NO invoice navigation or invoice access.
+ * - Former members get a narrow view of their own submitted invoices only (ADR 0008).
  * - Contributors see My invoices, Drafts, Outstanding, Receipts.
  * - Reviewers see Review; Payment operators see Payments.
  * - Combined roles get both sections clearly separated.
@@ -72,12 +78,16 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
   const isReviewer = roles.includes("reviewer");
   const isPayments = roles.includes("payments");
   const isMember = roles.length > 0;
+  const isFormerMember = !isMember && Boolean(workspace.me.former);
   const hasFinanceAccess = isReviewer || isPayments;
-  const canViewInvoices = isContributor || hasFinanceAccess;
+  const hasOwnSubmissions = workspace.mine.length > 0;
+  const canViewInvoices = isContributor || hasFinanceAccess || isFormerMember;
 
   let mode: WorkspaceScreenMode;
   if (workspace.phase === "unconfigured") {
     mode = workspace.me.canBootstrap ? "bootstrap" : "unconfigured";
+  } else if (isFormerMember) {
+    mode = "former";
   } else if (workspace.phase === "setup") {
     mode = isAdmin ? "setup" : "pending-setup";
   } else {
@@ -85,11 +95,21 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
   }
 
   const navSections: NavSection[] = [];
-  if (mode === "active") {
+  if (mode === "former") {
+    navSections.push({
+      title: "Former member",
+      items: ["My invoices"],
+    });
+  } else if (mode === "active") {
     if (isContributor) {
       navSections.push({
         title: hasFinanceAccess ? "My workspace" : undefined,
         items: ["My invoices", "Drafts", "Outstanding", "Receipts"],
+      });
+    } else if (hasFinanceAccess && hasOwnSubmissions) {
+      navSections.push({
+        title: "My workspace",
+        items: ["My invoices"],
       });
     }
     if (hasFinanceAccess) {
@@ -97,7 +117,7 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
       if (isReviewer) financeItems.push("Review");
       if (isPayments) financeItems.push("Payments");
       navSections.push({
-        title: isContributor ? "Finance" : undefined,
+        title: isContributor || hasOwnSubmissions ? "Finance" : undefined,
         items: financeItems,
       });
     }
@@ -113,7 +133,9 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
   const allowedPages: BillingPage[] = [...navPages, "Settings"];
 
   let defaultPage: BillingPage = "Settings";
-  if (mode === "active") {
+  if (mode === "former") {
+    defaultPage = "My invoices";
+  } else if (mode === "active") {
     if (isContributor) defaultPage = "My invoices";
     else if (isReviewer) defaultPage = "Review";
     else if (isPayments) defaultPage = "Payments";
@@ -142,6 +164,7 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
     isReviewer,
     isPayments,
     isMember,
+    isFormerMember,
     hasFinanceAccess,
     canViewInvoices,
     canCreateDraft,
@@ -155,19 +178,22 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
 
 /**
  * Compute authorized actions for a submission, enforcing defense-in-depth
- * on top of the server's `submission.can` prediction:
- * - Nobody can accept, reject, schedule, record payment, or report payment issue on their own submission.
+ * on top of the server's `submission.can` and `submission.problemActions` predictions:
+ * - Nobody can accept, reject, schedule, record payment, report finance issue, pay again, or close payment on their own submission.
  * - Admin alone gets zero submission actions.
- * - Only the owner with `contributor` role can confirm receipt.
+ * - The invoice owner (including former members and members who lost the contributor role, ADR 0008)
+ *   can confirm receipt and report a payment problem once a payment is sent.
  */
 export function getSubmissionActions(
-  submission: Pick<SubmissionSummary, "contributor" | "status" | "can">,
+  submission: Pick<
+    SubmissionSummary,
+    "contributor" | "status" | "can" | "problemActions"
+  >,
   meAddress: string,
   meRoles: readonly Role[],
 ): SubmissionActionPermissions {
   const isOwner =
     submission.contributor.address.toLowerCase() === meAddress.toLowerCase();
-  const isContributor = meRoles.includes("contributor");
   const isReviewer = meRoles.includes("reviewer");
   const isPayments = meRoles.includes("payments");
 
@@ -182,7 +208,9 @@ export function getSubmissionActions(
   const selfActionBlocked =
     isOwner &&
     ((isReviewer && submission.status === "ISSUED") ||
-      (isPayments && isPaymentStage(submission.status)));
+      (isPayments &&
+        (isPaymentStage(submission.status) ||
+          submission.status === "PAYMENTCLOSED")));
 
   const actions = submission.can.filter((action) => {
     if (financeActions.includes(action)) {
@@ -205,12 +233,30 @@ export function getSubmissionActions(
       }
     }
     if (action === "confirmReceipt") {
-      return isOwner && isContributor && submission.status === "PAYMENTSENT";
+      return isOwner && submission.status === "PAYMENTSENT";
     }
     return false;
   });
 
-  return { actions, selfActionBlocked };
+  const problemActions = (submission.problemActions ?? []).filter((action) => {
+    if (action === "reportPaymentIssue") {
+      return isOwner && submission.status === "PAYMENTSENT";
+    }
+    if (isOwner || !isPayments) return false;
+    if (action === "payAgain") {
+      return (
+        submission.status === "PAYMENTISSUE" ||
+        submission.status === "PAYMENTCLOSED"
+      );
+    }
+    return (
+      submission.status === "ACCEPTED" ||
+      submission.status === "PAYMENTSCHEDULED" ||
+      submission.status === "PAYMENTISSUE"
+    );
+  });
+
+  return { actions, problemActions, selfActionBlocked };
 }
 
 /**
@@ -293,7 +339,9 @@ export function submissionToBillingEntry(params: {
 export interface WorkspaceCollections {
   contributorEntries: BillingEntry[];
   reviewEntries: SubmissionBillingEntry[];
+  decidedEntries: SubmissionBillingEntry[];
   paymentEntries: SubmissionBillingEntry[];
+  closedPaymentEntries: SubmissionBillingEntry[];
   /** Deduplicated union of all entries visible to the user (for search and local agent). */
   allVisibleEntries: BillingEntry[];
   counts: Partial<Record<BillingPage, number>>;
@@ -318,6 +366,7 @@ export function formatDraftLocation(
 /**
  * Build all register collections and sidebar counts strictly respecting the user's roles.
  * Admin-only users get zero invoice entries.
+ * Former members get strictly their own submitted invoices only (no drafts, no finance queues).
  */
 export function buildWorkspaceCollections(params: {
   workspace: Workspace | null;
@@ -340,16 +389,43 @@ export function buildWorkspaceCollections(params: {
     sourceLabel,
   } = params;
 
-  const orgName = workspace?.organization?.name || "Organization";
+  const orgName =
+    workspace?.organization?.name ||
+    (viewModel?.isFormerMember ? "Submitted invoice" : "Organization");
+  const normalizedAddress = address.toLowerCase();
 
   // Admin-only in active mode sees NO invoices at all
   if (viewModel && viewModel.mode === "active" && !viewModel.canViewInvoices) {
     return {
       contributorEntries: [],
       reviewEntries: [],
+      decidedEntries: [],
       paymentEntries: [],
+      closedPaymentEntries: [],
       allVisibleEntries: [],
       counts: {},
+    };
+  }
+
+  // Former members get a narrow view of strictly their own submitted invoices only (ADR 0008)
+  if (viewModel?.mode === "former") {
+    const formerMine: SubmissionBillingEntry[] = (workspace?.mine ?? [])
+      .filter((s) => s.contributor.address.toLowerCase() === normalizedAddress)
+      .map((s) =>
+        submissionToBillingEntry({
+          submission: s,
+          organizationName: orgName,
+          scope: "contributor",
+        }),
+      );
+    return {
+      contributorEntries: formerMine,
+      reviewEntries: [],
+      decidedEntries: [],
+      paymentEntries: [],
+      closedPaymentEntries: [],
+      allVisibleEntries: formerMine,
+      counts: { "My invoices": formerMine.length },
     };
   }
 
@@ -375,15 +451,25 @@ export function buildWorkspaceCollections(params: {
       )
     : [];
 
+  const includeMineSubmissions =
+    Boolean(workspace) &&
+    (Boolean(viewModel?.isContributor) ||
+      (Boolean(viewModel?.hasFinanceAccess) &&
+        (workspace?.mine.length ?? 0) > 0));
+
   const mineEntries: SubmissionBillingEntry[] =
-    workspace && viewModel?.isContributor
-      ? workspace.mine.map((s) =>
-          submissionToBillingEntry({
-            submission: s,
-            organizationName: orgName,
-            scope: "contributor",
-          }),
-        )
+    workspace && includeMineSubmissions
+      ? workspace.mine
+          .filter(
+            (s) => s.contributor.address.toLowerCase() === normalizedAddress,
+          )
+          .map((s) =>
+            submissionToBillingEntry({
+              submission: s,
+              organizationName: orgName,
+              scope: "contributor",
+            }),
+          )
       : [];
 
   const contributorEntries: BillingEntry[] = [...draftEntries, ...mineEntries];
@@ -391,6 +477,17 @@ export function buildWorkspaceCollections(params: {
   const reviewEntries: SubmissionBillingEntry[] =
     workspace && viewModel?.isReviewer
       ? workspace.review.map((s) =>
+          submissionToBillingEntry({
+            submission: s,
+            organizationName: orgName,
+            scope: "review",
+          }),
+        )
+      : [];
+
+  const decidedEntries: SubmissionBillingEntry[] =
+    workspace && viewModel?.isReviewer
+      ? (workspace.decided ?? []).map((s) =>
           submissionToBillingEntry({
             submission: s,
             organizationName: orgName,
@@ -410,10 +507,27 @@ export function buildWorkspaceCollections(params: {
         )
       : [];
 
+  const closedPaymentEntries: SubmissionBillingEntry[] =
+    workspace && viewModel?.isPayments
+      ? (workspace.closedPayments ?? []).map((s) =>
+          submissionToBillingEntry({
+            submission: s,
+            organizationName: orgName,
+            scope: "payments",
+          }),
+        )
+      : [];
+
   // Deduplicate by submission id for global search & agent while keeping all drafts
   const seenSubmissionIds = new Set<string>();
   const allVisibleEntries: BillingEntry[] = [...draftEntries];
-  for (const entry of [...mineEntries, ...reviewEntries, ...paymentEntries]) {
+  for (const entry of [
+    ...mineEntries,
+    ...reviewEntries,
+    ...decidedEntries,
+    ...paymentEntries,
+    ...closedPaymentEntries,
+  ]) {
     if (!seenSubmissionIds.has(entry.id)) {
       seenSubmissionIds.add(entry.id);
       allVisibleEntries.push(entry);
@@ -446,7 +560,9 @@ export function buildWorkspaceCollections(params: {
   return {
     contributorEntries,
     reviewEntries,
+    decidedEntries,
     paymentEntries,
+    closedPaymentEntries,
     allVisibleEntries,
     counts,
   };

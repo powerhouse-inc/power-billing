@@ -8,29 +8,65 @@ import {
   LockKeyhole,
   Plus,
 } from "lucide-react";
-import type { BillingEntry, BillingPage } from "../types.js";
+import type {
+  BillingEntry,
+  BillingPage,
+  SubmissionBillingEntry,
+} from "../types.js";
 import { formatDisplayDate, formatMoney, stages } from "../vocabulary.js";
 import type { Stage } from "../vocabulary.js";
-import { Button, Status } from "./Primitives.js";
+import { Button, Segment, Status } from "./Primitives.js";
 import { SummaryCards } from "./SummaryCards.js";
 
-type SortKey = "Newest" | "Oldest" | "Highest amount" | "Lowest amount";
+type SortKey =
+  | "Queue order"
+  | "Newest"
+  | "Oldest"
+  | "Highest amount"
+  | "Lowest amount";
 
-const SORT_OPTIONS: readonly SortKey[] = [
+type ReviewTab = "Waiting for review" | "Decided by you";
+type PaymentsTab = "Payment queue" | "Closed";
+
+const REVIEW_TABS: readonly ReviewTab[] = [
+  "Waiting for review",
+  "Decided by you",
+];
+const PAYMENTS_TABS: readonly PaymentsTab[] = ["Payment queue", "Closed"];
+
+const FINANCE_SORT_OPTIONS: readonly SortKey[] = [
+  "Queue order",
   "Newest",
   "Oldest",
   "Highest amount",
   "Lowest amount",
 ];
 
-function pageSubtitle(page: BillingPage): string {
+const DEFAULT_SORT_OPTIONS: readonly SortKey[] = [
+  "Newest",
+  "Oldest",
+  "Highest amount",
+  "Lowest amount",
+];
+
+function pageSubtitle(
+  page: BillingPage,
+  reviewTab: ReviewTab,
+  paymentsTab: PaymentsTab,
+  isFormerMember: boolean,
+): string {
+  if (isFormerMember && page === "My invoices") {
+    return "Your submitted invoices";
+  }
   switch (page) {
     case "My invoices":
       return "All invoices";
     case "Review":
-      return "Awaiting review";
+      return reviewTab === "Decided by you"
+        ? "Decided by you"
+        : "Waiting for review";
     case "Payments":
-      return "Payment queue";
+      return paymentsTab === "Closed" ? "Closed payments" : "Payment queue";
     case "Drafts":
       return "Private drafts & returns";
     case "Receipts":
@@ -47,7 +83,10 @@ export function InvoiceRegister({
   headerNote,
   summaryEntries,
   pageEntries,
+  decidedEntries = [],
+  closedPaymentEntries = [],
   isFinancePage,
+  isFormerMember = false,
   showSummary,
   notice,
   canCreateDraft,
@@ -59,7 +98,10 @@ export function InvoiceRegister({
   headerNote: string;
   summaryEntries: readonly BillingEntry[];
   pageEntries: readonly BillingEntry[];
+  decidedEntries?: readonly SubmissionBillingEntry[];
+  closedPaymentEntries?: readonly SubmissionBillingEntry[];
   isFinancePage: boolean;
+  isFormerMember?: boolean;
   showSummary: boolean;
   notice: string;
   canCreateDraft: boolean;
@@ -68,10 +110,30 @@ export function InvoiceRegister({
   onCreateDraft: () => void;
 }) {
   const [statusFilter, setStatusFilter] = useState<"All" | Stage>("All");
-  const [sort, setSort] = useState<SortKey>("Newest");
+  const [sortChoice, setSortChoice] = useState<SortKey | null>(null);
+  const [reviewTab, setReviewTab] = useState<ReviewTab>("Waiting for review");
+  const [paymentsTab, setPaymentsTab] = useState<PaymentsTab>("Payment queue");
+
+  const activeEntries: readonly BillingEntry[] =
+    page === "Review" && reviewTab === "Decided by you"
+      ? decidedEntries
+      : page === "Payments" && paymentsTab === "Closed"
+        ? closedPaymentEntries
+        : pageEntries;
+
+  const isReviewQueue = page === "Review" && reviewTab === "Waiting for review";
+  const isDecidedList = page === "Review" && reviewTab === "Decided by you";
+  const isClosedList = page === "Payments" && paymentsTab === "Closed";
+
+  const sortOptions = isFinancePage
+    ? FINANCE_SORT_OPTIONS
+    : DEFAULT_SORT_OPTIONS;
+  const defaultSort: SortKey = isFinancePage ? "Queue order" : "Newest";
+  const sort: SortKey =
+    sortChoice && sortOptions.includes(sortChoice) ? sortChoice : defaultSort;
 
   const statusOptions = Array.from(
-    new Set(pageEntries.map((entry) => entry.status)),
+    new Set(activeEntries.map((entry) => entry.status)),
   );
   const effectiveFilter =
     statusFilter === "All" || statusOptions.includes(statusFilter)
@@ -80,16 +142,19 @@ export function InvoiceRegister({
 
   const filtered =
     effectiveFilter === "All"
-      ? pageEntries
-      : pageEntries.filter((entry) => entry.status === effectiveFilter);
+      ? activeEntries
+      : activeEntries.filter((entry) => entry.status === effectiveFilter);
 
-  const visible = filtered.toSorted((a, b) => {
-    if (sort === "Highest amount") return b.amount - a.amount;
-    if (sort === "Lowest amount") return a.amount - b.amount;
-    const da = Date.parse(a.dateIso) || 0;
-    const db = Date.parse(b.dateIso) || 0;
-    return sort === "Newest" ? db - da : da - db;
-  });
+  const visible =
+    sort === "Queue order"
+      ? [...filtered]
+      : filtered.toSorted((a, b) => {
+          if (sort === "Highest amount") return b.amount - a.amount;
+          if (sort === "Lowest amount") return a.amount - b.amount;
+          const da = Date.parse(a.dateIso) || 0;
+          const db = Date.parse(b.dateIso) || 0;
+          return sort === "Newest" ? db - da : da - db;
+        });
 
   return (
     <>
@@ -98,6 +163,15 @@ export function InvoiceRegister({
         <span className="bl-note">{headerNote}</span>
       </div>
 
+      {isFormerMember ? (
+        <div className="bl-callout bl-mb-4" data-tone="slate">
+          <LockKeyhole aria-hidden="true" />
+          You are a former member of this organization. You can view your
+          submitted invoices, confirm receipt, and report a payment problem. You
+          cannot submit new invoices.
+        </div>
+      ) : null}
+
       {showSummary ? (
         <SummaryCards
           entries={summaryEntries}
@@ -105,9 +179,48 @@ export function InvoiceRegister({
         />
       ) : null}
 
+      {page === "Review" ? (
+        <div className="bl-register-tabs">
+          <Segment
+            label="Review lists"
+            items={REVIEW_TABS}
+            value={reviewTab}
+            change={(next) => {
+              setReviewTab(next);
+              setStatusFilter("All");
+            }}
+          />
+          <span className="bl-note">
+            {reviewTab === "Decided by you"
+              ? `${decidedEntries.length} decided · Read-only while you hold the reviewer role`
+              : `${pageEntries.length} waiting · Oldest first`}
+          </span>
+        </div>
+      ) : null}
+
+      {page === "Payments" ? (
+        <div className="bl-register-tabs">
+          <Segment
+            label="Payments lists"
+            items={PAYMENTS_TABS}
+            value={paymentsTab}
+            change={(next) => {
+              setPaymentsTab(next);
+              setStatusFilter("All");
+            }}
+          />
+          <span className="bl-note">
+            {paymentsTab === "Closed"
+              ? `${closedPaymentEntries.length} closed · Reopen any closed payment with Pay again`
+              : `${pageEntries.length} in queue · Oldest first`}
+          </span>
+        </div>
+      ) : null}
+
       <div className="bl-toolbar">
         <h3>
-          {pageSubtitle(page)} <span className="bl-note">{visible.length}</span>
+          {pageSubtitle(page, reviewTab, paymentsTab, isFormerMember)}{" "}
+          <span className="bl-note">{visible.length}</span>
         </h3>
         <div className="bl-row">
           {statusOptions.length > 1 ? (
@@ -133,9 +246,9 @@ export function InvoiceRegister({
             <select
               aria-label="Sort invoices"
               value={sort}
-              onChange={(e) => setSort(e.target.value as SortKey)}
+              onChange={(e) => setSortChoice(e.target.value as SortKey)}
             >
-              {SORT_OPTIONS.map((option) => (
+              {sortOptions.map((option) => (
                 <option key={option} value={option}>
                   {option}
                 </option>
@@ -167,46 +280,92 @@ export function InvoiceRegister({
             </tr>
           </thead>
           <tbody>
-            {visible.map((item) => (
-              <tr key={item.key}>
-                <td>
-                  <button
-                    type="button"
-                    className="bl-row"
-                    onClick={() => onOpen(item)}
-                    aria-label={
-                      item.isPrivate
-                        ? `Open ${item.invoiceNo} (private draft)`
-                        : `Open ${item.invoiceNo}`
-                    }
-                  >
-                    <FileText aria-hidden="true" />
-                    <span>{item.invoiceNo}</span>
-                    {item.isPrivate ? <LockKeyhole aria-hidden="true" /> : null}
-                  </button>
-                </td>
-                <td>
-                  <span>
-                    {isFinancePage
-                      ? item.contributorName
-                      : item.organizationName}
-                  </span>
-                  {item.isPrivate ? (
-                    <span className="bl-cell-sub">{item.locationLabel}</span>
-                  ) : null}
-                </td>
-                <td>{formatDisplayDate(item.dateIso)}</td>
-                <td>
-                  <Status value={item.status} />
-                </td>
-                <td className="bl-money">
-                  {formatMoney(item.amount, item.currency)}
-                </td>
-                <td>
-                  <ChevronRight aria-hidden="true" />
-                </td>
-              </tr>
-            ))}
+            {visible.map((item) => {
+              const submission =
+                item.kind === "submission" ? item.submission : null;
+              const round = submission?.round ?? 1;
+              const isCorrection = round > 1;
+              const returned = submission?.returned ?? null;
+              const changeNote = submission?.changeNote ?? null;
+              const showReviewMeta = isReviewQueue && isCorrection;
+
+              return (
+                <tr key={item.key}>
+                  <td>
+                    <button
+                      type="button"
+                      className="bl-row"
+                      onClick={() => onOpen(item)}
+                      aria-label={
+                        item.isPrivate
+                          ? `Open ${item.invoiceNo} (private draft)`
+                          : showReviewMeta
+                            ? `Open ${item.invoiceNo} (Correction, round ${round}${returned?.byYou ? ", returned by you" : ""})`
+                            : `Open ${item.invoiceNo}`
+                      }
+                    >
+                      <FileText aria-hidden="true" />
+                      <span>{item.invoiceNo}</span>
+                      {item.isPrivate ? (
+                        <LockKeyhole aria-hidden="true" />
+                      ) : null}
+                    </button>
+                    {showReviewMeta ? (
+                      <div className="bl-queue-badges">
+                        <span className="bl-badge" data-tone="blue">
+                          Correction · round {round}
+                        </span>
+                        {returned?.byYou ? (
+                          <span className="bl-badge" data-tone="amber">
+                            Returned by you
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </td>
+                  <td>
+                    <span>
+                      {isFinancePage
+                        ? item.contributorName
+                        : item.organizationName}
+                    </span>
+                    {item.isPrivate ? (
+                      <span className="bl-cell-sub">{item.locationLabel}</span>
+                    ) : null}
+                    {showReviewMeta && (returned?.reason || changeNote) ? (
+                      <div className="bl-queue-meta">
+                        {returned?.reason ? (
+                          <span className="bl-cell-sub">
+                            <strong>Returned:</strong> {returned.reason}
+                          </span>
+                        ) : null}
+                        {changeNote ? (
+                          <span className="bl-cell-sub">
+                            <strong>Change note:</strong> {changeNote}
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </td>
+                  <td>
+                    {formatDisplayDate(
+                      isReviewQueue && submission?.chainStartedAt
+                        ? submission.chainStartedAt
+                        : item.dateIso,
+                    )}
+                  </td>
+                  <td>
+                    <Status value={item.status} />
+                  </td>
+                  <td className="bl-money">
+                    {formatMoney(item.amount, item.currency)}
+                  </td>
+                  <td>
+                    <ChevronRight aria-hidden="true" />
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       ) : (
@@ -217,7 +376,11 @@ export function InvoiceRegister({
               ? "Loading invoices…"
               : effectiveFilter !== "All"
                 ? "No matching invoices"
-                : "Nothing here yet"}
+                : isDecidedList
+                  ? "No decided invoices yet"
+                  : isClosedList
+                    ? "No closed payments"
+                    : "Nothing here yet"}
           </h3>
           {loading ? (
             <p className="bl-note">
@@ -230,14 +393,21 @@ export function InvoiceRegister({
           ) : (
             <>
               <p className="bl-note">
-                {page === "Review"
-                  ? "New submissions will appear here."
-                  : page === "Drafts"
-                    ? "Create a private draft invoice to get started. Drafts stay private until you submit a copy."
-                    : "Invoices will appear here as payments progress."}
+                {isFormerMember
+                  ? "Your submitted invoices in this organization will appear here."
+                  : isDecidedList
+                    ? "Invoices you accept, return for correction, or reject for good will appear here while you hold the reviewer role."
+                    : isClosedList
+                      ? "Payments closed as underpaid, overpaid, or cancelled appear here. A payment operator can reopen them with Pay again."
+                      : page === "Review"
+                        ? "New submissions will appear here."
+                        : page === "Drafts"
+                          ? "Create a private draft invoice to get started. Drafts stay private until you submit a copy."
+                          : "Invoices will appear here as payments progress."}
               </p>
               {canCreateDraft &&
               !isFinancePage &&
+              !isFormerMember &&
               (page === "My invoices" || page === "Drafts") ? (
                 <Button kind="primary" onClick={onCreateDraft}>
                   <Plus aria-hidden="true" />

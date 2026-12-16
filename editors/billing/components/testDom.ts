@@ -271,11 +271,36 @@ export class FakeElement extends FakeNode {
   readonly namespaceURI: string;
   readonly attributes = new Map<string, string>();
   readonly style: Record<string, string> = {};
-  value = "";
-  checked = false;
+  private _value = "";
+  private _checked = false;
+  selected = false;
+  defaultValue = "";
+  defaultChecked = false;
   open = false;
   files: File[] | null = null;
   tabIndex = -1;
+  oninput: unknown = null;
+  onchange: unknown = null;
+
+  get value(): string {
+    return this._value;
+  }
+
+  set value(v: string) {
+    this._value = String(v);
+  }
+
+  get checked(): boolean {
+    return this._checked;
+  }
+
+  set checked(v: boolean) {
+    this._checked = Boolean(v);
+  }
+
+  get options(): FakeElement[] {
+    return this.findAll((el) => el.tagName === "OPTION");
+  }
 
   constructor(
     tagName: string,
@@ -358,6 +383,14 @@ export class FakeElement extends FakeNode {
     if (this.ownerDocument) this.ownerDocument.activeElement = this;
   }
 
+  attachEvent() {
+    // No-op stub for React's non-DOM input-event polyfill path under Node Vitest
+  }
+
+  detachEvent() {
+    // No-op stub for React's non-DOM input-event polyfill path under Node Vitest
+  }
+
   blur() {
     if (this.ownerDocument?.activeElement === this) {
       this.ownerDocument.activeElement = this.ownerDocument.body;
@@ -367,10 +400,32 @@ export class FakeElement extends FakeNode {
   click() {
     if (this.disabled) return;
     if (this.tagName === "INPUT" && this.type === "checkbox") {
-      this.checked = !this.checked;
+      this._checked = !this._checked;
+    } else if (this.tagName === "INPUT" && this.type === "radio") {
+      this._checked = true;
     }
     this.dispatchEvent(
       new FakeMouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+  }
+
+  setInputValue(next: string) {
+    this.focus();
+    this.dispatchEvent(
+      new FakeEvent("focusin", { bubbles: true, cancelable: false }),
+    );
+    this.dispatchEvent(
+      new FakeEvent("focus", { bubbles: false, cancelable: false }),
+    );
+    this._value = String(next);
+    this.dispatchEvent(
+      new FakeEvent("input", { bubbles: true, cancelable: false }),
+    );
+    this.dispatchEvent(
+      new FakeEvent("keyup", { bubbles: true, cancelable: false }),
+    );
+    this.dispatchEvent(
+      new FakeEvent("change", { bubbles: true, cancelable: false }),
     );
   }
 
@@ -397,6 +452,22 @@ export class FakeElement extends FakeNode {
 
   findOne(predicate: (el: FakeElement) => boolean): FakeElement | null {
     return this.findAll(predicate)[0] ?? null;
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    const radioMatch = selector.match(
+      /^input\[type=radio\]\[name="([^"]+)"\]$/,
+    );
+    if (radioMatch) {
+      const name = radioMatch[1];
+      return this.findAll(
+        (el) =>
+          el.tagName === "INPUT" &&
+          el.type === "radio" &&
+          el.getAttribute("name") === name,
+      );
+    }
+    return [];
   }
 }
 
@@ -441,6 +512,10 @@ class FakeDocument extends FakeNode {
   querySelector(): FakeElement | null {
     return null;
   }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    return this.documentElement.querySelectorAll(selector);
+  }
 }
 
 export interface MountedTree {
@@ -468,6 +543,12 @@ function installFakeDom(): FakeDocument {
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
     dispatchEvent: () => true,
+    getSelection: () => ({
+      anchorNode: null,
+      anchorOffset: 0,
+      focusNode: null,
+      focusOffset: 0,
+    }),
   };
   win.window = win;
   doc.defaultView = win;

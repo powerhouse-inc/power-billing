@@ -28,23 +28,31 @@ export function SettingsView({
   onRefresh: () => void;
 }) {
   const hasDirectory = Boolean(workspace?.directory);
+  const isFormerMember = Boolean(workspace?.me.former);
   const tabs: SettingsTab[] = hasDirectory
     ? ["People and access", "Private workspace", "Organization"]
-    : ["Private workspace", "Organization"];
+    : isFormerMember
+      ? ["Organization"]
+      : ["Private workspace", "Organization"];
 
   const [tab, setTab] = useState<SettingsTab>(
-    hasDirectory ? "People and access" : "Private workspace",
+    hasDirectory
+      ? "People and access"
+      : isFormerMember
+        ? "Organization"
+        : "Private workspace",
   );
   const effectiveTab = tabs.includes(tab) ? tab : tabs[0];
 
-  const tabControl = (
-    <Segment
-      label="Settings sections"
-      items={tabs}
-      value={effectiveTab}
-      change={setTab}
-    />
-  );
+  const tabControl =
+    tabs.length > 1 ? (
+      <Segment
+        label="Settings sections"
+        items={tabs}
+        value={effectiveTab}
+        change={setTab}
+      />
+    ) : null;
 
   // D1: When People and access is open, AccessView owns the single page <h1>
   if (effectiveTab === "People and access" && workspace?.directory) {
@@ -130,7 +138,9 @@ export function SettingsView({
                 <dd>
                   {workspace && workspace.me.roles.length > 0
                     ? workspace.me.roles.join(", ")
-                    : "None"}
+                    : workspace?.me.former
+                      ? "Former member"
+                      : "None"}
                 </dd>
               </div>
               <div>

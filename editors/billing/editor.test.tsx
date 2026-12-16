@@ -138,6 +138,61 @@ describe("Billing Drive App Editor", () => {
     expect(html).not.toContain("bl-summary");
     expect(html).not.toContain("<style");
   });
+
+  it("renders the narrow former-member view with only their own submitted invoices (ADR 0008)", () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    mockWorkspace.mockReturnValue({
+      protocol: BILLING_PROTOCOL_VERSION,
+      driveId: "drive-org-1",
+      phase: "active",
+      me: {
+        address: "0x1111111111111111111111111111111111111111",
+        name: null,
+        roles: [],
+        canBootstrap: false,
+        former: true,
+      },
+      organization: null,
+      directory: null,
+      mine: [
+        {
+          id: "sub-former-1",
+          contributor: {
+            address: "0x1111111111111111111111111111111111111111",
+            name: "Alice Chen (former member)",
+          },
+          invoiceNo: "INV-FORMER-1",
+          issuerName: "Alice Consulting",
+          currency: "USD",
+          total: 900,
+          status: "PAYMENTSENT",
+          submittedAt: "2026-12-10T10:00:00.000Z",
+          updatedAt: "2026-12-12T10:00:00.000Z",
+          payAfter: null,
+          rejection: null,
+          replaces: null,
+          replacedBy: null,
+          can: ["confirmReceipt"],
+          problemActions: ["reportPaymentIssue"],
+        },
+      ],
+      review: [],
+      payments: [],
+      serverTime: "2026-12-16T01:00:00.000Z",
+    });
+
+    const html = renderToStaticMarkup(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+
+    expect(html).toContain("Former member");
+    expect(html).toContain("You are a former member of this organization");
+    expect(html).toContain("INV-FORMER-1");
+    expect(html).not.toContain("New invoice");
+    expect(html).not.toContain('aria-label="Drafts"');
+    expect(html).not.toContain('aria-label="Review"');
+    expect(html).not.toContain('aria-label="Payments"');
+  });
 });
 
 describe("Billing package CSS", () => {

@@ -678,4 +678,129 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
     expect(upload).not.toHaveBeenCalled();
     expect(mounted.container.textContent).toContain("Choose a file for every");
   });
+
+  it("requires a one-line Change note for Resubmit correction and sends it in onConfirm (ADR 0007)", async () => {
+    const onConfirm = vi.fn((_input: unknown) => Promise.resolve());
+    const returnedSub = {
+      id: "sub-returned-1",
+      contributor: {
+        address: "0x1111111111111111111111111111111111111111",
+        name: "Alice",
+      },
+      invoiceNo: "INV-07G-1",
+      issuerName: "Alice Consulting",
+      currency: "USD",
+      total: 2500,
+      status: "REJECTED" as const,
+      submittedAt: "2026-12-14T10:00:00.000Z",
+      updatedAt: "2026-12-14T11:00:00.000Z",
+      payAfter: null,
+      rejection: { reason: "Reduce hours from 10 to 8", final: false },
+      replaces: null,
+      replacedBy: null,
+      can: [],
+    };
+
+    mounted = mountReact(
+      <SubmitConfirmationDialog
+        draftId="draft-corr-1"
+        draftRevision={2}
+        state={makeDraftState()}
+        organizationName="Powerhouse"
+        sourceLabel="Saved on this device"
+        endpointUrl="https://org.example/graphql/billing-api"
+        rejectedSubmissions={[returnedSub]}
+        initialReplacesId="sub-returned-1"
+        onConfirm={onConfirm}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(mounted.container.textContent).toContain(
+      "Reduce hours from 10 to 8",
+    );
+    expect(mounted.container.textContent).toContain("Change note");
+
+    const resubmitBtn = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.textContent.includes("Resubmit correction"),
+    );
+    expect(resubmitBtn).not.toBeNull();
+    // Disabled until Change note is entered
+    expect(resubmitBtn?.disabled).toBe(true);
+
+    const noteInput = mounted.container.findOne(
+      (el) => el.tagName === "INPUT" && el.type === "text",
+    );
+    expect(noteInput).not.toBeNull();
+    act(() => {
+      noteInput?.setInputValue("Updated hours from 10 to 8");
+    });
+
+    expect(resubmitBtn?.disabled).toBe(false);
+    await act(async () => {
+      resubmitBtn?.click();
+      await flushAsync();
+    });
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        replaces: "sub-returned-1",
+        changeNote: "Updated hours from 10 to 8",
+      }),
+    );
+  });
+
+  it("blocks Resubmit correction when the draft invoice number does not match the returned invoice", () => {
+    const state: InvoiceState = {
+      ...makeDraftState(),
+      invoiceNo: "INV-DIFFERENT",
+    };
+    const returnedSub = {
+      id: "sub-returned-2",
+      contributor: {
+        address: "0x1111111111111111111111111111111111111111",
+        name: "Alice",
+      },
+      invoiceNo: "INV-07G-1",
+      issuerName: "Alice Consulting",
+      currency: "USD",
+      total: 2500,
+      status: "REJECTED" as const,
+      submittedAt: "2026-12-14T10:00:00.000Z",
+      updatedAt: "2026-12-14T11:00:00.000Z",
+      payAfter: null,
+      rejection: { reason: "Wrong date", final: false },
+      replaces: null,
+      replacedBy: null,
+      can: [],
+    };
+
+    mounted = mountReact(
+      <SubmitConfirmationDialog
+        draftId="draft-corr-2"
+        draftRevision={2}
+        state={state}
+        organizationName="Powerhouse"
+        sourceLabel="Saved on this device"
+        endpointUrl="https://org.example/graphql/billing-api"
+        rejectedSubmissions={[returnedSub]}
+        initialReplacesId="sub-returned-2"
+        onConfirm={vi.fn(() => Promise.resolve())}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(mounted.container.textContent).toContain(
+      "A correction must keep invoice number INV-07G-1.",
+    );
+    const resubmitBtn = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.textContent.includes("Resubmit correction"),
+    );
+    expect(resubmitBtn?.disabled).toBe(true);
+  });
 });

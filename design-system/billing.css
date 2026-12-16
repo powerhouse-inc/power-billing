@@ -131,6 +131,60 @@
   margin-top: var(--bl-2);
 }
 
+.billing .bl-wrap {
+  flex-wrap: wrap;
+}
+
+.billing .bl-flex-1 {
+  flex: 1;
+  min-width: 0;
+}
+
+.billing .bl-mb-4 {
+  margin-bottom: var(--bl-4);
+}
+
+.billing .bl-mr-2 {
+  margin-right: var(--bl-2);
+}
+
+.billing .bl-doc-total {
+  font-size: var(--bl-title);
+}
+
+.billing .bl-register-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bl-3);
+  margin-top: var(--bl-5);
+}
+
+.billing .bl-queue-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bl-1);
+  margin-top: var(--bl-1);
+}
+
+.billing .bl-queue-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: var(--bl-1);
+}
+
+.billing .bl-queue-meta strong {
+  color: var(--bl-text);
+  font-weight: 550;
+}
+
+.billing .bl-correction-note-box {
+  gap: var(--bl-3);
+}
+
 .billing .bl-money {
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.025em;
@@ -1264,6 +1318,218 @@
 }
 
 /* ==========================================================================
+   Review Comparison & Payment Problem Controls (07k)
+   ========================================================================== */
+.billing .bl-radio-group {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--bl-2);
+}
+
+.billing .bl-radio-group legend {
+  font-size: var(--bl-small);
+  font-weight: 600;
+  color: var(--bl-text);
+  margin-bottom: var(--bl-2);
+  padding: 0;
+}
+
+.billing label.bl-radio-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--bl-3);
+  padding: var(--bl-3);
+  border: 1px solid var(--bl-line);
+  border-radius: var(--bl-radius);
+  background: var(--bl-rail);
+  cursor: pointer;
+  font-weight: 400;
+  transition:
+    background-color var(--bl-fast),
+    border-color var(--bl-fast);
+}
+
+.billing label.bl-radio-card:hover {
+  background: var(--bl-soft);
+}
+
+.billing label.bl-radio-card:has(input:checked) {
+  background: var(--bl-selected);
+  border-color: var(--bl-link);
+}
+
+.billing label.bl-radio-card input[type="radio"] {
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  flex-shrink: 0;
+  accent-color: var(--bl-link);
+}
+
+.billing .bl-radio-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.billing .bl-radio-card-text strong {
+  color: var(--bl-text);
+  font-size: var(--bl-body);
+  font-weight: 600;
+}
+
+.billing .bl-diff-card {
+  gap: var(--bl-4);
+}
+
+.billing .bl-diff-head {
+  gap: var(--bl-3);
+}
+
+.billing .bl-diff-context {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: var(--bl-3);
+}
+
+.billing .bl-diff-context-item {
+  padding: var(--bl-3) var(--bl-4);
+  border-radius: var(--bl-radius);
+  background: var(--fill);
+  color: var(--bl-text);
+  font-size: var(--bl-small);
+  line-height: 1.5;
+}
+
+.billing .bl-diff-context-label {
+  display: flex;
+  align-items: center;
+  gap: var(--bl-1);
+  font-size: var(--bl-caption);
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: var(--bl-1);
+  --bl-icon: 14px;
+}
+
+.billing .bl-diff-total {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bl-4);
+  padding: var(--bl-3) var(--bl-4);
+  border: 1px solid var(--bl-line);
+  border-radius: var(--bl-radius);
+  background: var(--bl-rail);
+}
+
+.billing .bl-diff-total-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.billing .bl-diff-before {
+  color: var(--bl-muted);
+  text-decoration: line-through;
+}
+
+.billing .bl-diff-after {
+  font-size: var(--bl-lead);
+  color: var(--bl-text);
+}
+
+.billing .bl-diff-arrow {
+  color: var(--bl-muted);
+}
+
+.billing .bl-diff-total-delta {
+  margin-left: auto;
+}
+
+.billing .bl-diff-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bl-2);
+}
+
+.billing .bl-diff-section h4 {
+  margin: 0;
+  font-size: var(--bl-small);
+  font-weight: 600;
+  color: var(--bl-muted);
+}
+
+.billing .bl-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--bl-small);
+  border: 1px solid var(--bl-line);
+  border-radius: var(--bl-radius);
+  overflow: hidden;
+  background: var(--bl-surface);
+}
+
+.billing .bl-diff-table th,
+.billing .bl-diff-table td {
+  padding: var(--bl-2) var(--bl-3);
+  text-align: left;
+  border-bottom: 1px solid var(--bl-line);
+  vertical-align: top;
+}
+
+.billing .bl-diff-table th {
+  background: var(--bl-rail);
+  color: var(--bl-muted);
+  font-size: var(--bl-caption);
+  font-weight: 550;
+}
+
+.billing .bl-diff-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.billing .bl-diff-val-before {
+  color: var(--bl-muted);
+}
+
+.billing .bl-diff-val-after {
+  color: var(--bl-text);
+  font-weight: 550;
+}
+
+.billing .bl-diff-table-nested {
+  margin-top: var(--bl-2);
+}
+
+.billing .bl-diff-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bl-2);
+}
+
+.billing .bl-diff-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bl-2);
+  padding: var(--bl-3);
+  border: 1px solid var(--bl-line);
+  border-radius: var(--bl-radius);
+  background: var(--bl-rail);
+}
+
+.billing .bl-diff-item-title {
+  font-weight: 550;
+  color: var(--bl-text);
+}
+
+/* ==========================================================================
    Search Palette & Local Read-Only Agent
    ========================================================================== */
 .billing .ba-find {
@@ -1765,6 +2031,41 @@
   }
   .billing .bl-summary .bl-money {
     font-size: 1.1rem;
+  }
+  .billing .bl-diff-table,
+  .billing .bl-diff-table tbody,
+  .billing .bl-diff-table tr,
+  .billing .bl-diff-table td {
+    display: block;
+    width: 100%;
+  }
+  .billing .bl-diff-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .billing .bl-diff-table tr {
+    padding: var(--bl-2) var(--bl-3);
+    border-bottom: 1px solid var(--bl-line);
+  }
+  .billing .bl-diff-table tr:last-child {
+    border-bottom: 0;
+  }
+  .billing .bl-diff-table td {
+    border: 0;
+    padding: 2px 0;
+  }
+  .billing .bl-diff-table td::before {
+    content: attr(data-label) ": ";
+    color: var(--bl-muted);
+    font-size: var(--bl-caption);
+    font-weight: 550;
+  }
+  .billing .bl-diff-total-delta {
+    margin-left: 0;
   }
 }
 

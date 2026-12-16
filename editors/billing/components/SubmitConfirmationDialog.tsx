@@ -23,6 +23,7 @@ import type {
   SubmissionSummary,
 } from "../../../billing/protocol.js";
 import { BillingCommandError } from "../lib/billingClient.js";
+import { validateChangeNote } from "../lib/correctionComparison.js";
 import {
   buildSubmissionPayload,
   computeSubmissionKey,
@@ -136,6 +137,7 @@ export interface SubmitConfirmationDialogProps {
     invoice: InvoiceSnapshot;
     evidence: Evidence[];
     replaces: string | null;
+    changeNote?: string | null;
   }) => Promise<void>;
   onClose: () => void;
 }
@@ -173,9 +175,14 @@ function SubmitConfirmationDialogBody({
     () => state.lineItems[0]?.id ?? "",
   );
   const [replacesId, setReplacesId] = useState<string>(initialReplacesId ?? "");
+  const [changeNote, setChangeNote] = useState<string>(
+    lockedSubmission?.changeNote ?? "",
+  );
+  const [changeNoteError, setChangeNoteError] = useState<string | null>(null);
   const [locked, setLocked] = useState<LockedSubmission | null>(
     lockedSubmission ?? null,
   );
+  const changeNoteErrId = useId();
   const [flow, setFlow] = useState(() => ({
     ...createInitialSubmitFlowState(),
     submissionKey: lockedSubmission?.submissionKey ?? null,
@@ -227,13 +234,30 @@ function SubmitConfirmationDialogBody({
     ? state.totalPriceTaxIncl
     : 0;
   const invoiceNo = state.invoiceNo.trim();
+  const effectiveReplacesId = (locked?.replaces ?? replacesId).trim();
+  const isCorrection = effectiveReplacesId.length > 0;
+  const replacedSubmission = isCorrection
+    ? (rejectedSubmissions.find((sub) => sub.id === effectiveReplacesId) ??
+      null)
+    : null;
+  const numberMismatch =
+    isCorrection &&
+    replacedSubmission !== null &&
+    invoiceNo.length > 0 &&
+    invoiceNo !== replacedSubmission.invoiceNo;
+  const changeNoteValidation = isCorrection
+    ? validateChangeNote(locked?.changeNote ?? changeNote)
+    : null;
+
   const validationIssue = !invoiceNo
     ? "Add an invoice number before submitting."
     : state.lineItems.length === 0
       ? "Add at least one line item before submitting."
       : total <= 0
         ? "Invoice total must be greater than zero."
-        : null;
+        : numberMismatch
+          ? `A correction must keep invoice number ${replacedSubmission.invoiceNo}.`
+          : null;
 
   const uploadPlan = useMemo(() => buildEvidenceUploadPlan(items), [items]);
   const selectedCount =
@@ -388,6 +412,9 @@ function SubmitConfirmationDialogBody({
         invoice: payload.invoice,
         evidence: payload.evidence,
         replaces: payload.replaces,
+        ...(payload.replaces && payload.changeNote
+          ? { changeNote: payload.changeNote }
+          : {}),
       });
       if (!mountedRef.current) return;
       clearPendingRetry();
@@ -431,6 +458,9 @@ function SubmitConfirmationDialogBody({
 
       clearPendingRetry();
       if (err instanceof BillingCommandError) {
+        if (err.field === "changeNote") {
+          setChangeNoteError(err.message);
+        }
         setFlow((prev) =>
           reduceSubmitFlowState(prev, {
             type: "submit-error",
@@ -473,10 +503,22 @@ function SubmitConfirmationDialogBody({
 
   async function runSubmit() {
     // A key was already used: send exactly what it first sent (same key,
-    // evidence, invoice), never a recomputed payload.
+    // evidence, invoice, changeNote), never a recomputed payload.
     if (lockedRef.current) {
       await executeSubmitAttempt(lockedRef.current);
       return;
+    }
+
+    const replacesValue = replacesId.trim() || null;
+    let validatedChangeNote: string | null = null;
+    if (replacesValue) {
+      const checked = validateChangeNote(changeNote);
+      if (!checked.ok) {
+        setChangeNoteError(checked.message);
+        return;
+      }
+      validatedChangeNote = checked.value;
+      setChangeNoteError(null);
     }
 
     const plan = buildEvidenceUploadPlan(items);
@@ -597,7 +639,8 @@ function SubmitConfirmationDialogBody({
       revision: draftRevision,
       invoice,
       evidence,
-      replaces: replacesId.trim() || null,
+      replaces: replacesValue,
+      ...(replacesValue ? { changeNote: validatedChangeNote } : {}),
     });
   }
 
@@ -629,7 +672,9 @@ function SubmitConfirmationDialogBody({
             ? "Retry submission"
             : isLocked && flow.phase !== "done"
               ? "Resume submission"
-              : "Submit for payment";
+              : isCorrection
+                ? "Resubmit correction"
+                : "Submit for payment";
 
   return (
     <Dialog title="Review submission" close={handleCloseOrCancel} wide>
@@ -686,13 +731,14 @@ function SubmitConfirmationDialogBody({
 
         {rejectedSubmissions.length > 0 ? (
           <label>
-            Resubmission link (optional)
+            Replace returned invoice (optional)
             <select
               value={replacesId}
               disabled={isBusy || isWaitingEvidence || isLocked}
               onChange={(e) => {
                 resetIdleIfEditable();
                 setReplacesId(e.target.value);
+                setChangeNoteError(null);
               }}
             >
               <option value="">Submit as a new invoice</option>
@@ -704,6 +750,54 @@ function SubmitConfirmationDialogBody({
               ))}
             </select>
           </label>
+        ) : null}
+
+        {isCorrection ? (
+          <div className="bl-stack bl-correction-note-box">
+            {replacedSubmission?.rejection?.reason ? (
+              <div className="bl-callout" data-tone="amber">
+                <div>
+                  <strong>Returned for correction:</strong>{" "}
+                  {replacedSubmission.rejection.reason}
+                </div>
+              </div>
+            ) : null}
+            <label>
+              <span>
+                Change note{" "}
+                <span className="bl-note">(required, one line)</span>
+              </span>
+              <input
+                type="text"
+                maxLength={200}
+                value={locked?.changeNote ?? changeNote}
+                disabled={isBusy || isWaitingEvidence || isLocked}
+                placeholder="e.g. Updated hours from 10 to 8 and attached revised timesheet"
+                aria-required="true"
+                aria-invalid={Boolean(changeNoteError)}
+                aria-describedby={changeNoteError ? changeNoteErrId : undefined}
+                onChange={(e) => {
+                  resetIdleIfEditable();
+                  const singleLine = e.target.value.replace(/[\r\n]+/g, " ");
+                  setChangeNote(singleLine);
+                  if (changeNoteError) setChangeNoteError(null);
+                }}
+              />
+              <span className="bl-note">
+                Shown to reviewers alongside the previous version (
+                {(locked?.changeNote ?? changeNote).trim().length}/200).
+              </span>
+              {changeNoteError ? (
+                <span
+                  id={changeNoteErrId}
+                  role="alert"
+                  className="bl-field-error"
+                >
+                  {changeNoteError}
+                </span>
+              ) : null}
+            </label>
+          </div>
         ) : null}
 
         <div className="bl-stack bl-evidence-picker-section">
@@ -1013,7 +1107,13 @@ function SubmitConfirmationDialogBody({
           </Button>
           <Button
             kind="primary"
-            disabled={Boolean(validationIssue)}
+            disabled={
+              Boolean(validationIssue) ||
+              (isCorrection &&
+                !isLocked &&
+                changeNoteValidation !== null &&
+                !changeNoteValidation.ok)
+            }
             aria-disabled={isBusy || undefined}
             aria-busy={isBusy || undefined}
             onClick={() => void handleSubmit()}

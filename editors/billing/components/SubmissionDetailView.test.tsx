@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bindPHStoreToWindow,
@@ -207,5 +207,254 @@ describe("SubmissionDetailView (organization attachments scoped to Shared files)
     expect(
       seen.every((v) => v === initialService || v === store.attachmentService),
     ).toBe(true);
+  });
+});
+
+describe("SubmissionDetailView (07k payment problems, corrections, former member)", () => {
+  let mounted: MountedTree | null = null;
+  const ALICE = "0x1111111111111111111111111111111111111111";
+  const FIONA = "0x2222222222222222222222222222222222222222";
+
+  beforeEach(() => {
+    const store = createPHStore({
+      attachmentService: {
+        reserve: vi.fn(),
+        stat: vi.fn(),
+        get: vi.fn(),
+        getDownloadTarget: vi.fn(),
+      },
+    });
+    bindPHStoreToWindow(store);
+  });
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+  });
+
+  it("lets Finance run Pay again and Close payment (Underpaid/Overpaid/Cancelled) on a payment problem", async () => {
+    const onRunCommand = vi.fn(() => Promise.resolve());
+    const detail: SubmissionDetail = {
+      ...makeDetail(),
+      status: "PAYMENTISSUE",
+      can: [],
+      problemActions: ["payAgain", "closePayment"],
+      payments: [
+        {
+          id: "pay-1",
+          processorRef: "safe-tx-9",
+          paymentDate: "2026-12-15T12:00:00.000Z",
+          txnRef: "0xabc",
+          confirmed: false,
+          issue: "Short transfer",
+          amount: 1000,
+        },
+      ],
+      history: [
+        {
+          at: "2026-12-15T13:00:00.000Z",
+          actor: FIONA,
+          actorName: "Fiona",
+          action: "ACCEPTED",
+          kind: "PAYMENT_REAPPROVED",
+          detail: null,
+          status: "ACCEPTED",
+        },
+        {
+          at: "2026-12-15T14:00:00.000Z",
+          actor: FIONA,
+          actorName: "Fiona",
+          action: "PAYMENT_ISSUE",
+          kind: "PAYMENT_CLOSED",
+          detail: "UNDERPAID",
+          status: "PAYMENTCLOSED",
+        },
+      ],
+    };
+
+    mounted = mountReact(
+      <SubmissionDetailView
+        detail={detail}
+        organizationName="Powerhouse"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={FIONA}
+        meRoles={["payments"]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={onRunCommand}
+      />,
+    );
+
+    // Exact HistoryKind labels and formatted closure reason
+    expect(mounted.container.textContent).toContain("Reopened to pay again");
+    expect(mounted.container.textContent).toContain("Payment closed");
+    expect(mounted.container.textContent).toContain("Underpaid");
+
+    // Trigger Pay again
+    const openPayAgain = button(mounted, "Pay again");
+    expect(openPayAgain).not.toBeNull();
+    act(() => {
+      openPayAgain?.click();
+    });
+    const confirmPayAgain = mounted.container
+      .findAll(
+        (el) => el.tagName === "BUTTON" && el.textContent.includes("Pay again"),
+      )
+      .at(-1);
+    await act(async () => {
+      confirmPayAgain?.click();
+      await Promise.resolve();
+    });
+    expect(onRunCommand).toHaveBeenCalledWith(
+      { type: "payAgain", submissionId: detail.id },
+      expect.stringContaining("Accepted"),
+    );
+
+    // Trigger Close payment with Overpaid
+    onRunCommand.mockClear();
+    const openClose = button(mounted, "Close payment");
+    expect(openClose).not.toBeNull();
+    act(() => {
+      openClose?.click();
+    });
+    const overpaidRadio = mounted.container.findOne(
+      (el) =>
+        el.tagName === "INPUT" &&
+        el.type === "radio" &&
+        el.value === "OVERPAID",
+    );
+    expect(overpaidRadio).not.toBeNull();
+    act(() => {
+      overpaidRadio?.click();
+    });
+    const confirmClose = mounted.container
+      .findAll(
+        (el) =>
+          el.tagName === "BUTTON" && el.textContent.includes("Close payment"),
+      )
+      .at(-1);
+    await act(async () => {
+      confirmClose?.click();
+      await Promise.resolve();
+    });
+    expect(onRunCommand).toHaveBeenCalledWith(
+      { type: "closePayment", submissionId: detail.id, reason: "OVERPAID" },
+      expect.stringContaining("Overpaid"),
+    );
+  });
+
+  it("shows Report a problem next to Confirm receipt for a former member once payment is sent", async () => {
+    const onRunCommand = vi.fn(() => Promise.resolve());
+    const detail: SubmissionDetail = {
+      ...makeDetail(),
+      status: "PAYMENTSENT",
+      can: ["confirmReceipt"],
+      problemActions: ["reportPaymentIssue"],
+      payments: [
+        {
+          id: "pay-sent-1",
+          processorRef: "batch-7",
+          paymentDate: "2026-12-15T12:00:00.000Z",
+          txnRef: "0xtx123",
+          confirmed: false,
+          issue: null,
+          amount: 1000,
+        },
+      ],
+    };
+
+    mounted = mountReact(
+      <SubmissionDetailView
+        detail={detail}
+        organizationName="Submitted invoice"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={ALICE}
+        meRoles={[]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={onRunCommand}
+      />,
+    );
+
+    expect(button(mounted, "Confirm receipt")).not.toBeNull();
+    const reportBtn = button(mounted, "Report a problem");
+    expect(reportBtn).not.toBeNull();
+
+    act(() => {
+      reportBtn?.click();
+    });
+    const textarea = mounted.container.findOne(
+      (el) => el.tagName === "TEXTAREA",
+    );
+    expect(textarea).not.toBeNull();
+    act(() => {
+      textarea?.setInputValue("Only $800 arrived instead of $1,000");
+    });
+    const submitReport = mounted.container
+      .findAll(
+        (el) =>
+          el.tagName === "BUTTON" &&
+          el.textContent.includes("Report a problem"),
+      )
+      .at(-1);
+    await act(async () => {
+      submitReport?.click();
+      await Promise.resolve();
+    });
+
+    expect(onRunCommand).toHaveBeenCalledWith(
+      {
+        type: "reportPaymentIssue",
+        submissionId: detail.id,
+        paymentId: "pay-sent-1",
+        issue: "Only $800 arrived instead of $1,000",
+      },
+      expect.stringContaining(detail.invoiceNo),
+    );
+  });
+
+  it("shows correction comparison and opens previous version on reviewer second review", () => {
+    const onOpenSubmission = vi.fn();
+    const detail: SubmissionDetail = {
+      ...makeDetail(),
+      round: 2,
+      changeNote: "Updated hours to 8",
+      returned: { reason: "Hours were too high", byYou: true },
+      previous: { submissionId: "sub-prev-1", documentId: "inv-prev-1" },
+      changes: {
+        fields: [],
+        lineItems: { added: [], removed: [], changed: [] },
+        total: { before: 1200, after: 1000, currency: "USD" },
+        evidence: { added: [], removed: [] },
+      },
+      can: ["accept", "reject"],
+    };
+
+    mounted = mountReact(
+      <SubmissionDetailView
+        detail={detail}
+        organizationName="Powerhouse"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={FIONA}
+        meRoles={["reviewer"]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={vi.fn(() => Promise.resolve())}
+        onOpenSubmission={onOpenSubmission}
+      />,
+    );
+
+    expect(mounted.container.textContent).toContain("Correction · round 2");
+    expect(mounted.container.textContent).toContain("Returned by you");
+    expect(mounted.container.textContent).toContain("Hours were too high");
+    expect(mounted.container.textContent).toContain("Updated hours to 8");
+    expect(mounted.container.textContent).toContain("-$200.00");
+
+    const openPrev = button(mounted, "Open previous version");
+    expect(openPrev).not.toBeNull();
+    act(() => {
+      openPrev?.click();
+    });
+    expect(onOpenSubmission).toHaveBeenCalledWith("sub-prev-1");
   });
 });

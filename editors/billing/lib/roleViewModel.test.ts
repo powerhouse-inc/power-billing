@@ -22,25 +22,30 @@ function makeWorkspace(overrides: {
   phase?: WorkspacePhase;
   roles?: Role[];
   canBootstrap?: boolean;
+  former?: boolean;
   address?: string;
   mine?: SubmissionSummary[];
   review?: SubmissionSummary[];
+  decided?: SubmissionSummary[];
   payments?: SubmissionSummary[];
+  closedPayments?: SubmissionSummary[];
 }): Workspace {
   const phase = overrides.phase ?? "active";
   const roles = overrides.roles ?? [];
+  const isFormer = overrides.former === true;
   return {
     protocol: BILLING_PROTOCOL_VERSION,
     driveId: "drive-org-1",
     phase,
     me: {
       address: overrides.address ?? ALICE,
-      name: "Test User",
+      name: isFormer ? null : "Test User",
       roles,
       canBootstrap: overrides.canBootstrap ?? false,
+      ...(isFormer ? { former: true } : {}),
     },
     organization:
-      phase === "unconfigured"
+      phase === "unconfigured" || isFormer
         ? null
         : { name: "Powerhouse", active: phase === "active" },
     directory: roles.includes("admin")
@@ -55,7 +60,11 @@ function makeWorkspace(overrides: {
       : null,
     mine: overrides.mine ?? [],
     review: overrides.review ?? [],
+    ...(overrides.decided ? { decided: overrides.decided } : {}),
     payments: overrides.payments ?? [],
+    ...(overrides.closedPayments
+      ? { closedPayments: overrides.closedPayments }
+      : {}),
     serverTime: "2026-12-15T20:00:00.000Z",
   };
 }
@@ -222,6 +231,45 @@ describe("deriveRoleViewModel", () => {
     expect(revoked.canCreateDraft).toBe(true);
     expect(revoked.canSubmitToOrg).toBe(false);
   });
+
+  it("routes former members to a narrow view of their own submitted invoices only (ADR 0008)", () => {
+    const former = deriveRoleViewModel(
+      makeWorkspace({
+        phase: "active",
+        roles: [],
+        former: true,
+        mine: [makeSubmission({ id: "sub-former-1", status: "PAYMENTSENT" })],
+      }),
+    );
+    expect(former.mode).toBe("former");
+    expect(former.isFormerMember).toBe(true);
+    expect(former.canViewInvoices).toBe(true);
+    expect(former.canCreateDraft).toBe(false);
+    expect(former.canSubmitToOrg).toBe(false);
+    expect(former.hasFinanceAccess).toBe(false);
+    expect(former.defaultPage).toBe("My invoices");
+    expect(former.navSections).toEqual([
+      { title: "Former member", items: ["My invoices"] },
+    ]);
+    expect(former.allowedPages).toEqual(["My invoices", "Settings"]);
+  });
+
+  it("gives a finance member who lost the contributor role access to their own submitted invoices without draft creation", () => {
+    const reviewerWithMine = deriveRoleViewModel(
+      makeWorkspace({
+        phase: "active",
+        roles: ["reviewer"],
+        mine: [makeSubmission({ id: "sub-own", status: "PAYMENTSENT" })],
+      }),
+    );
+    expect(reviewerWithMine.mode).toBe("active");
+    expect(reviewerWithMine.canCreateDraft).toBe(false);
+    expect(reviewerWithMine.canSubmitToOrg).toBe(false);
+    expect(reviewerWithMine.navSections).toEqual([
+      { title: "My workspace", items: ["My invoices"] },
+      { title: "Finance", items: ["Review"] },
+    ]);
+  });
 });
 
 describe("getSubmissionActions (no self-approval / no self-payment)", () => {
@@ -260,30 +308,108 @@ describe("getSubmissionActions (no self-approval / no self-payment)", () => {
     });
     expect(getSubmissionActions(issued, JEROEN, ["reviewer"])).toEqual({
       actions: ["accept", "reject"],
+      problemActions: [],
       selfActionBlocked: false,
     });
 
     // Admin alone gets zero actions even if server list were permissive
     expect(getSubmissionActions(issued, JEROEN, ["admin"])).toEqual({
       actions: [],
+      problemActions: [],
       selfActionBlocked: false,
     });
   });
 
-  it("allows confirmReceipt only for the contributor owner when PAYMENTSENT", () => {
+  it("allows confirmReceipt and owner reportPaymentIssue when PAYMENTSENT for contributor, former member, and non-contributor owner", () => {
     const sent = makeSubmission({
       contributor: { address: ALICE, name: "Alice" },
       status: "PAYMENTSENT",
       can: ["confirmReceipt", "reportPaymentIssue"],
+      problemActions: ["reportPaymentIssue"],
     });
 
+    // Active contributor owner
     expect(getSubmissionActions(sent, ALICE, ["contributor"])).toEqual({
       actions: ["confirmReceipt"],
+      problemActions: ["reportPaymentIssue"],
       selfActionBlocked: false,
     });
 
+    // Former member owner (roles: [])
+    expect(getSubmissionActions(sent, ALICE, [])).toEqual({
+      actions: ["confirmReceipt"],
+      problemActions: ["reportPaymentIssue"],
+      selfActionBlocked: false,
+    });
+
+    // Member who lost contributor role (now reviewer only)
+    expect(getSubmissionActions(sent, ALICE, ["reviewer"])).toEqual({
+      actions: ["confirmReceipt"],
+      problemActions: ["reportPaymentIssue"],
+      selfActionBlocked: false,
+    });
+
+    // Payment operator (non-owner) gets finance reportPaymentIssue from `can`, not owner problemActions
     expect(getSubmissionActions(sent, JEROEN, ["payments"])).toEqual({
       actions: ["reportPaymentIssue"],
+      problemActions: [],
+      selfActionBlocked: false,
+    });
+  });
+
+  it("exposes payAgain and closePayment only to non-owner payment operators for eligible statuses (ADR 0004)", () => {
+    const issue = makeSubmission({
+      contributor: { address: ALICE, name: "Alice" },
+      status: "PAYMENTISSUE",
+      can: [],
+      problemActions: ["payAgain", "closePayment"],
+    });
+    expect(getSubmissionActions(issue, JEROEN, ["payments"])).toEqual({
+      actions: [],
+      problemActions: ["payAgain", "closePayment"],
+      selfActionBlocked: false,
+    });
+    // Owner with payments role is blocked from acting on own payment issue
+    expect(
+      getSubmissionActions(issue, ALICE, ["contributor", "payments"]),
+    ).toEqual({
+      actions: [],
+      problemActions: [],
+      selfActionBlocked: true,
+    });
+    // Reviewer without payments role gets none
+    expect(getSubmissionActions(issue, JEROEN, ["reviewer"])).toEqual({
+      actions: [],
+      problemActions: [],
+      selfActionBlocked: false,
+    });
+
+    const closed = makeSubmission({
+      contributor: { address: ALICE, name: "Alice" },
+      status: "PAYMENTCLOSED",
+      can: [],
+      problemActions: ["payAgain", "closePayment"],
+    });
+    expect(getSubmissionActions(closed, JEROEN, ["payments"])).toEqual({
+      actions: [],
+      problemActions: ["payAgain"],
+      selfActionBlocked: false,
+    });
+    expect(getSubmissionActions(closed, ALICE, ["payments"])).toEqual({
+      actions: [],
+      problemActions: [],
+      selfActionBlocked: true,
+    });
+
+    const accepted = makeSubmission({
+      contributor: { address: ALICE, name: "Alice" },
+      status: "ACCEPTED",
+      can: ["schedulePayment"],
+      problemActions: ["closePayment", "payAgain"],
+    });
+    expect(getSubmissionActions(accepted, JEROEN, ["payments"])).toEqual({
+      actions: ["schedulePayment"],
+      problemActions: ["closePayment"],
       selfActionBlocked: false,
     });
   });
@@ -412,6 +538,96 @@ describe("buildWorkspaceCollections", () => {
     expect(getEntriesForPage("Receipts", collections).map((e) => e.id)).toEqual(
       ["sub-rec"],
     );
+  });
+
+  it("filters former members strictly to their own submitted invoices with no drafts or finance queues", () => {
+    const draft = createInvoiceDocument({
+      global: { invoiceNo: "INV-PRIVATE", currency: "USD" },
+    });
+    const ownSub = makeSubmission({
+      id: "sub-own",
+      contributor: { address: ALICE, name: "Alice (former member)" },
+      invoiceNo: "INV-010",
+      status: "PAYMENTSENT",
+    });
+    const foreignSub = makeSubmission({
+      id: "sub-foreign",
+      contributor: { address: JEROEN, name: "Jeroen" },
+      invoiceNo: "INV-999",
+      status: "ISSUED",
+    });
+    const workspace = makeWorkspace({
+      phase: "active",
+      roles: [],
+      former: true,
+      address: ALICE,
+      mine: [ownSub, foreignSub],
+      review: [foreignSub],
+      decided: [foreignSub],
+      payments: [foreignSub],
+      closedPayments: [foreignSub],
+    });
+    const vm = deriveRoleViewModel(workspace);
+    const collections = buildWorkspaceCollections({
+      workspace,
+      viewModel: vm,
+      drafts: [draft],
+      locations: { [draft.header.id]: "device" },
+      draftLinks: new Map(),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "This device",
+    });
+
+    expect(collections.contributorEntries.map((e) => e.id)).toEqual([
+      "sub-own",
+    ]);
+    expect(collections.reviewEntries).toEqual([]);
+    expect(collections.decidedEntries).toEqual([]);
+    expect(collections.paymentEntries).toEqual([]);
+    expect(collections.closedPaymentEntries).toEqual([]);
+    expect(collections.allVisibleEntries.map((e) => e.id)).toEqual(["sub-own"]);
+  });
+
+  it("populates decidedEntries for reviewers and closedPaymentEntries for payment operators", () => {
+    const decidedSub = makeSubmission({
+      id: "sub-decided",
+      contributor: { address: JEROEN, name: "Jeroen" },
+      status: "ACCEPTED",
+    });
+    const closedSub = makeSubmission({
+      id: "sub-closed",
+      contributor: { address: JEROEN, name: "Jeroen" },
+      status: "PAYMENTCLOSED",
+    });
+    const workspace = makeWorkspace({
+      phase: "active",
+      roles: ["reviewer", "payments"],
+      decided: [decidedSub],
+      closedPayments: [closedSub],
+    });
+    const vm = deriveRoleViewModel(workspace);
+    const collections = buildWorkspaceCollections({
+      workspace,
+      viewModel: vm,
+      drafts: [],
+      locations: {},
+      draftLinks: new Map(),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "This device",
+    });
+
+    expect(collections.decidedEntries.map((e) => e.id)).toEqual([
+      "sub-decided",
+    ]);
+    expect(collections.closedPaymentEntries.map((e) => e.id)).toEqual([
+      "sub-closed",
+    ]);
+    expect(collections.allVisibleEntries.map((e) => e.id)).toEqual([
+      "sub-decided",
+      "sub-closed",
+    ]);
   });
 });
 

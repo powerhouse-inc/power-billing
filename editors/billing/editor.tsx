@@ -322,6 +322,7 @@ function AuthenticatedBillingApp({
       invoice: InvoiceSnapshot;
       evidence: Evidence[];
       replaces: string | null;
+      changeNote?: string | null;
     }) => {
       const submissionKey =
         payload.submissionKey?.trim() ||
@@ -336,6 +337,9 @@ function AuthenticatedBillingApp({
         invoice: payload.invoice,
         evidence: payload.evidence,
         replaces: payload.replaces,
+        ...(payload.replaces && payload.changeNote
+          ? { changeNote: payload.changeNote }
+          : {}),
       });
 
       if (!result.ok) {
@@ -395,11 +399,13 @@ function AuthenticatedBillingApp({
   const orgName = billingWs.workspace?.organization?.name || "Organization";
   const meName = billingWs.workspace?.me.name || displayName;
   const scopeLabel = billingWs.workspace
-    ? viewModel?.hasFinanceAccess && !viewModel.isContributor
-      ? `${orgName} · Finance`
-      : viewModel?.hasFinanceAccess && viewModel.isContributor
-        ? `${meName} · Personal & ${orgName} Finance`
-        : `${meName} · Personal workspace`
+    ? viewModel?.isFormerMember
+      ? `${displayName} · Former member`
+      : viewModel?.hasFinanceAccess && !viewModel.isContributor
+        ? `${orgName} · Finance`
+        : viewModel?.hasFinanceAccess && viewModel.isContributor
+          ? `${meName} · Personal & ${orgName} Finance`
+          : `${meName} · Personal workspace`
     : `${displayName} · Private workspace`;
 
   const navSections = viewModel?.navSections ?? [
@@ -528,6 +534,10 @@ function AuthenticatedBillingApp({
           loading={detailLoading}
           onBack={handleCloseItem}
           onRunCommand={handleRunSubmissionCommand}
+          onOpenSubmission={(subId) => {
+            setOpenItem({ kind: "submission", submissionId: subId });
+            focusContentHeading();
+          }}
           onStartCorrectionDraft={
             viewModel?.canCreateDraft
               ? (replacesId) => void handleCreateDraft(replacesId)
@@ -704,12 +714,22 @@ function AuthenticatedBillingApp({
         <InvoiceRegister
           page={currentPage}
           headerNote={
-            isFinancePage ? orgName : `${meName} · ${privateWs.sourceLabel}`
+            viewModel?.isFormerMember
+              ? `${displayName} · Former member`
+              : isFinancePage
+                ? orgName
+                : `${meName} · ${privateWs.sourceLabel}`
           }
           summaryEntries={summaryEntries}
           pageEntries={pageEntries}
+          decidedEntries={collections.decidedEntries}
+          closedPaymentEntries={collections.closedPaymentEntries}
           isFinancePage={isFinancePage}
-          showSummary={currentPage === "My invoices" || isFinancePage}
+          isFormerMember={viewModel?.isFormerMember ?? false}
+          showSummary={
+            (currentPage === "My invoices" && !viewModel?.isFormerMember) ||
+            isFinancePage
+          }
           notice={notice}
           canCreateDraft={viewModel?.canCreateDraft ?? true}
           loading={billingWs.loading || privateWs.loading}

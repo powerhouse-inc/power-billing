@@ -1,44 +1,51 @@
 import { useId, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
   ArrowLeft,
   CalendarClock,
   CheckCheck,
   CircleCheck,
   FilePlus2,
   LockKeyhole,
+  RotateCcw,
   Send,
   Undo2,
+  XCircle,
 } from "lucide-react";
 import type {
   Command,
+  HistoryKind,
   Role,
   SubmissionDetail,
 } from "../../../billing/protocol.js";
 import { BillingCommandError } from "../lib/billingClient.js";
+import { formatClosureReason } from "../lib/correctionComparison.js";
 import { getSubmissionActions } from "../lib/roleViewModel.js";
 import { PublishedInvoice } from "../private/index.js";
 import { submissionDetailToInvoiceState } from "../types.js";
 import {
   formatDisplayDate,
   formatMoney,
+  isPaymentStage,
   shortAddress,
   stages,
 } from "../vocabulary.js";
+import { CorrectionComparison } from "./CorrectionComparison.js";
 import { EvidenceSection } from "./EvidenceSection.js";
 import { OrgAttachmentScope } from "./OrgAttachmentScope.js";
+import { ClosePaymentPanel, PayAgainPanel } from "./PaymentProblemPanels.js";
 import { Button, Status } from "./Primitives.js";
 
-const HISTORY_LABELS: Record<
-  SubmissionDetail["history"][number]["action"],
-  string
-> = {
+const HISTORY_LABELS: Record<HistoryKind, string> = {
   SUBMITTED: "Submitted for review",
-  ACCEPTED: "Accepted for payment",
-  REJECTED: "Returned for changes",
-  PAYMENT_SCHEDULED: "External payment scheduled",
-  PAYMENT_RECORDED: "External payment recorded",
-  PAYMENT_ISSUE: "Payment issue reported",
+  ACCEPTED: "Accepted",
+  REJECTED: "Returned for correction",
+  PAYMENT_SCHEDULED: "Payment scheduled",
+  PAYMENT_RECORDED: "Payment sent",
+  PAYMENT_ISSUE: "Payment problem reported",
+  PAYMENT_REAPPROVED: "Reopened to pay again",
+  PAYMENT_CLOSED: "Payment closed",
   RECEIPT_CONFIRMED: "Receipt confirmed",
 };
 
@@ -52,6 +59,7 @@ export function SubmissionDetailView({
   onBack,
   onRunCommand,
   onStartCorrectionDraft,
+  onOpenSubmission,
 }: {
   detail: SubmissionDetail;
   organizationName: string;
@@ -62,9 +70,18 @@ export function SubmissionDetailView({
   onBack: () => void;
   onRunCommand: (command: Command, successMessage: string) => Promise<void>;
   onStartCorrectionDraft?: (replacesSubmissionId: string) => void;
+  onOpenSubmission?: (submissionId: string) => void;
 }) {
   const [activeForm, setActiveForm] = useState<
-    null | "accept" | "reject" | "schedule" | "record" | "issue" | "confirm"
+    | null
+    | "accept"
+    | "reject"
+    | "schedule"
+    | "record"
+    | "issue"
+    | "confirm"
+    | "payAgain"
+    | "closePayment"
   >(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -106,8 +123,8 @@ export function SubmissionDetailView({
     [detail],
   );
 
-  const isOwner =
-    detail.contributor.address.toLowerCase() === meAddress.toLowerCase();
+  const normalizedMe = meAddress.toLowerCase();
+  const isOwner = detail.contributor.address.toLowerCase() === normalizedMe;
   const canCorrectAndResubmit =
     isOwner &&
     meRoles.includes("contributor") &&
@@ -117,6 +134,47 @@ export function SubmissionDetailView({
     !detail.replacedBy &&
     Boolean(onStartCorrectionDraft);
 
+  const has = (action: SubmissionDetail["can"][number]) =>
+    permissions.actions.includes(action);
+  const hasProblem = (
+    action: NonNullable<SubmissionDetail["problemActions"]>[number],
+  ) => permissions.problemActions.includes(action);
+
+  const canReportProblem =
+    Boolean(latestPayment) &&
+    (has("reportPaymentIssue") || hasProblem("reportPaymentIssue"));
+
+  // Explain empty payment controls when separation policy bars the approver from paying
+  const isPaymentsOperator = !isOwner && meRoles.includes("payments");
+  const isApproverOfThis =
+    isPaymentsOperator &&
+    detail.history.some(
+      (entry) =>
+        (entry.kind ?? entry.action) === "ACCEPTED" &&
+        entry.actor.toLowerCase() === normalizedMe,
+    );
+  const separationBlocked =
+    isApproverOfThis &&
+    (isPaymentStage(detail.status) || detail.status === "PAYMENTCLOSED") &&
+    permissions.actions.length === 0 &&
+    permissions.problemActions.length === 0;
+
+  const closureLabel = formatClosureReason(detail.closureReason);
+  const round = detail.round ?? 1;
+
+  // Identify final rejection entry for accurate history label
+  let lastRejectedIdx = -1;
+  if (detail.rejection?.final) {
+    for (let i = detail.history.length - 1; i >= 0; i -= 1) {
+      if (
+        (detail.history[i]?.kind ?? detail.history[i]?.action) === "REJECTED"
+      ) {
+        lastRejectedIdx = i;
+        break;
+      }
+    }
+  }
+
   async function submitAction(command: Command, message: string) {
     setBusy(true);
     setError("");
@@ -125,6 +183,7 @@ export function SubmissionDetailView({
       await onRunCommand(command, message);
       setActiveForm(null);
       setRejectReason("");
+      setRejectFinal(false);
       setProcessorRef("");
       setTxRef("");
       setIssueText("");
@@ -143,8 +202,11 @@ export function SubmissionDetailView({
     }
   }
 
-  const has = (action: SubmissionDetail["can"][number]) =>
-    permissions.actions.includes(action);
+  function toggleForm(next: NonNullable<typeof activeForm>) {
+    setError("");
+    setFieldError(null);
+    setActiveForm((prev) => (prev === next ? null : next));
+  }
 
   return (
     <div className="bl-doc-shell">
@@ -155,9 +217,19 @@ export function SubmissionDetailView({
             Back
           </Button>
           <div>
-            <div className="bl-row">
+            <div className="bl-row bl-wrap">
               <h1 tabIndex={-1}>{detail.invoiceNo || detail.id}</h1>
               <Status value={detail.status} />
+              {round > 1 ? (
+                <span className="bl-badge" data-tone="blue">
+                  Correction · round {round}
+                </span>
+              ) : null}
+              {detail.returned?.byYou ? (
+                <span className="bl-badge" data-tone="amber">
+                  Returned by you
+                </span>
+              ) : null}
             </div>
             <p className="bl-note">
               {organizationName} · {detail.contributor.name} (
@@ -166,7 +238,7 @@ export function SubmissionDetailView({
             </p>
           </div>
         </div>
-        <div className="bl-money" style={{ fontSize: "var(--bl-title)" }}>
+        <div className="bl-money bl-doc-total">
           {formatMoney(detail.total, detail.currency)}
         </div>
       </div>
@@ -180,7 +252,7 @@ export function SubmissionDetailView({
           <div>
             <strong>
               {detail.rejection.final
-                ? "Final rejection"
+                ? "Rejected for good"
                 : "Returned for correction"}
               :
             </strong>{" "}
@@ -189,10 +261,38 @@ export function SubmissionDetailView({
         </div>
       ) : null}
 
+      {detail.status === "PAYMENTCLOSED" || closureLabel ? (
+        <div className="bl-callout" data-tone="slate">
+          <Archive aria-hidden="true" />
+          <div>
+            <strong>
+              Payment closed{closureLabel ? ` (${closureLabel})` : ""}.
+            </strong>{" "}
+            Closing does not prove receipt.
+            {hasProblem("payAgain")
+              ? " Use Pay again to return this invoice to Accepted."
+              : " A payment operator can reopen it with Pay again."}
+          </div>
+        </div>
+      ) : null}
+
       {detail.replacedBy ? (
         <div className="bl-callout" data-tone="slate">
-          Replaced by a newer submission ({detail.replacedBy}). Only the latest
-          active submission is payable.
+          <div className="bl-between bl-flex-1">
+            <span>
+              Replaced by a newer correction ({detail.replacedBy}). This version
+              stays read-only as evidence, and only the newest version can be
+              paid.
+            </span>
+            {onOpenSubmission ? (
+              <Button
+                kind="quiet"
+                onClick={() => onOpenSubmission(detail.replacedBy!)}
+              >
+                Open newer version
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -200,7 +300,15 @@ export function SubmissionDetailView({
         <div className="bl-callout" data-tone="amber">
           <LockKeyhole aria-hidden="true" />
           You submitted this invoice. Another reviewer or payment operator must
-          approve, schedule, or record payment for it.
+          accept, schedule, record, or resolve payment for it.
+        </div>
+      ) : null}
+
+      {separationBlocked ? (
+        <div className="bl-callout" data-tone="amber">
+          <LockKeyhole aria-hidden="true" />
+          You accepted this invoice. Under the organization&apos;s separation
+          policy, another payment operator must handle payment.
         </div>
       ) : null}
 
@@ -209,11 +317,11 @@ export function SubmissionDetailView({
           <p className="bl-muted">{stages[detail.status][3]}</p>
           {detail.payAfter ? (
             <p className="bl-note">
-              Pay after: {formatDisplayDate(detail.payAfter)}
+              Pay-after date: {formatDisplayDate(detail.payAfter)}
             </p>
           ) : null}
         </div>
-        <div className="bl-row" style={{ flexWrap: "wrap" }}>
+        <div className="bl-row bl-wrap">
           {canCorrectAndResubmit && onStartCorrectionDraft ? (
             <Button
               kind="primary"
@@ -228,12 +336,9 @@ export function SubmissionDetailView({
           {has("reject") ? (
             <Button
               disabled={busy || loading}
-              onClick={() => {
-                setError("");
-                setActiveForm(activeForm === "reject" ? null : "reject");
-              }}
+              onClick={() => toggleForm("reject")}
             >
-              Return for changes
+              Return for correction
             </Button>
           ) : null}
 
@@ -241,13 +346,32 @@ export function SubmissionDetailView({
             <Button
               kind="primary"
               disabled={busy || loading}
-              onClick={() => {
-                setError("");
-                setActiveForm(activeForm === "accept" ? null : "accept");
-              }}
+              onClick={() => toggleForm("accept")}
             >
               <CircleCheck aria-hidden="true" />
               Accept invoice
+            </Button>
+          ) : null}
+
+          {hasProblem("closePayment") ? (
+            <Button
+              kind="danger"
+              disabled={busy || loading}
+              onClick={() => toggleForm("closePayment")}
+            >
+              <XCircle aria-hidden="true" />
+              Close payment
+            </Button>
+          ) : null}
+
+          {hasProblem("payAgain") ? (
+            <Button
+              kind="primary"
+              disabled={busy || loading}
+              onClick={() => toggleForm("payAgain")}
+            >
+              <RotateCcw aria-hidden="true" />
+              Pay again
             </Button>
           ) : null}
 
@@ -255,10 +379,7 @@ export function SubmissionDetailView({
             <Button
               kind="primary"
               disabled={busy || loading}
-              onClick={() => {
-                setError("");
-                setActiveForm(activeForm === "schedule" ? null : "schedule");
-              }}
+              onClick={() => toggleForm("schedule")}
             >
               <CalendarClock aria-hidden="true" />
               Schedule external payment
@@ -269,27 +390,21 @@ export function SubmissionDetailView({
             <Button
               kind="primary"
               disabled={busy || loading}
-              onClick={() => {
-                setError("");
-                setActiveForm(activeForm === "record" ? null : "record");
-              }}
+              onClick={() => toggleForm("record")}
             >
               <Send aria-hidden="true" />
               Record external payment
             </Button>
           ) : null}
 
-          {has("reportPaymentIssue") && latestPayment ? (
+          {canReportProblem ? (
             <Button
-              kind="danger"
+              kind={isOwner ? "secondary" : "danger"}
               disabled={busy || loading}
-              onClick={() => {
-                setError("");
-                setActiveForm(activeForm === "issue" ? null : "issue");
-              }}
+              onClick={() => toggleForm("issue")}
             >
               <AlertTriangle aria-hidden="true" />
-              Report payment issue
+              Report a problem
             </Button>
           ) : null}
 
@@ -298,9 +413,8 @@ export function SubmissionDetailView({
               kind="primary"
               disabled={busy || loading}
               onClick={() => {
-                setError("");
                 setConfirmAmount(String(latestPayment.amount ?? detail.total));
-                setActiveForm(activeForm === "confirm" ? null : "confirm");
+                toggleForm("confirm");
               }}
             >
               <CheckCheck aria-hidden="true" />
@@ -315,10 +429,10 @@ export function SubmissionDetailView({
           <h3>Accept invoice for payment</h3>
           <p className="bl-note">
             Acceptance approves {formatMoney(detail.total, detail.currency)} for{" "}
-            {detail.contributor.name}. Acceptance does not transfer funds.
+            {detail.contributor.name}. Acceptance alone moves no funds.
           </p>
           <label>
-            Eligible to pay on or after
+            Pay-after date
             <input
               type="date"
               value={payAfter}
@@ -370,16 +484,19 @@ export function SubmissionDetailView({
       ) : null}
 
       {activeForm === "reject" ? (
-        <section className="bl-panel bl-stack" aria-label="Return invoice">
-          <h3>Return invoice for changes</h3>
+        <section
+          className="bl-panel bl-stack"
+          aria-label={rejectFinal ? "Reject for good" : "Return for correction"}
+        >
+          <h3>{rejectFinal ? "Reject for good" : "Return for correction"}</h3>
           <label>
-            What needs to change?
+            Reason
             <textarea
               rows={3}
               maxLength={1000}
               value={rejectReason}
               disabled={busy}
-              placeholder="Explain the missing details or correction needed"
+              placeholder="Explain what needs to change or why this invoice is rejected"
               aria-invalid={fieldError?.field === "reason"}
               aria-describedby={
                 fieldError?.field === "reason" ? fieldErrId : undefined
@@ -402,7 +519,10 @@ export function SubmissionDetailView({
               disabled={busy}
               onChange={(e) => setRejectFinal(e.target.checked)}
             />
-            <span>Final rejection (prevents linked resubmission)</span>
+            <span>
+              Reject for good (closes invoice number permanently; cannot be
+              resubmitted)
+            </span>
           </label>
           {error ? (
             <p role="alert" className="bl-callout" data-tone="red">
@@ -414,7 +534,7 @@ export function SubmissionDetailView({
               Cancel
             </Button>
             <Button
-              kind="primary"
+              kind={rejectFinal ? "danger" : "primary"}
               disabled={busy || !rejectReason.trim()}
               onClick={() =>
                 void submitAction(
@@ -424,14 +544,44 @@ export function SubmissionDetailView({
                     reason: rejectReason.trim(),
                     final: rejectFinal,
                   },
-                  `Returned ${detail.invoiceNo} to ${detail.contributor.name}.`,
+                  rejectFinal
+                    ? `Rejected ${detail.invoiceNo} for good.`
+                    : `Returned ${detail.invoiceNo} for correction.`,
                 )
               }
             >
-              {busy ? "Returning…" : "Return invoice"}
+              {busy
+                ? rejectFinal
+                  ? "Rejecting…"
+                  : "Returning…"
+                : rejectFinal
+                  ? "Reject for good"
+                  : "Return for correction"}
             </Button>
           </div>
         </section>
+      ) : null}
+
+      {activeForm === "payAgain" ? (
+        <PayAgainPanel
+          detail={detail}
+          busy={busy}
+          error={error}
+          onCancel={() => setActiveForm(null)}
+          onSubmit={submitAction}
+        />
+      ) : null}
+
+      {activeForm === "closePayment" ? (
+        <ClosePaymentPanel
+          detail={detail}
+          busy={busy}
+          error={error}
+          fieldError={fieldError}
+          onClearFieldError={() => setFieldError(null)}
+          onCancel={() => setActiveForm(null)}
+          onSubmit={submitAction}
+        />
       ) : null}
 
       {activeForm === "schedule" ? (
@@ -518,7 +668,7 @@ export function SubmissionDetailView({
           <p className="bl-note">
             Record the verified external transaction hash or wire reference for
             payment <span className="bl-mono">{latestPayment.id}</span>. The
-            contributor will then confirm receipt.
+            contributor will then confirm receipt or report a problem.
           </p>
           <label>
             Transaction hash or bank transfer reference
@@ -573,18 +723,25 @@ export function SubmissionDetailView({
       ) : null}
 
       {activeForm === "issue" && latestPayment ? (
-        <section
-          className="bl-panel bl-stack"
-          aria-label="Report payment issue"
-        >
-          <h3>Report a payment issue</h3>
+        <section className="bl-panel bl-stack" aria-label="Report a problem">
+          <h3>Report a problem</h3>
+          <p className="bl-note">
+            {isOwner
+              ? "Tell finance if the amount received did not match the invoice total or the transfer did not arrive."
+              : "Flag a payment problem so finance can pay again or close the payment."}
+          </p>
           <label>
-            Issue details
+            Problem details
             <textarea
               rows={3}
+              maxLength={1000}
               value={issueText}
               disabled={busy}
-              placeholder="Describe the transfer discrepancy or block"
+              placeholder={
+                isOwner
+                  ? "Describe the missing transfer or amount mismatch"
+                  : "Describe the transfer discrepancy or block"
+              }
               aria-invalid={fieldError?.field === "issue"}
               aria-describedby={
                 fieldError?.field === "issue" ? fieldErrId : undefined
@@ -620,11 +777,11 @@ export function SubmissionDetailView({
                     paymentId: latestPayment.id,
                     issue: issueText.trim(),
                   },
-                  `Flagged payment issue on ${detail.invoiceNo}.`,
+                  `Reported a payment problem on ${detail.invoiceNo}.`,
                 )
               }
             >
-              {busy ? "Reporting…" : "Report issue"}
+              {busy ? "Reporting…" : "Report a problem"}
             </Button>
           </div>
         </section>
@@ -632,9 +789,11 @@ export function SubmissionDetailView({
 
       {activeForm === "confirm" && latestPayment ? (
         <section className="bl-panel bl-stack" aria-label="Confirm receipt">
-          <h3>Confirm payment receipt</h3>
+          <h3>Confirm receipt</h3>
           <p className="bl-note">
-            Verify that the funds arrived in your account before confirming.
+            Verify that the exact invoice total arrived in your account before
+            confirming. If you received a different amount, use Report a problem
+            instead.
             {latestPayment.txnRef ? (
               <>
                 {" "}
@@ -690,7 +849,7 @@ export function SubmissionDetailView({
                     paymentId: latestPayment.id,
                     amount: Number(confirmAmount),
                   },
-                  `Receipt confirmed for ${detail.invoiceNo}. Find it under Receipts.`,
+                  `Receipt confirmed for ${detail.invoiceNo}.`,
                 )
               }
             >
@@ -705,6 +864,8 @@ export function SubmissionDetailView({
           {error}
         </p>
       ) : null}
+
+      <CorrectionComparison detail={detail} onOpenPrevious={onOpenSubmission} />
 
       <div className="bl-invoice-embed">
         <PublishedInvoice state={invoiceState} />
@@ -726,7 +887,7 @@ export function SubmissionDetailView({
                     <span className="bl-mono">{p.txnRef}</span>
                   ) : null}
                   {p.issue ? (
-                    <div className="bl-note">Issue: {p.issue}</div>
+                    <div className="bl-note">Problem: {p.issue}</div>
                   ) : null}
                 </dt>
                 <dd>
@@ -751,18 +912,32 @@ export function SubmissionDetailView({
         <section className="bl-panel bl-stack" aria-label="Audit history">
           <h3>Activity</h3>
           <dl className="bl-properties">
-            {detail.history.map((entry, idx) => (
-              <div key={`${entry.at}-${idx}`}>
-                <dt>
-                  <div>{HISTORY_LABELS[entry.action]}</div>
-                  <span className="bl-note">
-                    {entry.actorName || shortAddress(entry.actor)} ·{" "}
-                    {formatDisplayDate(entry.at)}
-                  </span>
-                </dt>
-                <dd>{entry.detail || stages[entry.status][0]}</dd>
-              </div>
-            ))}
+            {detail.history.map((entry, idx) => {
+              const eventKind: HistoryKind = entry.kind ?? entry.action;
+              const eventLabel =
+                eventKind === "REJECTED" && idx === lastRejectedIdx
+                  ? "Rejected for good"
+                  : HISTORY_LABELS[eventKind];
+              const eventDetail =
+                eventKind === "PAYMENT_CLOSED"
+                  ? (formatClosureReason(entry.detail) ??
+                    entry.detail ??
+                    stages[entry.status][0])
+                  : entry.detail || stages[entry.status][0];
+
+              return (
+                <div key={`${entry.at}-${idx}`}>
+                  <dt>
+                    <div>{eventLabel}</div>
+                    <span className="bl-note">
+                      {entry.actorName || shortAddress(entry.actor)} ·{" "}
+                      {formatDisplayDate(entry.at)}
+                    </span>
+                  </dt>
+                  <dd>{eventDetail}</dd>
+                </div>
+              );
+            })}
           </dl>
         </section>
       ) : null}
