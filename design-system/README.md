@@ -96,7 +96,7 @@ From the Billing repository with dependencies installed, run the following to re
 node design-system/build.mjs
 ```
 
-The script checks 21 foreground and background pairs per theme, checks each theme has the same keys, writes `tokens.json` and bundles `showcase.js` with Bun. Recheck the screen captures after changing the UI. The project build runs separately with `bun run build`. This local folder is ignored by Git and excluded from package declaration emission. Move the reusable components and tokens into tracked source before depending on them in a deployable app.
+The script checks 21 foreground and background pairs per theme, checks each theme has the same keys, writes `tokens.json` and bundles `showcase.js` with Bun. Recheck the screen captures after changing the UI. The project build runs separately with `bun run build`. This folder is tracked by Git and excluded from package declaration emission. Move the reusable components and tokens into the app source before depending on them in a deployable app.
 
 ## Using the system in Connect
 
@@ -109,7 +109,7 @@ The script checks 21 foreground and background pairs per theme, checks each them
 
 The [Vetra package](https://registry.vetra.io/@powerhousedao%2finvoice) version `2.0.1` declares the same `6.3.0-dev.24` Powerhouse peers installed in Billing. Its archive registers `powerhouse/invoice`, `powerhouse-invoice-editor` and `invoice-addon`. The `./editors` browser entry exports the registered module, which lazy-loads the shipped editor chunk. Avoid relying on `./editors/invoice-editor`, whose wildcard path resolves to an absent browser file in this archive. Use the registered editor and the public `@powerhousedao/invoice/document-models/invoice` entry for the model. The design prototype has no runtime dependency on Invoice.
 
-Billing pins `@powerhousedao/invoice@2.0.1` in `package.json` and `powerhouse.config.json` with the local provider. `bun.lock` records the Vetra tarball. Use `bun install --frozen-lockfile` for a repeat install. The Connect production build includes the registered editor. A browser smoke test loaded the built module and its editor chunk, and a model test created, edited and serialized a v2 draft.
+Billing pins `@powerhousedao/invoice@2.0.1` in `package.json` (`powerhouse.config.json` has an empty `packages` list). `bun.lock` records the Vetra tarball. Use `bun install --frozen-lockfile` for a repeat install. The Connect production build includes the registered editor. A browser smoke test loaded the built module and its editor chunk, and a model test created, edited and serialized a v2 draft.
 
 Before enabling payments, exercise the editor under the selected-document provider in Connect. Test a saved invoice through reopen, dark mode and every restricted action. Verify authorization on the add-on independently of editor controls.
 

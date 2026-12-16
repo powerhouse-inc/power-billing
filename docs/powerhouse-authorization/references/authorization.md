@@ -209,7 +209,7 @@ Now submit one valid action with the model's action creator from the same signed
 
 [Contributor Billing App architecture and interface sketches](../../contributor-billing-architecture.md) · [Try two devices in the offline walkthrough](../../index.html#billing)
 
-One Connect Drive App combines the invoice editor and role-specific React views. A full local reactor holds the contributor’s work. **Settings → Personal Switchboard** optionally connects an existing private drive on a server the contributor administers. The organization’s billing API stays separate. Changing private storage does not change the finance or sign-in endpoints.
+One Connect Drive App combines the invoice editor and role-specific React views. A full local reactor holds the contributor’s work. **Settings → Private workspace** optionally connects an existing private drive on a server the contributor administers. The organization’s billing API stays separate. Changing private storage does not change the finance or sign-in endpoints.
 
 | Choice               | What happens when Mina saves                                                    | What another device can retrieve                                                          |
 | -------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |

@@ -19,7 +19,7 @@ A removed member who can still read their own submitted invoices, confirm receip
 _Avoid_: Removed user, ex-member
 
 **Owner**:
-The member who submitted an invoice; only the owner can confirm receipt or report a payment problem on it, and nobody reviews or pays their own invoice.
+The member who submitted an invoice; only the owner can confirm receipt on it, the owner (after the payment was sent) or a payment operator can report a payment problem on it, and nobody reviews or pays their own invoice.
 _Avoid_: Submitter, creator
 
 **Contributor**:
@@ -188,7 +188,7 @@ A payment operator action that returns an invoice with a payment problem or a cl
 _Avoid_: Reapprove, reopen payment
 
 **Close payment**:
-A payment operator action that ends a payment as underpaid, overpaid or cancelled; closing does not prove receipt, and a closed payment can be reopened with pay again.
+A payment operator action that ends a payment as underpaid, overpaid or cancelled; closing does not prove receipt, and a closed payment can be reopened with pay again. It is allowed from accepted, payment scheduled or payment problem, not from payment sent.
 _Avoid_: Cancel payment, settle
 
 **Payment received**:

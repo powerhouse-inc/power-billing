@@ -294,12 +294,11 @@ try {
   // 1. Administrator: setup screens, bootstrap through the UI.
   {
     const { context, page, entry } = await openAs("admin", "01");
-    await step(entry, page, "01-admin-organization-tab", async () => {
-      await page
-        .getByRole("radio", { name: "Organization" })
-        .or(page.getByText("Organization", { exact: true }))
-        .first()
-        .click();
+    // A drive without an organization opens on the setup flow; with one, the
+    // "Set up" page is in the navigation. There is no "Organization" tab.
+    await step(entry, page, "01-admin-setup-page", async () => {
+      const setUp = page.getByRole("button", { name: /^Set up/ }).first();
+      if (await visible(page, setUp)) await setUp.click();
     });
     if (await visible(page, page.getByText("Choose an administrator"))) {
       await step(entry, page, "01-admin-bootstrap", async () => {
@@ -363,7 +362,11 @@ try {
           currency: "USD",
           taxPercent: 0,
           unitPriceTaxExcl: 500,
+          unitPriceTaxIncl: 500,
+          totalPriceTaxExcl: 4000,
           totalPriceTaxIncl: 4000,
+          lineItemTag: [],
+          receipts: [],
         },
       ],
     },

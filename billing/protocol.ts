@@ -995,7 +995,7 @@ export type Command =
       issue: string;
     }
   /**
-   * Owner only (contributor role), status PAYMENTSENT. `amount` must equal the
+   * Owner only (including a former member), status PAYMENTSENT. `amount` must equal the
    * invoice total (`INVALID_INPUT` on `amount` otherwise); a different amount
    * received is a payment issue to raise with finance.
    */

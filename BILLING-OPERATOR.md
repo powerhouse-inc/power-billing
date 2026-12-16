@@ -75,7 +75,7 @@ Use this setup for any host that another person or machine can reach.
    | `mutation { Invoice_processGnosisPayment }` on `/graphql` with a valid bearer                          | `Cannot query field`               |
    | Startup log has no `Workflow runtime started`                                                          | Workflows are off.                 |
 
-5. Serve Switchboard behind TLS, either with `config.switchboard.server.https` in `hosts/switchboard/host.js` or with a reverse proxy. Connect sends a Renown bearer token to this origin.
+5. Serve Switchboard behind TLS, either with `config.switchboard.server.https` in `hosts/switchboard/host.js` or with a reverse proxy. Connect sends a Renown bearer token to this origin. Start Switchboard with `NODE_ENV=production`: otherwise Apollo adds `extensions.stacktrace` to errors (see `billing/API.md`).
 
 6. Keep the reactor configuration that decision repair relies on:
 
@@ -98,7 +98,7 @@ Local testing may use one identity for both host operator and Billing administra
 
 - Document type is `billing/workspace`, `organization` is set, `appDriveId` matches the requested drive, `ledgerDriveId` matches the index row, and `retired` is false.
 - Both the Billing workspace and the ledger drive are protected (`protected === true`), have no owner (`ownerAddress === null`), and have zero document or operation grants.
-- The Billing workspace's only incoming `child` parent is that ledger drive, and the ledger drive has no incoming `child` parent.
+- The Billing workspace's only incoming relationship is a `child` edge from that ledger drive, and the ledger drive has no incoming relationship. Billing inspects incoming relationships of every type; any other type, or a list too long for one page, fails the check.
 
 When multiple candidates pass, the earliest reactor-assigned `ordinal` wins, then the document id.
 
@@ -147,7 +147,23 @@ Existing organizations come back only after you generate and install a new billi
 
 Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
 
-- **Permission rows.** Keep the old did listed until you verify that all its billing-managed `READ` rows have been rewritten or revoked. A sweep with `legacy: 0` only describes rows processed in that pass. The sweep skips recently verified documents and may defer work or encounter errors.
+- **Permission rows.** Keep the old did listed until you verify that all its billing-managed `READ` rows have been rewritten or revoked. A sweep with `legacy: 0` only describes rows processed in that pass. The sweep skips recently verified documents and may defer work or encounter errors. To verify, run this as a host operator for the app drive, the ledger drive and each published invoice, and check that no `permissions[].grantedBy` equals the old did:
+
+  ```graphql
+  query LegacyRows($doc: String!) {
+    documentAccess(documentIdOrSlug: $doc) {
+      documentId
+      permissions {
+        userAddress
+        permission
+        grantedBy
+      }
+    }
+  }
+  ```
+
+  Compare `grantedBy` with the old did in lowercase. If rows remain, keep the did listed, let more sweeps run, and recheck.
+
 - **Workspace trust.** Keep the old did listed for as long as any organization bootstrapped with that key stays in use. Removing it hides those organizations (Billing answers `unconfigured`), because Billing cannot yet re-anchor an existing Billing workspace on a new key.
 
 ### Respond to a billing key leak
@@ -314,7 +330,7 @@ Switchboard's `attachments` plugin (`@powerhousedao/switchboard/plugins/attachme
 1. Connect hashes and uploads selected evidence bytes to the organization Switchboard only when the contributor selects **Submit for payment** (selecting **Back to draft** after picking files hashes and uploads nothing). Connect then sends the resulting `attachment://v1:<sha256>` refs in `evidence`. `CLAIM_SUBMISSION` refuses any ref already used in another contributor's submission (`INVALID_INPUT`).
 2. If the organization Switchboard refuses the submission after files upload (for example `DUPLICATE_INVOICE`, `NOT_ACTIVE`, or a lost role), those uploaded bytes remain in the Switchboard's attachment storage. The installed attachment client (`IAttachmentClient`) has no cancel or delete method. Per Switchboard's attachment rules, unreferenced bytes are served to no one, including the uploader, unless a document later references them (such as a later submission of the same file). Uncommitted upload reservations expire after 24 hours, while committed bytes do not expire and remain visible to the host operator in storage.
 3. `billing-api` dispatches the invoice's attachment actions (`setBaseInvoice`, `setTimeTrackingReport`, `addLineItemReceipt`), grants the contributor `READ` on the `PUBLISHING` invoice, and checks each ref as the contributor for up to 2 s (retrying every 200 ms) so Switchboard's reference index can catch up.
-4. If any file is still pending or not yet indexed, the submission stays in `PUBLISHING` and `billing-api` returns `EVIDENCE_PENDING`. Retrying with the same `submissionKey` resumes publication without re-creating the invoice. If evidence stays unreadable past `attachmentReservationMs` (default 24 hours), repair abandons the `PUBLISHING` claim.
+4. If any file is still pending or not yet indexed, the submission stays in `PUBLISHING` and `billing-api` returns `EVIDENCE_PENDING`. A file the host cannot check at all (`AttachmentAccessUnavailable`, `AttachmentAccessFailed`, or a reader row that could not be written) is not retried: the check answers `unavailable` at once and the submission is not published. Retrying with the same `submissionKey` resumes publication without re-creating the invoice. If evidence stays unreadable past `attachmentReservationMs` (default 24 hours), repair abandons the `PUBLISHING` claim.
 5. Once published, `SubmissionDetail.documentId` identifies the published `powerhouse/invoice` document in the ledger drive. Connect downloads and previews evidence with `useAttachments` and `useAttachmentPreview` using `documentId`, and Switchboard serves bytes only to current `READ` holders of that document.
 
 ## Monitor the background sweep and repair
@@ -537,7 +553,7 @@ The embedded stock invoice editor still renders PDF-import and payment buttons. 
 
 In `powerhouse.config.json`:
 
-- `connect.branding`: app name **Powerhouse Billing**. `icon` stays `null`, so Connect keeps its own icon. Billing's icon is the Billing drive's icon instead: `hosts/switchboard/host.js` reads `hosts/connect/branding/billing-icon.svg` and gives it to the `powerhouse` drive as a data URI, which Connect shows on the drive's card and in the sidebar.
+- `connect.branding`: app name **Powerhouse Billing**. `icon` stays `null`, so Connect keeps its own icon. Billing's icon is the Billing drive's icon instead: `hosts/switchboard/host.js` and `hosts/connect/host.js` embed `hosts/connect/branding/billing-icon.svg` as an inline base64 data URI (a host file may import only `powerhouse.config.json` and other host files, so it cannot read the file), `editors/billing/lib/billing-icon.test.ts` checks they all match, and the host gives it to the `powerhouse` drive as a data URI, which Connect shows on the drive's card and in the sidebar.
 - The Switchboard sets a declared drive's `icon` and `preferredEditor` only when it creates the drive. For a drive created earlier, dispatch `SET_DRIVE_ICON` (scope `global`, input `{ "icon": "<data URI>" }`) and, if its card reads **Drive Explorer App**, `SET_PREFERRED_EDITOR` (scope `header`, input `{ "preferredEditor": "billing" }`).
 - `connect.packages.externalEnabled: false`: Billing runs only bundled packages.
 - `connect.ai.assistantEnabled: false`, Sentry `dsn: null`, OpenPanel `clientId: ""`: keep off so app activity is not sent to third parties.
