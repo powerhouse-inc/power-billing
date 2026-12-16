@@ -13,9 +13,14 @@ import {
   type EvidenceKind,
   type InvoiceSnapshot,
   type Member,
+  type Policies,
   type Role,
   type ClosureReason,
 } from "../../billing/protocol.js";
+import {
+  HISTORY_LIMIT_DEFAULT,
+  HISTORY_LIMIT_MAX,
+} from "./directory-history.js";
 import { invalid } from "./errors.js";
 
 export const LIMITS = {
@@ -504,7 +509,61 @@ const TYPES = [
   "confirmReceipt",
   "payAgain",
   "closePayment",
+  "setPolicies",
+  "directoryHistory",
 ] as const satisfies readonly Command["type"][];
+
+function flag(value: unknown, field: string): boolean {
+  if (typeof value !== "boolean") {
+    invalid(field, `${field} must be true or false.`);
+  }
+  return value;
+}
+
+/** Both policies, each true or false (07i). */
+export function policies(value: unknown, field = "policies"): Policies {
+  const input = record(value, field);
+  return {
+    separateApproverAndPayer: flag(
+      input.separateApproverAndPayer,
+      `${field}.separateApproverAndPayer`,
+    ),
+    adminRoleChangesNeedAnotherAdmin: flag(
+      input.adminRoleChangesNeedAnotherAdmin,
+      `${field}.adminRoleChangesNeedAnotherAdmin`,
+    ),
+  };
+}
+
+/** A directory history page request (07i): an entry id, and 1–200 entries. */
+function historyPaging(input: Json): { before: string | null; limit: number } {
+  const before = input.before;
+  if (
+    before !== undefined &&
+    before !== null &&
+    (typeof before !== "string" || !/^[A-Za-z0-9#_-]{1,128}$/.test(before))
+  ) {
+    invalid("before", "before must be an entry id from this history.");
+  }
+  const limit =
+    input.limit === undefined || input.limit === null
+      ? HISTORY_LIMIT_DEFAULT
+      : input.limit;
+  if (
+    !Number.isInteger(limit) ||
+    (limit as number) < 1 ||
+    (limit as number) > HISTORY_LIMIT_MAX
+  ) {
+    invalid(
+      "limit",
+      `limit must be a whole number from 1 to ${HISTORY_LIMIT_MAX}.`,
+    );
+  }
+  return {
+    before: typeof before === "string" ? before : null,
+    limit: limit as number,
+  };
+}
 
 const CLOSURE_REASONS: readonly ClosureReason[] = [
   "UNDERPAID",
@@ -624,5 +683,16 @@ export function parseCommand(json: string): Command {
         submissionId: submissionId(),
         reason: input.reason as ClosureReason,
       };
+    case "setPolicies":
+      if (!Number.isInteger(input.revision) || (input.revision as number) < 0) {
+        invalid("revision", "revision must be a whole number.");
+      }
+      return {
+        type,
+        revision: input.revision as number,
+        policies: policies(input.policies),
+      };
+    case "directoryHistory":
+      return { type, ...historyPaging(input) };
   }
 }

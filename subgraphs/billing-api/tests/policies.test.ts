@@ -1,0 +1,966 @@
+/**
+ * 07i: the two policy switches (ADR 0002, 0003; design 07 A1) and the
+ * administrators' directory history (A11), at the resolver seam.
+ */
+import { describe, expect, it } from "vitest";
+import type {
+  DirectoryHistoryEntry,
+  DirectoryHistoryPage,
+  Policies,
+} from "../../../billing/protocol.js";
+import { BillingWorkspace } from "../../../document-models/billing-workspace/index.js";
+import {
+  directoryHistory,
+  HISTORY_OPERATIONS_MAX,
+} from "../directory-history.js";
+import {
+  ADMIN,
+  ALICE,
+  BOB,
+  DRIVE,
+  OPERATOR,
+  PAYER,
+  REVIEWER,
+  TEAM,
+  activeTeam,
+  advance,
+  code,
+  nowIso,
+  ok,
+  setup,
+  submitCommand,
+} from "./harness.js";
+
+type Team = Awaited<ReturnType<typeof activeTeam>>;
+
+const OFF: Policies = {
+  separateApproverAndPayer: false,
+  adminRoleChangesNeedAnotherAdmin: false,
+};
+
+async function revisionOf(t: Team) {
+  return ok(await t.workspace(ADMIN)).directory!.revision;
+}
+
+async function setPolicies(
+  t: Team,
+  policies: Partial<Policies>,
+  who = ADMIN,
+  revision?: number,
+) {
+  return t.command(who, {
+    type: "setPolicies",
+    revision: revision ?? (await revisionOf(t)),
+    policies: { ...OFF, ...policies },
+  });
+}
+
+async function saveTeam(
+  t: Team,
+  members: readonly {
+    address: string;
+    name: string;
+    roles: readonly string[];
+  }[],
+  who = ADMIN,
+  name = "Acme",
+) {
+  return t.command(who, {
+    type: "saveDirectory",
+    directory: { name, members, active: true, revision: await revisionOf(t) },
+  });
+}
+
+const withRoles = (address: string, roles: string[]) =>
+  TEAM.map((m) => (m.address === address ? { ...m, roles } : m));
+
+async function workspaceId(t: Team) {
+  const [ref] = await t.documents.liveWorkspaces(DRIVE);
+  return ref.workspaceId;
+}
+
+describe("07i: policies are read-only for members", () => {
+  it("both start off, and every member reads them", async () => {
+    const t = await activeTeam();
+    for (const who of [ADMIN, ALICE, REVIEWER, PAYER]) {
+      expect(ok(await t.workspace(who)).policies).toEqual(OFF);
+    }
+  });
+
+  it("are null for anyone who is not a member, and before setup", async () => {
+    const t = setup();
+    expect(ok(await t.workspace(OPERATOR)).policies).toBeNull();
+    const team = await activeTeam();
+    expect(ok(await team.workspace(OPERATOR)).policies).toBeNull();
+  });
+
+  it("predicts who may change them: administrators only", async () => {
+    const t = await activeTeam();
+    expect(ok(await t.workspace(ADMIN)).can).toEqual([
+      "saveDirectory",
+      "setPolicies",
+      "directoryHistory",
+      "changeOwnRoles",
+    ]);
+    for (const who of [ALICE, REVIEWER, PAYER, OPERATOR]) {
+      expect(ok(await t.workspace(who)).can).toEqual([]);
+    }
+    expect(ok(await setup().workspace(OPERATOR)).can).toEqual([]);
+  });
+});
+
+describe("07i: setPolicies (A1)", () => {
+  it("lets an administrator switch them, recorded with actor and server time", async () => {
+    const t = await activeTeam();
+    const before = await revisionOf(t);
+    advance(60_000);
+    const out = ok(await setPolicies(t, { separateApproverAndPayer: true }));
+    expect(out.workspace.policies).toEqual({
+      separateApproverAndPayer: true,
+      adminRoleChangesNeedAnotherAdmin: false,
+    });
+    expect(out.workspace.directory?.revision).toBe(before + 1);
+    expect(ok(await t.workspace(ALICE)).policies).toEqual(
+      out.workspace.policies,
+    );
+    const state = t.documents.workspaceState(await workspaceId(t))!;
+    expect(state.policies).toMatchObject({
+      updatedBy: ADMIN,
+      updatedAt: nowIso(),
+    });
+  });
+
+  it("refuses everyone but an administrator, and leaves no operation", async () => {
+    const t = await activeTeam();
+    const id = await workspaceId(t);
+    const logged = t.documents.operationLog(id).length;
+    for (const who of [ALICE, REVIEWER, PAYER, OPERATOR]) {
+      const result = await setPolicies(
+        t,
+        { separateApproverAndPayer: true },
+        who,
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          code: "FORBIDDEN",
+          message: "Only an administrator can change these settings.",
+        },
+      });
+    }
+    expect(t.documents.operationLog(id)).toHaveLength(logged);
+    expect(ok(await t.workspace(ADMIN)).policies).toEqual(OFF);
+  });
+
+  it("refuses a stale revision with STALE_REVISION", async () => {
+    const t = await activeTeam();
+    const stale = await revisionOf(t);
+    ok(await saveTeam(t, withRoles(BOB, ["contributor", "reviewer"])));
+    const result = await setPolicies(
+      t,
+      { separateApproverAndPayer: true },
+      ADMIN,
+      stale,
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: "STALE_REVISION",
+        message:
+          "Settings or access changed since you loaded them. Reload and try again.",
+      },
+    });
+    expect(ok(await t.workspace(ADMIN)).policies).toEqual(OFF);
+  });
+
+  it("validates its input", async () => {
+    const t = await activeTeam();
+    const revision = await revisionOf(t);
+    expect(
+      await t.command(ADMIN, {
+        type: "setPolicies",
+        revision,
+        policies: { separateApproverAndPayer: true },
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_INPUT",
+        field: "policies.adminRoleChangesNeedAnotherAdmin",
+      },
+    });
+    expect(
+      await t.command(ADMIN, {
+        type: "setPolicies",
+        revision: "1",
+        policies: OFF,
+      }),
+    ).toMatchObject({ ok: false, error: { field: "revision" } });
+  });
+
+  it("needs an organization", async () => {
+    const t = setup();
+    expect(
+      code(
+        await t.command(OPERATOR, {
+          type: "setPolicies",
+          revision: 0,
+          policies: OFF,
+        }),
+      ),
+    ).toBe("INVALID_STATE");
+  });
+});
+
+describe("07i: separateApproverAndPayer (ADR 0002)", () => {
+  /** ALICE's invoice, accepted by PAYER (who also reviews). */
+  async function acceptedByPayer(policy: boolean) {
+    const t = await activeTeam();
+    if (policy) ok(await setPolicies(t, { separateApproverAndPayer: true }));
+    const id = ok(await t.command(ALICE, submitCommand("draft-a:1")))
+      .submission!.id;
+    ok(await t.command(PAYER, { type: "accept", submissionId: id }));
+    return { ...t, id };
+  }
+
+  it("off: the approver may also pay", async () => {
+    const t = await acceptedByPayer(false);
+    expect(ok(await t.workspace(PAYER)).payments[0]).toMatchObject({
+      id: t.id,
+      can: ["schedulePayment"],
+      problemActions: ["closePayment"],
+    });
+    ok(
+      await t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "wire",
+      }),
+    );
+  });
+
+  it("on: the approver is refused in plain words, and may pay again once it is off", async () => {
+    const t = await acceptedByPayer(true);
+    expect(ok(await t.workspace(PAYER)).payments[0]).toMatchObject({
+      can: [],
+      problemActions: [],
+    });
+    const id = await workspaceId(t);
+    const logged = t.documents.operationLog(id).length;
+    expect(
+      await t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "wire",
+      }),
+    ).toEqual({
+      ok: false,
+      error: {
+        code: "SELF_ACTION",
+        message:
+          "Payment must be made by someone other than the approver. You accepted this invoice, so another payment operator has to do this.",
+      },
+    });
+    // Refused before anything is written.
+    expect(t.documents.operationLog(id)).toHaveLength(logged);
+
+    ok(await setPolicies(t, { separateApproverAndPayer: false }));
+    expect(ok(await t.workspace(PAYER)).payments[0].can).toEqual([
+      "schedulePayment",
+    ]);
+  });
+
+  /**
+   * ALICE's invoice, accepted by PAYER, with the policy on and BOB a second
+   * payment operator who did not approve it.
+   */
+  async function withSecondPayer() {
+    const t = await activeTeam();
+    ok(await saveTeam(t, withRoles(BOB, ["contributor", "payments"])));
+    ok(await setPolicies(t, { separateApproverAndPayer: true }));
+    const id = ok(await t.command(ALICE, submitCommand("draft-a:1")))
+      .submission!.id;
+    ok(await t.command(PAYER, { type: "accept", submissionId: id }));
+    return { ...t, id };
+  }
+
+  async function scheduledBy(t: Team, id: string, who: string) {
+    return ok(
+      await t.command(who, {
+        type: "schedulePayment",
+        submissionId: id,
+        processorRef: "wire",
+      }),
+    ).submission!.payments.at(-1)!.id;
+  }
+
+  /** Each payment action, from a status it is allowed in, prepared by BOB. */
+  const PAYMENT_ACTIONS: {
+    name: string;
+    command: (t: Team, id: string) => Promise<Record<string, unknown>>;
+  }[] = [
+    {
+      name: "schedulePayment",
+      command: (_t, id) =>
+        Promise.resolve({
+          type: "schedulePayment",
+          submissionId: id,
+          processorRef: "wire-2",
+        }),
+    },
+    {
+      name: "recordPayment",
+      command: async (t, id) => ({
+        type: "recordPayment",
+        submissionId: id,
+        paymentId: await scheduledBy(t, id, BOB),
+        txRef: "tx-1",
+      }),
+    },
+    {
+      name: "reportPaymentIssue (finance)",
+      command: async (t, id) => ({
+        type: "reportPaymentIssue",
+        submissionId: id,
+        paymentId: await scheduledBy(t, id, BOB),
+        issue: "Bounced",
+      }),
+    },
+    {
+      name: "payAgain",
+      command: async (t, id) => {
+        const paymentId = await scheduledBy(t, id, BOB);
+        ok(
+          await t.command(BOB, {
+            type: "reportPaymentIssue",
+            submissionId: id,
+            paymentId,
+            issue: "Bounced",
+          }),
+        );
+        return { type: "payAgain", submissionId: id };
+      },
+    },
+    {
+      name: "closePayment",
+      command: (_t, id) =>
+        Promise.resolve({
+          type: "closePayment",
+          submissionId: id,
+          reason: "CANCELLED",
+        }),
+    },
+  ];
+
+  it.each(PAYMENT_ACTIONS)(
+    "on: $name is refused for the approver, writes nothing, and another payment operator may do it",
+    async ({ command }) => {
+      const t = await withSecondPayer();
+      const cmd = await command(t, t.id);
+      const id = await workspaceId(t);
+      const logged = t.documents.operationLog(id).length;
+      expect(await t.command(PAYER, cmd)).toEqual({
+        ok: false,
+        error: {
+          code: "SELF_ACTION",
+          message:
+            "Payment must be made by someone other than the approver. You accepted this invoice, so another payment operator has to do this.",
+        },
+      });
+      expect(t.documents.operationLog(id)).toHaveLength(logged);
+      ok(await t.command(BOB, cmd));
+    },
+  );
+
+  it("on: the approver comes from the record, not from the caller's roles now", async () => {
+    const t = await withSecondPayer();
+    // PAYER no longer reviews, so could not accept today; still the approver.
+    ok(
+      await saveTeam(
+        t,
+        withRoles(BOB, ["contributor", "payments"]).map((m) =>
+          m.address === PAYER ? { ...m, roles: ["payments"] } : m,
+        ),
+      ),
+    );
+    expect(ok(await t.workspace(PAYER)).payments[0]).toMatchObject({
+      id: t.id,
+      can: [],
+      problemActions: [],
+    });
+    expect(
+      code(
+        await t.command(PAYER, {
+          type: "schedulePayment",
+          submissionId: t.id,
+          processorRef: "wire",
+        }),
+      ),
+    ).toBe("SELF_ACTION");
+    // Paying again is not approving: BOB, who reopened it, may still pay,
+    // and PAYER is still the approver.
+    const paymentId = await scheduledBy(t, t.id, BOB);
+    ok(
+      await t.command(BOB, {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId,
+        issue: "Bounced",
+      }),
+    );
+    ok(await t.command(BOB, { type: "payAgain", submissionId: t.id }));
+    expect(
+      code(
+        await t.command(PAYER, {
+          type: "schedulePayment",
+          submissionId: t.id,
+          processorRef: "wire",
+        }),
+      ),
+    ).toBe("SELF_ACTION");
+    await scheduledBy(t, t.id, BOB);
+  });
+});
+
+describe("07i: adminRoleChangesNeedAnotherAdmin (ADR 0003)", () => {
+  /** BOB becomes a second administrator. */
+  async function twoAdmins() {
+    const t = await activeTeam();
+    ok(await saveTeam(t, withRoles(BOB, ["admin", "contributor"])));
+    return t;
+  }
+
+  it("off: an administrator may change their own roles", async () => {
+    const t = await twoAdmins();
+    ok(await saveTeam(t, withRoles(ADMIN, ["admin", "reviewer"])));
+    expect(ok(await t.workspace(ADMIN)).me.roles).toEqual([
+      "admin",
+      "reviewer",
+    ]);
+  });
+
+  it("on: refused in plain words; another administrator may do it", async () => {
+    const t = await twoAdmins();
+    ok(await setPolicies(t, { adminRoleChangesNeedAnotherAdmin: true }));
+    const ada = ok(await t.workspace(ADMIN));
+    expect(ada.can).toEqual([
+      "saveDirectory",
+      "setPolicies",
+      "directoryHistory",
+    ]);
+    const mine = withRoles(ADMIN, ["admin", "reviewer"]).map((m) =>
+      m.address === BOB ? { ...m, roles: ["admin", "contributor"] } : m,
+    );
+    expect(await saveTeam(t, mine)).toEqual({
+      ok: false,
+      error: {
+        code: "SELF_ADMIN_CHANGE",
+        message:
+          "Only another administrator can change your roles. Ask another administrator to do it.",
+      },
+    });
+    ok(await saveTeam(t, mine, BOB));
+    expect(ok(await t.workspace(ADMIN)).me.roles).toEqual([
+      "admin",
+      "reviewer",
+    ]);
+    // Other members' roles stay the caller's to change.
+    ok(
+      await saveTeam(
+        t,
+        mine.map((m) =>
+          m.address === ALICE
+            ? { ...m, roles: ["contributor", "reviewer"] }
+            : m,
+        ),
+      ),
+    );
+  });
+});
+
+describe("07i: directory history (A11)", () => {
+  const history = async (
+    t: Team,
+    who = ADMIN,
+    page: { before?: string | null; limit?: number } = {},
+  ) => t.command(who, { type: "directoryHistory", ...page });
+
+  /**
+   * Bootstrap and activation (activeTeam), a refused save and policy change
+   * written straight to the document, a save with a rename, a role change, a
+   * removal and an organization rename, two policy switches with a save
+   * that changes nothing between them.
+   */
+  async function changedTeam() {
+    const t = await activeTeam();
+    const setUpAt = nowIso();
+    const id = await workspaceId(t);
+    advance(1_000);
+    const refused = await t.documents.dispatchWorkspace(
+      id,
+      [
+        BillingWorkspace.actions.saveDirectory({
+          expectedRevision: 1,
+          name: "Stale",
+          members: [{ address: ADMIN, name: "Ada", roles: ["admin"] }],
+          active: true,
+          actor: ADMIN,
+          at: nowIso(),
+        }),
+        BillingWorkspace.actions.setPolicies({
+          expectedRevision: await revisionOf(t),
+          separateApproverAndPayer: true,
+          adminRoleChangesNeedAnotherAdmin: true,
+          actor: ALICE,
+          at: nowIso(),
+        }),
+      ],
+      {},
+    );
+    expect(refused.map((o) => o.kind)).toEqual([
+      "reducer-error",
+      "reducer-error",
+    ]);
+    advance(1_000);
+    const renamedAt = nowIso();
+    ok(
+      await saveTeam(
+        t,
+        TEAM.filter((m) => m.address !== REVIEWER).map((m) =>
+          m.address === BOB
+            ? { ...m, name: "Robert" }
+            : m.address === ALICE
+              ? { ...m, roles: ["reviewer", "contributor"] }
+              : m.address === PAYER
+                ? { ...m, name: "Paula", roles: ["payments"] }
+                : m,
+        ),
+        ADMIN,
+        "Acme Ltd",
+      ),
+    );
+    advance(1_000);
+    const separatedAt = nowIso();
+    ok(await setPolicies(t, { separateApproverAndPayer: true }));
+    advance(1_000);
+    // Saves the directory as it is: not a change.
+    const same = ok(await t.workspace(ADMIN)).directory!;
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: same,
+      }),
+    );
+    advance(1_000);
+    const bothAt = nowIso();
+    ok(
+      await setPolicies(t, {
+        separateApproverAndPayer: true,
+        adminRoleChangesNeedAnotherAdmin: true,
+      }),
+    );
+    return { ...t, setUpAt, renamedAt, separatedAt, bothAt };
+  }
+
+  it("lists who changed what and when, newest first, from applied operations only", async () => {
+    const t = await changedTeam();
+    const page = ok(await history(t)).directoryHistory!;
+    expect(page.nextBefore).toBeNull();
+    const entries = page.entries.map(({ id: _id, ...entry }) => entry);
+    expect(entries).toEqual([
+      {
+        at: t.bothAt,
+        actor: ADMIN,
+        actorName: "Ada Admin",
+        changes: [
+          {
+            kind: "policyChanged",
+            policy: "adminRoleChangesNeedAnotherAdmin",
+            enabled: true,
+          },
+        ],
+      },
+      {
+        at: t.separatedAt,
+        actor: ADMIN,
+        actorName: "Ada Admin",
+        changes: [
+          {
+            kind: "policyChanged",
+            policy: "separateApproverAndPayer",
+            enabled: true,
+          },
+        ],
+      },
+      {
+        at: t.renamedAt,
+        actor: ADMIN,
+        actorName: "Ada Admin",
+        changes: [
+          { kind: "organizationRenamed", before: "Acme", after: "Acme Ltd" },
+          {
+            kind: "rolesChanged",
+            address: ALICE,
+            name: "Alice",
+            added: ["reviewer"],
+            removed: [],
+          },
+          {
+            kind: "memberRenamed",
+            address: BOB,
+            before: "Bob",
+            after: "Robert",
+          },
+          {
+            kind: "memberRenamed",
+            address: PAYER,
+            before: "Paul Payer",
+            after: "Paula",
+          },
+          {
+            kind: "rolesChanged",
+            address: PAYER,
+            name: "Paula",
+            added: [],
+            removed: ["reviewer"],
+          },
+          {
+            kind: "memberRemoved",
+            member: {
+              address: REVIEWER,
+              name: "Rita Reviewer",
+              roles: ["contributor", "reviewer"],
+            },
+          },
+        ],
+      },
+      {
+        at: t.setUpAt,
+        actor: ADMIN,
+        actorName: "Ada Admin",
+        changes: [
+          { kind: "activated" },
+          {
+            kind: "memberAdded",
+            member: { address: ALICE, name: "Alice", roles: ["contributor"] },
+          },
+          {
+            kind: "memberAdded",
+            member: { address: BOB, name: "Bob", roles: ["contributor"] },
+          },
+          {
+            kind: "memberAdded",
+            member: {
+              address: REVIEWER,
+              name: "Rita Reviewer",
+              roles: ["contributor", "reviewer"],
+            },
+          },
+          {
+            kind: "memberAdded",
+            member: {
+              address: PAYER,
+              name: "Paul Payer",
+              roles: ["reviewer", "payments"],
+            },
+          },
+        ],
+      },
+      {
+        at: t.setUpAt,
+        // The host operator is not a member: no wallet, just the role (L6).
+        actor: null,
+        actorName: "Host operator",
+        changes: [
+          { kind: "organizationCreated", name: "Acme" },
+          {
+            kind: "memberAdded",
+            member: { address: ADMIN, name: "Ada Admin", roles: ["admin"] },
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("pages back with `before` and `limit`", async () => {
+    const t = await changedTeam();
+    const all = ok(await history(t)).directoryHistory!.entries;
+    const seen: DirectoryHistoryEntry[] = [];
+    let before: string | null = null;
+    for (let pages = 0; pages < 5; pages++) {
+      const page: DirectoryHistoryPage = ok(
+        await history(t, ADMIN, { before, limit: 2 }),
+      ).directoryHistory!;
+      expect(page.entries.length).toBeLessThanOrEqual(2);
+      seen.push(...page.entries);
+      before = page.nextBefore;
+      if (before === null) break;
+    }
+    expect(seen).toEqual(all);
+    expect(all).toHaveLength(5);
+  });
+
+  it("is for administrators only", async () => {
+    const t = await changedTeam();
+    for (const who of [ALICE, BOB, PAYER, OPERATOR]) {
+      expect(await history(t, who)).toEqual({
+        ok: false,
+        error: {
+          code: "FORBIDDEN",
+          message: "Only an administrator can see the change history.",
+        },
+      });
+    }
+    // Nor does any member's workspace carry it.
+    expect(JSON.stringify(ok(await t.workspace(ALICE)))).not.toContain(
+      "Rita Reviewer",
+    );
+  });
+
+  it("validates paging input", async () => {
+    const t = await activeTeam();
+    for (const [page, field] of [
+      [{ limit: 0 }, "limit"],
+      [{ limit: 201 }, "limit"],
+      [{ before: 5 }, "before"],
+    ] as const) {
+      expect(
+        await t.command(ADMIN, { type: "directoryHistory", ...page }),
+      ).toMatchObject({ ok: false, error: { code: "INVALID_INPUT", field } });
+    }
+  });
+
+  it("fails closed when the operations do not add up to the stored directory", async () => {
+    const t = await activeTeam();
+    t.documents.tamperState(await workspaceId(t), (state) => {
+      state.members[0].name = "Mallory";
+    });
+    expect(code(await history(t))).toBe("UNAVAILABLE");
+  });
+
+  it("counts a reshuffled operation once, where its later copy stands", async () => {
+    const t = await changedTeam();
+    const id = await workspaceId(t);
+    const state = t.documents.workspaceState(id)!;
+    const { operations } = await t.documents.readDirectoryOperations(
+      id,
+      {},
+      HISTORY_OPERATIONS_MAX,
+    );
+    const last = operations.at(-1)!;
+    const moved = { ...last, index: last.index + 100 };
+    const once = directoryHistory(operations, state)!;
+    const twice = directoryHistory([...operations, moved], state)!;
+    // Entry ids are operation ids, so a reshuffle keeps them (L4).
+    expect(twice.map((e) => e.id)).toEqual(once.map((e) => e.id));
+    // Without the reshuffle rule the second copy would not replay.
+    expect(
+      directoryHistory([...operations, { ...moved, id: "other" }], state),
+    ).toBeNull();
+  });
+
+  it("does not depend on the key order of the stored state (jsonb on the host)", async () => {
+    const t = await changedTeam();
+    const id = await workspaceId(t);
+    const state = t.documents.workspaceState(id)!;
+    const { operations } = await t.documents.readDirectoryOperations(
+      id,
+      {},
+      HISTORY_OPERATIONS_MAX,
+    );
+    const reordered = {
+      ...state,
+      members: state.members.map(({ roles, name, address }) => ({
+        roles,
+        name,
+        address,
+      })),
+      policies: {
+        updatedBy: state.policies.updatedBy,
+        updatedAt: state.policies.updatedAt,
+        adminRoleChangesNeedAnotherAdmin:
+          state.policies.adminRoleChangesNeedAnotherAdmin,
+        separateApproverAndPayer: state.policies.separateApproverAndPayer,
+      },
+    };
+    expect(directoryHistory(operations, reordered)).toEqual(
+      directoryHistory(operations, state),
+    );
+    expect(directoryHistory(operations, reordered)).not.toBeNull();
+  });
+
+  it("records a policy switched off and on, and the change made in between, each with its actor (L1)", async () => {
+    const t = await activeTeam();
+    ok(await setPolicies(t, { adminRoleChangesNeedAnotherAdmin: true }));
+    advance(1_000);
+    const offAt = nowIso();
+    ok(await setPolicies(t, { adminRoleChangesNeedAnotherAdmin: false }));
+    advance(1_000);
+    const ownAt = nowIso();
+    ok(await saveTeam(t, withRoles(ADMIN, ["admin", "reviewer"])));
+    advance(1_000);
+    const onAt = nowIso();
+    ok(await setPolicies(t, { adminRoleChangesNeedAnotherAdmin: true }));
+    const [on, own, off] = ok(await history(t)).directoryHistory!.entries;
+    expect([on, own, off].map(({ id: _id, ...entry }) => entry)).toEqual([
+      {
+        at: onAt,
+        actor: ADMIN,
+        actorName: "Ada Admin",
+        changes: [
+          {
+            kind: "policyChanged",
+            policy: "adminRoleChangesNeedAnotherAdmin",
+            enabled: true,
+          },
+        ],
+      },
+      {
+        at: ownAt,
+        actor: ADMIN,
+        actorName: "Ada Admin",
+        changes: [
+          {
+            kind: "rolesChanged",
+            address: ADMIN,
+            name: "Ada Admin",
+            added: ["reviewer"],
+            removed: [],
+          },
+        ],
+      },
+      {
+        at: offAt,
+        actor: ADMIN,
+        actorName: "Ada Admin",
+        changes: [
+          {
+            kind: "policyChanged",
+            policy: "adminRoleChangesNeedAnotherAdmin",
+            enabled: false,
+          },
+        ],
+      },
+    ]);
+  });
+
+  it("never shows the host operator's wallet (L6)", async () => {
+    const t = await changedTeam();
+    const page = ok(await history(t)).directoryHistory!;
+    expect(JSON.stringify(page)).not.toContain(OPERATOR);
+    expect(page.entries.at(-1)).toMatchObject({
+      actor: null,
+      actorName: "Host operator",
+    });
+  });
+
+  it("refuses a `before` that names no entry (L4)", async () => {
+    const t = await changedTeam();
+    expect(await history(t, ADMIN, { before: "no-such-entry" })).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "before" },
+    });
+  });
+
+  /** Counts the operation reads; `during` runs before each read is answered. */
+  function countReads(t: Team, during?: () => Promise<void>) {
+    const read = t.documents.readDirectoryOperations.bind(t.documents);
+    const counter = { reads: 0 };
+    t.documents.readDirectoryOperations = async (...args) => {
+      counter.reads++;
+      await during?.();
+      return read(...args);
+    };
+    return counter;
+  }
+
+  it("reads and replays the operations once per directory revision (M2)", async () => {
+    const t = await changedTeam();
+    const counter = countReads(t);
+    const all = ok(await history(t)).directoryHistory!;
+    ok(await history(t, ADMIN, { limit: 2 }));
+    ok(await history(t, ADMIN, { before: all.entries[1].id, limit: 2 }));
+    expect(counter.reads).toBe(1);
+    // Anything else in the workspace leaves the cache alone.
+    ok(await t.command(ALICE, submitCommand("draft-a:1")));
+    ok(await history(t));
+    expect(counter.reads).toBe(1);
+    // A directory change is read on the next call.
+    advance(1_000);
+    ok(await setPolicies(t, {}));
+    const after = ok(await history(t)).directoryHistory!;
+    expect(counter.reads).toBe(2);
+    expect(after.entries[0].changes).toEqual([
+      {
+        kind: "policyChanged",
+        policy: "separateApproverAndPayer",
+        enabled: false,
+      },
+      {
+        kind: "policyChanged",
+        policy: "adminRoleChangesNeedAnotherAdmin",
+        enabled: false,
+      },
+    ]);
+    expect(after.entries.slice(1)).toEqual(all.entries);
+  });
+
+  it("retries once when a change lands while it reads, without an alarm (L2)", async () => {
+    const unexpected: unknown[] = [];
+    const t = await activeTeam(undefined, DRIVE, {
+      onUnexpected: (error) => unexpected.push(error),
+    });
+    let landed = false;
+    const counter = countReads(t, async () => {
+      if (landed) return;
+      landed = true;
+      ok(await setPolicies(t, { separateApproverAndPayer: true }));
+    });
+    const page = ok(await history(t)).directoryHistory!;
+    expect(counter.reads).toBe(2);
+    expect(page.entries[0].changes).toEqual([
+      {
+        kind: "policyChanged",
+        policy: "separateApproverAndPayer",
+        enabled: true,
+      },
+    ]);
+    expect(unexpected).toEqual([]);
+  });
+
+  it("answers UNAVAILABLE when changes keep landing while it reads", async () => {
+    const t = await activeTeam();
+    let on = false;
+    const counter = countReads(t, async () => {
+      on = !on;
+      ok(await setPolicies(t, { separateApproverAndPayer: on }));
+    });
+    expect(code(await history(t))).toBe("UNAVAILABLE");
+    expect(counter.reads).toBe(2);
+  });
+
+  it("says so when the history is too long to show (L3)", async () => {
+    const unexpected: unknown[] = [];
+    const t = await activeTeam(undefined, DRIVE, {
+      onUnexpected: (error) => unexpected.push(error),
+    });
+    t.documents.readDirectoryOperations = () =>
+      Promise.resolve({ operations: [], complete: false });
+    expect(await history(t)).toEqual({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message:
+          "The change history is too long to show here. Ask the operator for it.",
+      },
+    });
+    expect(unexpected).toHaveLength(1);
+  });
+
+  it("needs an organization", async () => {
+    const t = setup();
+    expect(code(await t.command(OPERATOR, { type: "directoryHistory" }))).toBe(
+      "INVALID_STATE",
+    );
+  });
+});

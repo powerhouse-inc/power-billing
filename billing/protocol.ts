@@ -133,6 +133,115 @@ export type Workspace = {
   decided?: SubmissionSummary[];
   /** Server time, ISO 8601. */
   serverTime: string;
+  /**
+   * Added 2026-12-16 (07i; ADR 0002, 0003): the organization's two policies,
+   * read-only for every member (any role); null for anyone else and while
+   * `unconfigured`. Only administrators change them, with `setPolicies`.
+   * Absent from older servers.
+   */
+  policies?: Policies | null;
+  /**
+   * Added 2026-12-16 (07i): the server's prediction of the workspace-level
+   * commands the caller may run now (see `WorkspaceAbility`). The server
+   * still checks every command. Absent from older servers.
+   */
+  can?: WorkspaceAbility[];
+};
+
+/**
+ * Added 2026-12-16 (07i; ADR 0002, 0003). Both start false. The workspace
+ * records who changed them last and when; administrators read that in
+ * `directoryHistory`.
+ */
+export type Policies = {
+  /**
+   * ADR 0002, "Payment must be made by someone other than the approver".
+   * When true, the member who accepted an invoice cannot schedule, record,
+   * report a problem with, pay again or close its payment (`SELF_ACTION`).
+   */
+  separateApproverAndPayer: boolean;
+  /**
+   * ADR 0003, "Only another admin can change your roles". When true, an
+   * administrator's change to their own roles is refused
+   * (`SELF_ADMIN_CHANGE`).
+   */
+  adminRoleChangesNeedAnotherAdmin: boolean;
+};
+
+export type PolicyName = keyof Policies;
+
+/**
+ * Added 2026-12-16 (07i). `saveDirectory`, `setPolicies`,
+ * `directoryHistory`: administrators while the phase is `setup` or `active`.
+ * `changeOwnRoles`: an administrator who may change their own non-admin
+ * roles in `saveDirectory` (absent while `adminRoleChangesNeedAnotherAdmin`
+ * is on; nobody may drop their own administrator role either way).
+ */
+export type WorkspaceAbility =
+  | "saveDirectory"
+  | "setPolicies"
+  | "directoryHistory"
+  | "changeOwnRoles";
+
+/**
+ * Added 2026-12-16 (07i, A11): one change in a directory history entry.
+ * `member` is the member as listed right before a removal or right after an
+ * addition.
+ */
+export type DirectoryChange =
+  | { kind: "organizationCreated"; name: string }
+  | { kind: "organizationRenamed"; before: string; after: string }
+  | { kind: "activated" }
+  | { kind: "memberAdded"; member: Member }
+  | { kind: "memberRemoved"; member: Member }
+  | {
+      kind: "memberRenamed";
+      address: Address;
+      before: string;
+      after: string;
+    }
+  | {
+      kind: "rolesChanged";
+      address: Address;
+      /** The member's name after the change. */
+      name: string;
+      added: Role[];
+      removed: Role[];
+    }
+  | { kind: "policyChanged"; policy: PolicyName; enabled: boolean };
+
+/**
+ * Added 2026-12-16 (07i, A11): one applied setup, `saveDirectory` or
+ * `setPolicies`, with what it changed. Refused commands and saves that
+ * changed nothing are not listed.
+ */
+export type DirectoryHistoryEntry = {
+  /**
+   * Opaque: the id of the operation that made the change, so it stays the
+   * same when the host reshuffles its stream. Pass as `before` to page back.
+   */
+  id: string;
+  /** Server time of the change, ISO 8601. */
+  at: string;
+  /**
+   * Who made it: a member's address, or null when the actor was not a
+   * member (the host operator who set Billing up). The operator's wallet is
+   * not shown.
+   */
+  actor: Address | null;
+  /**
+   * The actor's name in the directory right after the change (right before
+   * it when the change removed them), or "Host operator" when `actor` is null.
+   */
+  actorName: string;
+  changes: DirectoryChange[];
+};
+
+/** Added 2026-12-16 (07i): newest first. */
+export type DirectoryHistoryPage = {
+  entries: DirectoryHistoryEntry[];
+  /** Pass as `before` for the next (older) page; null when there is none. */
+  nextBefore: string | null;
 };
 
 // ---------------------------------------------------------------------------
@@ -226,6 +335,12 @@ export type SubmissionSummary = {
    * version.
    */
   returned?: { reason: string; byYou: boolean } | null;
+  /**
+   * Added 2026-12-16 (07k): why finance closed the payment, so the Closed
+   * list can show it without opening each invoice. Null unless the status is
+   * PAYMENTCLOSED; `payAgain` clears it. Absent from older servers.
+   */
+  closureReason?: ClosureReason | null;
 };
 
 /** Added 2026-12-15 (ADR 0004). */
@@ -263,6 +378,12 @@ export type HistoryEntry = {
    * `PAYMENT_ISSUE` (with the closure reason in `detail`).
    */
   kind?: HistoryKind;
+  /**
+   * Added 2026-12-16 (07k): on a `REJECTED` entry only, true when it was a
+   * final rejection ("Rejected for good"), false when it was returned for
+   * correction. Absent on every other entry, and from older servers.
+   */
+  final?: boolean;
 };
 
 /** Added 2026-12-15 (ADR 0004): every history event, including the payment-problem ones. */
@@ -450,7 +571,25 @@ export type Command =
    * ACCEPTED, PAYMENTSCHEDULED or PAYMENTISSUE: closes the payment with a
    * reason. `payAgain` reopens it.
    */
-  | { type: "closePayment"; submissionId: string; reason: ClosureReason };
+  | { type: "closePayment"; submissionId: string; reason: ClosureReason }
+  /**
+   * Added 2026-12-16 (07i; ADR 0002, 0003). Administrator only, phase
+   * `setup` or `active`. Sets both policies at once. `revision` is the
+   * directory revision you read (`directory.revision`); a stale one gets
+   * `STALE_REVISION`, and an accepted change increments it. The server
+   * records the caller and its own time.
+   */
+  | { type: "setPolicies"; revision: number; policies: Policies }
+  /**
+   * Added 2026-12-16 (07i, A11). Administrator only: the directory's change
+   * history, newest first, `limit` entries (default 50, 1–200) older than
+   * `before` (an entry id). Returns `directoryHistory`.
+   */
+  | {
+      type: "directoryHistory";
+      before?: string | null;
+      limit?: number | null;
+    };
 
 export type CommandType = Command["type"];
 
@@ -460,6 +599,8 @@ export type CommandOutput = {
   submission?: SubmissionDetail;
   /** `submit` only: true when an earlier identical submission was returned. */
   duplicate?: boolean;
+  /** Added 2026-12-16 (07i): `directoryHistory` only. */
+  directoryHistory?: DirectoryHistoryPage;
 };
 
 // ---------------------------------------------------------------------------

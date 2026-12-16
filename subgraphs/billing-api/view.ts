@@ -5,6 +5,7 @@
  */
 import {
   BILLING_PROTOCOL_VERSION,
+  type ClosureReason,
   type Evidence,
   type HistoryAction,
   type HistoryEntry,
@@ -18,6 +19,7 @@ import {
   type SubmissionStatus,
   type SubmissionSummary,
   type Workspace,
+  type WorkspaceAbility,
 } from "../../billing/protocol.js";
 import type { WorkspaceState } from "./documents.js";
 import type { InvoiceState } from "./invoice.js";
@@ -201,6 +203,26 @@ export function evidenceOf(s: SubmissionRecord): Evidence[] {
   );
 }
 
+const CLOSURE_REASONS: readonly string[] = [
+  "UNDERPAID",
+  "OVERPAID",
+  "CANCELLED",
+] satisfies readonly ClosureReason[];
+
+/**
+ * Why finance closed the payment, from the PAYMENT_CLOSED event that closed
+ * it (its detail is the invoice's closure reason); null unless closed.
+ */
+function closureReasonOf(s: SubmissionRecord): ClosureReason | null {
+  if (s.status !== "PAYMENTCLOSED") return null;
+  const detail = s.events.findLast(
+    (e) => e.action === "PAYMENT_CLOSED",
+  )?.detail;
+  return detail && CLOSURE_REASONS.includes(detail)
+    ? (detail as ClosureReason)
+    : null;
+}
+
 export function summary(
   viewer: Viewer,
   ws: WorkspaceState,
@@ -244,6 +266,7 @@ export function summary(
           byYou: returned.by.toLowerCase() === viewer.address,
         }
       : null,
+    closureReason: closureReasonOf(s),
   };
 }
 
@@ -251,6 +274,8 @@ function history(
   members: readonly Member[],
   s: SubmissionRecord,
 ): HistoryEntry[] {
+  // A submission is rejected at most once (REJECT only leaves ISSUED), so
+  // its rejection says whether that event was final.
   return s.events.map((e) => ({
     at: e.at,
     actor: e.actor,
@@ -259,6 +284,7 @@ function history(
     kind: e.action,
     detail: e.detail ?? null,
     status: e.status,
+    ...(e.action === "REJECTED" ? { final: s.rejection?.final ?? false } : {}),
   }));
 }
 
@@ -404,5 +430,30 @@ export function workspaceView(
         )
       : [],
     serverTime: viewer.now.toISOString(),
+    // 07i: every member reads the policies; nobody else (ADR 0002, 0003).
+    policies:
+      organization && ws && member
+        ? {
+            separateApproverAndPayer: ws.policies.separateApproverAndPayer,
+            adminRoleChangesNeedAnotherAdmin:
+              ws.policies.adminRoleChangesNeedAnotherAdmin,
+          }
+        : null,
+    can: organization && ws ? workspaceAbilities(viewer, ws) : [],
   };
+}
+
+/** What an administrator may do to the workspace itself (07i). */
+function workspaceAbilities(
+  viewer: Viewer,
+  ws: WorkspaceState,
+): WorkspaceAbility[] {
+  if (!has(viewer, "admin")) return [];
+  const out: WorkspaceAbility[] = [
+    "saveDirectory",
+    "setPolicies",
+    "directoryHistory",
+  ];
+  if (!ws.policies.adminRoleChangesNeedAnotherAdmin) out.push("changeOwnRoles");
+  return out;
 }

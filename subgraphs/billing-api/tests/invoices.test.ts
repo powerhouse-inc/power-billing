@@ -506,6 +506,30 @@ describe("A2: payment problems (ADR 0004)", () => {
     ]);
   });
 
+  it("a closed payment's summary carries its closure reason; others carry null (07k gap)", async () => {
+    const t = await submitted();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    expect(ok(await t.workspace(PAYER)).payments[0].closureReason).toBeNull();
+    ok(
+      await t.command(PAYER, {
+        type: "closePayment",
+        submissionId: t.id,
+        reason: "UNDERPAID",
+      }),
+    );
+    expect(ok(await t.workspace(PAYER)).closedPayments?.[0]).toMatchObject({
+      id: t.id,
+      status: "PAYMENTCLOSED",
+      closureReason: "UNDERPAID",
+    });
+    expect(ok(await t.workspace(ALICE)).mine[0].closureReason).toBe(
+      "UNDERPAID",
+    );
+    // Paying again reopens it: no reason any more.
+    ok(await t.command(PAYER, { type: "payAgain", submissionId: t.id }));
+    expect(ok(await t.workspace(PAYER)).payments[0].closureReason).toBeNull();
+  });
+
   it("the owner reports a problem once the payment was sent, next to confirming", async () => {
     const t = await submitted();
     ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
@@ -631,6 +655,25 @@ describe("A3: reviewers keep read on what they decided (ADR 0006)", () => {
 });
 
 describe("A4: second review (ADR 0007)", () => {
+  it.each([false, true])(
+    "marks a REJECTED history entry final: %s, and no other entry (07k gap)",
+    async (final) => {
+      const t = await submitted();
+      const out = ok(
+        await t.command(REVIEWER, {
+          type: "reject",
+          submissionId: t.id,
+          reason: "Wrong rate",
+          final,
+        }),
+      ).submission!;
+      expect(out.history.map((e) => [e.action, e.final])).toEqual([
+        ["SUBMITTED", undefined],
+        ["REJECTED", final],
+      ]);
+    },
+  );
+
   it("requires a one-line change note on a correction, and only there", async () => {
     const t = await submitted();
     ok(

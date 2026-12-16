@@ -107,6 +107,8 @@ function adapter(
     attachment?: () => Promise<{ status: string }>;
     /** The host key's did, K's did and K's address, by default (07f M2). */
     refusedSubjects?: (string | null | undefined)[] | Error;
+    /** A workspace's operations as `getOperations` pages them (07i). */
+    operations?: Map<string, Record<string, unknown>[][]>;
   } = {},
 ) {
   const calls: string[] = [];
@@ -149,6 +151,23 @@ function adapter(
       return document
         ? Promise.resolve(document)
         : Promise.reject(new Error("not found"));
+    },
+    getOperations: (
+      id: string,
+      view: unknown,
+      filter: unknown,
+      paging?: { cursor: string; limit: number },
+    ) => {
+      calls.push(
+        `getOperations view=${JSON.stringify(view)} filter=${JSON.stringify(filter)} paging=${JSON.stringify(paging ?? null)}`,
+      );
+      const pages = options.operations?.get(id) ?? [[]];
+      const index = paging ? Number(paging.cursor) : 0;
+      return Promise.resolve({
+        results: pages[index],
+        options: { cursor: String(index), limit: 2 },
+        ...(index + 1 < pages.length ? { nextCursor: String(index + 1) } : {}),
+      });
     },
   });
   const drives = recorder<
@@ -626,6 +645,53 @@ describe("Switchboard adapter: readers (07e)", () => {
       "inv-1",
       "inv-2",
     ]);
+  });
+
+  it("reads a workspace's directory operations page by page through the request's read client (07i)", async () => {
+    const op = (index: number, type: string, extra = {}) => ({
+      id: `op-${index}`,
+      index,
+      skip: 0,
+      timestampUtcMs: "2026-12-01T10:00:00.000Z",
+      hash: "h",
+      action: { id: `a-${index}`, type, input: { n: index }, scope: "global" },
+      ...extra,
+    });
+    const { port, calls } = adapter({
+      operations: new Map([
+        [
+          "ws-1",
+          [
+            [op(0, "BOOTSTRAP"), op(3, "SAVE_DIRECTORY", { error: "STALE" })],
+            [
+              op(5, "SET_POLICIES", { deniedReason: "no" }),
+              op(9, "SET_POLICIES"),
+            ],
+          ],
+        ],
+      ]),
+    });
+    const read = await port.readDirectoryOperations("ws-1", {}, 10);
+    expect(read.complete).toBe(true);
+    expect(
+      read.operations.map((o) => [o.id, o.index, o.action.type, o.failed]),
+    ).toEqual([
+      ["op-0", 0, "BOOTSTRAP", false],
+      ["op-3", 3, "SAVE_DIRECTORY", true],
+      ["op-5", 5, "SET_POLICIES", true],
+      ["op-9", 9, "SET_POLICIES", false],
+    ]);
+    const view = JSON.stringify({ branch: "main", scopes: ["global"] });
+    const filter = JSON.stringify({
+      actionTypes: ["BOOTSTRAP", "SAVE_DIRECTORY", "SET_POLICIES"],
+    });
+    expect(calls.filter((call) => call.startsWith("getOperations "))).toEqual([
+      `getOperations view=${view} filter=${filter} paging=${JSON.stringify({ cursor: "0", limit: 11 })}`,
+      `getOperations view=${view} filter=${filter} paging=${JSON.stringify({ cursor: "1", limit: 2 })}`,
+    ]);
+    // Over the cap it stops reading and says so.
+    const capped = await port.readDirectoryOperations("ws-1", {}, 1);
+    expect(capped.complete).toBe(false);
   });
 
   it("lists the app drives a trusted key bootstrapped, from the index", async () => {

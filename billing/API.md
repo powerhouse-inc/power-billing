@@ -40,24 +40,24 @@ Then `{ok:false,error:{code,message,field?}}`: `message` is safe to show. `field
 
 **FORBIDDEN depends on the call.** From `billingWorkspace` it means the caller can't read this drive: clear the workspace. From `billingCommand` it usually means "your role can't do this" (or a role changed meanwhile): keep the workspace, show the message, and refetch `billingWorkspace`, which decides whether access is really gone. A failed command never returns a workspace.
 
-| code                           | UI                                                                                                                                                |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| UNAUTHENTICATED                | Prompt Renown sign-in                                                                                                                             |
-| FORBIDDEN                      | "No access to this drive" or "your role can't do this". Don't retry                                                                               |
-| NOT_FOUND                      | The submission is gone or not visible to you. Reload                                                                                              |
-| STALE_REVISION                 | The directory changed. Reload and re-apply                                                                                                        |
-| LAST_ADMIN / SELF_ADMIN_CHANGE | Same rules as access.tsx: "Keep at least one administrator" or "Another administrator must change your administrator access"                      |
-| SETUP_INCOMPLETE               | Activation refused. Show `message`, which matches access.tsx's amber callout                                                                      |
-| NOT_ACTIVE                     | Billing isn't active yet                                                                                                                          |
-| ALREADY_CONFIGURED             | Reload. Someone finished setup first                                                                                                              |
-| SELF_ACTION                    | "Nobody can approve or pay their own invoice"                                                                                                     |
-| IDEMPOTENCY_CONFLICT           | This draft revision was already submitted with other content. Bump the revision key                                                               |
-| DUPLICATE_INVOICE              | This number is live, was finally rejected, or was returned (then resubmit it only as the replacement of the returned submission, with `replaces`) |
-| PAY_AFTER_NOT_REACHED          | Show `payAfter`                                                                                                                                   |
-| LIMIT_REACHED                  | Added in F1. The contributor already has 50 submissions waiting for review. Show the message; no retry                                            |
-| INVALID_STATE                  | The status changed or the invoice model refused the change. Reload                                                                                |
-| INVALID_INPUT                  | Show the message at `field`                                                                                                                       |
-| UNAVAILABLE                    | Retry later                                                                                                                                       |
+| code                           | UI                                                                                                                                                                                |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| UNAUTHENTICATED                | Prompt Renown sign-in                                                                                                                                                             |
+| FORBIDDEN                      | "No access to this drive" or "your role can't do this". Don't retry                                                                                                               |
+| NOT_FOUND                      | The submission is gone or not visible to you. Reload                                                                                                                              |
+| STALE_REVISION                 | The directory or the policies changed (they share `directory.revision`). Reload and re-apply                                                                                      |
+| LAST_ADMIN / SELF_ADMIN_CHANGE | Same rules as access.tsx: "Keep at least one administrator" or "Another administrator must change your administrator access". Since 07i also the ADR 0003 refusal; show `message` |
+| SETUP_INCOMPLETE               | Activation refused. Show `message`, which matches access.tsx's amber callout                                                                                                      |
+| NOT_ACTIVE                     | Billing isn't active yet                                                                                                                                                          |
+| ALREADY_CONFIGURED             | Reload. Someone finished setup first                                                                                                                                              |
+| SELF_ACTION                    | "Nobody can approve or pay their own invoice", or since 07i the ADR 0002 refusal of the approver. Show `message`                                                                  |
+| IDEMPOTENCY_CONFLICT           | This draft revision was already submitted with other content. Bump the revision key                                                                                               |
+| DUPLICATE_INVOICE              | This number is live, was finally rejected, or was returned (then resubmit it only as the replacement of the returned submission, with `replaces`)                                 |
+| PAY_AFTER_NOT_REACHED          | Show `payAfter`                                                                                                                                                                   |
+| LIMIT_REACHED                  | Added in F1. The contributor already has 50 submissions waiting for review. Show the message; no retry                                                                            |
+| INVALID_STATE                  | The status changed or the invoice model refused the change. Reload                                                                                                                |
+| INVALID_INPUT                  | Show the message at `field`                                                                                                                                                       |
+| UNAVAILABLE                    | Retry later                                                                                                                                                                       |
 
 ## 4. Mapping to `design-system/access.tsx`
 
@@ -67,6 +67,24 @@ Then `{ok:false,error:{code,message,field?}}`: `message` is safe to show. `field
 - The administrator role alone sees no invoices: `mine`, `review` and `payments` stay empty unless the person holds other roles.
 - `summary.can` is the server's prediction of what the caller may do. The server still checks every command.
 - Each command returns the updated `workspace`, so replace your cached copy with it. The submission commands also return `submission`: the state the caller just produced, even when it has now left their queue.
+
+## 4a. Policies and directory history (added 2026-12-16, ticket 07i)
+
+ADR 0002, ADR 0003 and design 07 Amendments A1 and A11. Additive: older servers send neither field and refuse both commands with `INVALID_INPUT` on `command.type`.
+
+- `workspace.policies` = `{ separateApproverAndPayer, adminRoleChangesNeedAnotherAdmin }`, both false until an administrator turns them on. Every member reads it (any role); everyone else gets `null`. Show it read-only to members.
+- `workspace.can` predicts the workspace commands: `saveDirectory`, `setPolicies`, `directoryHistory` for administrators (setup or active), plus `changeOwnRoles` while `adminRoleChangesNeedAnotherAdmin` is off. Empty for everyone else. Use it to enable the settings toggles and the "Changes" list, and to lock your own role checkboxes.
+- `{type:"setPolicies", revision, policies:{separateApproverAndPayer, adminRoleChangesNeedAnotherAdmin}}`. Send both values and `directory.revision` as you read it; an accepted change increments it. Errors: `FORBIDDEN` "Only an administrator can change these settings."; `STALE_REVISION` "Settings or access changed since you loaded them. Reload and try again."; `INVALID_INPUT` on `policies.<name>` or `revision`; `INVALID_STATE` before setup. The server records the caller and its own time.
+- `{type:"directoryHistory", before?, limit?}` returns `directoryHistory: { entries, nextBefore }`, newest first, `limit` 1 to 200 (default 50). Pass `nextBefore` as `before` for older entries; it is null on the last page. A `before` that names no entry gets `INVALID_INPUT` on `before`. Each entry has `{ id, at, actor, actorName, changes[] }`. `id` is the id of the operation that made the change, so it stays the same if the host reshuffles its stream. `actor` is the member's address, or `null` when the actor was not a member: the host operator who set Billing up, shown as `actorName` "Host operator" (the operator's wallet is not shown). `actorName` is otherwise the member's name right after the change. `changes[].kind` is one of `organizationCreated`, `organizationRenamed`, `activated`, `memberAdded`, `memberRemoved`, `memberRenamed`, `rolesChanged` (`added`, `removed`) or `policyChanged` (`policy`, `enabled`). Every switch is its own entry, so a policy turned off and on again shows as two `policyChanged` entries (`enabled: false`, then `true`) with their actor and time, and any change made in between sits between them. Administrators only: anyone else gets `FORBIDDEN` "Only an administrator can see the change history.". It returns `UNAVAILABLE` "The change history cannot be shown right now. Try again later, or ask the operator." when the operations do not replay to the stored directory, and `UNAVAILABLE` "The change history is too long to show here. Ask the operator for it." when there are more than 10,000 of them.
+- How it is built: the server reads the workspace document's `BOOTSTRAP`, `SAVE_DIRECTORY` and `SET_POLICIES` operations through the request's reactor read client (`IReactorReadClient.getOperations`, filtered by `actionTypes`, in one page of up to 10,001). It replays the applied ones through the Billing Workspace reducer and diffs consecutive states. Refused and denied operations are not changes, and neither is a save that changed nothing. If an operation was reshuffled, its later copy counts. The result is kept per workspace until the directory changes (its `revision` and contents), so paging and repeat calls read nothing more. If an administrator's change lands while the operations are read, the server reads once more before answering `UNAVAILABLE`.
+- Refusal copy (show `message` as sent): ADR 0002 gives `SELF_ACTION` "Payment must be made by someone other than the approver. You accepted this invoice, so another payment operator has to do this." It applies to `schedulePayment`, `recordPayment`, finance's `reportPaymentIssue`, `payAgain` and `closePayment`, and those actions are left out of `can` and `problemActions`. ADR 0003 gives `SELF_ADMIN_CHANGE` "Only another administrator can change your roles. Ask another administrator to do it." In a race the reducer may refuse first with the shorter "Payment must be made by someone other than the approver." or "Access changed since you loaded it. Reload and try again.".
+
+## 4b. Rejections and closed payments in lists (added 2026-12-16, ticket 07k)
+
+Additive; older servers send neither field.
+
+- `history[].final` is set on `REJECTED` entries only: `true` for a final rejection ("Rejected for good"), `false` for a return for correction. Every other entry leaves it out.
+- `SubmissionSummary.closureReason` (`UNDERPAID`, `OVERPAID` or `CANCELLED`) is set on a summary whose status is `PAYMENTCLOSED`, so `closedPayments` rows can show the reason without opening the invoice. It is `null` otherwise, and `payAgain` clears it. `getSubmission` keeps returning the invoice document's own `closureReason`.
 
 ## 5. Submission notes for the client
 

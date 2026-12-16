@@ -59,6 +59,31 @@ export type WorkspaceLookup =
       reason: "SIGNER_MISSING" | "INDEX_NOT_READY" | "INDEX_CATCHING_UP";
     };
 
+/**
+ * One stored workspace operation of the directory's types (07i). `failed`:
+ * the reducer refused it or authorization denied it, so it changed nothing.
+ * `index` orders the stream on this host.
+ */
+export type DirectoryOperation = {
+  id: string;
+  index: number;
+  action: WorkspaceAction;
+  failed: boolean;
+};
+
+/** `complete` is false when the stream holds more than the cap asked for. */
+export type DirectoryOperationsRead = {
+  operations: DirectoryOperation[];
+  complete: boolean;
+};
+
+/** The action types the directory history is built from (A11), BOOTSTRAP as its start. */
+export const DIRECTORY_ACTION_TYPES = [
+  "BOOTSTRAP",
+  "SAVE_DIRECTORY",
+  "SET_POLICIES",
+] as const;
+
 export type ActionOutcome =
   | { kind: "applied" }
   | { kind: "reducer-error"; message: string; code?: string }
@@ -89,6 +114,17 @@ export interface BillingDocuments {
     workspaceId: string,
     request: BillingRequest,
   ): Promise<WorkspaceState>;
+
+  /**
+   * The workspace's BOOTSTRAP, SAVE_DIRECTORY and SET_POLICIES operations on
+   * branch `main`, oldest first, read as `readWorkspace` reads (07i). Stops
+   * after `max` operations with `complete: false`.
+   */
+  readDirectoryOperations(
+    workspaceId: string,
+    request: BillingRequest,
+    max: number,
+  ): Promise<DirectoryOperationsRead>;
 
   /**
    * Dispatches actions to a Billing Workspace document on branch `main`,
@@ -478,7 +514,10 @@ export type SwitchboardDocumentsDeps = {
     "get" | "getIncomingRelationships" | "getOutgoingRelationshipEdges"
   >;
   clientsOf: (request: BillingRequest) => {
-    readonly read: Pick<IReactorReadClient, "get" | "newDocument">;
+    readonly read: Pick<
+      IReactorReadClient,
+      "get" | "newDocument" | "getOperations"
+    >;
     readonly write: {
       create: IReactorWriteClient["create"];
       execute: IReactorWriteClient["execute"];
@@ -620,6 +659,47 @@ export function createSwitchboardDocuments(
         );
       }
       return document.state.global;
+    },
+
+    async readDirectoryOperations(workspaceId, request, max) {
+      // IReactorReadClient.getOperations (reactor dist/index-lyCdMyla.d.ts:6245;
+      // client gate and paging dist/index.js:1722-1741): the request's read
+      // client, gated as `get` is; one scope, so a plain cursor. The filter
+      // is OperationFilter.actionTypes (index-lyCdMyla.d.ts:1259-1268).
+      // Every page re-resolves the id and re-reads the whole document for
+      // that gate (index.js:1724-1726), so ask for the cap plus one in one
+      // page: the store sets no ceiling on `limit` (Reactor.getOperations,
+      // index.js:14752-14774, into operationStore.getSince,
+      // forwarding-logger-B7Su3_NT.js:2589-2610, LIMIT limit + 1, paged by
+      // paginateRows :2295-2314). The loop stays for a host that pages less.
+      const read = deps.clientsOf(request).read;
+      const view = { branch: "main", scopes: ["global"] };
+      const filter = { actionTypes: [...DIRECTORY_ACTION_TYPES] };
+      const operations: DirectoryOperation[] = [];
+      let paging = { cursor: "0", limit: max + 1 };
+      for (;;) {
+        const page = await read.getOperations(
+          workspaceId,
+          view,
+          filter,
+          paging,
+        );
+        for (const operation of page.results) {
+          if (operations.length >= max) {
+            return { operations, complete: false };
+          }
+          operations.push({
+            id: operation.id,
+            index: operation.index,
+            action: operation.action as WorkspaceAction,
+            failed:
+              operation.error !== undefined ||
+              operation.deniedReason !== undefined,
+          });
+        }
+        if (!page.nextCursor) return { operations, complete: true };
+        paging = { cursor: page.nextCursor, limit: page.options.limit };
+      }
     },
 
     dispatchWorkspace(workspaceId, actions, request) {

@@ -22,6 +22,12 @@ import type { BillingSigner } from "../../processors/billing-index/signer.js";
 import { actionSignerIdentity, actionSigningTarget } from "document-model";
 import { createHash, randomUUID } from "node:crypto";
 import { invoiceChanges } from "./changes.js";
+import {
+  DirectoryHistoryCache,
+  directoryHistory,
+  historyPage,
+  HISTORY_OPERATIONS_MAX,
+} from "./directory-history.js";
 import type {
   ActionOutcome,
   BillingDocuments,
@@ -315,6 +321,22 @@ const ACCESS_NOT_REMOVED =
 const ACCESS_REMOVAL_PENDING =
   "The change was saved, but removing someone's access to an invoice did not finish. It is retried automatically; reload before changing more.";
 
+/** Refusals of the two policies and their command, shown as they are (07i). */
+export const POLICY_MESSAGES = {
+  separateApproverAndPayer:
+    "Payment must be made by someone other than the approver. You accepted this invoice, so another payment operator has to do this.",
+  adminRoleChangesNeedAnotherAdmin:
+    "Only another administrator can change your roles. Ask another administrator to do it.",
+  notAdmin: "Only an administrator can change these settings.",
+  stale:
+    "Settings or access changed since you loaded them. Reload and try again.",
+  historyNotAdmin: "Only an administrator can see the change history.",
+  historyUnavailable:
+    "The change history cannot be shown right now. Try again later, or ask the operator.",
+  historyTooLong:
+    "The change history is too long to show here. Ask the operator for it.",
+} as const;
+
 const sameRoles = (a: readonly Role[], b: readonly Role[]) =>
   a.length === b.length && a.every((role) => b.includes(role));
 
@@ -451,6 +473,8 @@ export function createBillingApi(
   // One submit per record id at a time in this process; across replicas the
   // workspace reducers arbitrate (ATTACH_INVOICE keeps the first document).
   const submitLocks = new Map<string, Promise<void>>();
+  // Directory histories by workspace, until its directory changes (07i M2).
+  const histories = new DirectoryHistoryCache();
   const staleAfterMs = options.staleAfterMs ?? 600_000;
   const isStale = (at: string) =>
     now().getTime() - Date.parse(at) > staleAfterMs;
@@ -804,6 +828,10 @@ export function createBillingApi(
         return bootstrap(caller, command, request);
       case "saveDirectory":
         return saveDirectory(caller, command.directory, request);
+      case "setPolicies":
+        return setPolicies(caller, command, request);
+      case "directoryHistory":
+        return history(caller, command, request);
       case "submit":
         return submit(caller, command, request);
       case "getSubmission": {
@@ -1068,7 +1096,7 @@ export function createBillingApi(
     ) {
       fail(
         "SELF_ADMIN_CHANGE",
-        "Only another administrator can change your roles.",
+        POLICY_MESSAGES.adminRoleChangesNeedAnotherAdmin,
       );
     }
     if (organization.active && !next.active) {
@@ -1105,6 +1133,121 @@ export function createBillingApi(
     );
     await syncAfter(ref, changed, request);
     return { workspace: await workspaceFor(caller, request) };
+  }
+
+  /**
+   * Both policies at once (07i; design 07 A1): administrators only, against
+   * the directory revision they read. The workspace records the caller and
+   * the server's time. Readers do not depend on the policies, so nothing
+   * else is written.
+   */
+  async function setPolicies(
+    caller: Caller,
+    command: Extract<Command, { type: "setPolicies" }>,
+    request: BillingRequest,
+  ): Promise<CommandOutput> {
+    const loaded = await loadWorkspace(caller, request);
+    if (!loaded) {
+      return fail("INVALID_STATE", "Billing is not set up for this drive yet.");
+    }
+    const { ref, state } = loaded;
+    if (!has(viewerOf(caller, state), "admin")) {
+      fail("FORBIDDEN", POLICY_MESSAGES.notAdmin);
+    }
+    if (command.revision !== state.revision) {
+      fail("STALE_REVISION", POLICY_MESSAGES.stale);
+    }
+    const action = BillingWorkspace.actions.setPolicies({
+      expectedRevision: command.revision,
+      separateApproverAndPayer: command.policies.separateApproverAndPayer,
+      adminRoleChangesNeedAnotherAdmin:
+        command.policies.adminRoleChangesNeedAnotherAdmin,
+      actor: caller.address,
+      at: now().toISOString(),
+    });
+    // A refusal leaves no operation behind; a race is the reducer's to refuse.
+    dryRunWorkspace(state, action);
+    assertActionsApplied(
+      await documents.dispatchWorkspace(ref.workspaceId, [action], request),
+      1,
+    );
+    return { workspace: await workspaceFor(caller, request) };
+  }
+
+  /**
+   * The directory's change history (07i; design 07 A11), administrators
+   * only: the workspace's own operations, replayed and diffed, then kept
+   * until the directory changes. A change landing between reading the state
+   * and reading the operations makes the replay end past that state, so the
+   * read is tried once more before UNAVAILABLE (L2).
+   */
+  async function history(
+    caller: Caller,
+    command: Extract<Command, { type: "directoryHistory" }>,
+    request: BillingRequest,
+  ): Promise<CommandOutput> {
+    for (let attempt = 1; ; attempt++) {
+      const loaded = await loadWorkspace(caller, request);
+      if (!loaded) {
+        return fail(
+          "INVALID_STATE",
+          "Billing is not set up for this drive yet.",
+        );
+      }
+      const { ref, state } = loaded;
+      const viewer = viewerOf(caller, state);
+      if (!has(viewer, "admin")) {
+        fail("FORBIDDEN", POLICY_MESSAGES.historyNotAdmin);
+      }
+      let entries = histories.get(ref.workspaceId, state);
+      if (entries === null) {
+        const read = await documents.readDirectoryOperations(
+          ref.workspaceId,
+          request,
+          HISTORY_OPERATIONS_MAX,
+        );
+        if (!read.complete) {
+          options.onUnexpected?.(
+            new Error(
+              `Directory history of ${ref.workspaceId} has more than ${HISTORY_OPERATIONS_MAX} operations.`,
+            ),
+          );
+          fail("UNAVAILABLE", POLICY_MESSAGES.historyTooLong);
+        }
+        entries = directoryHistory(read.operations, state);
+        if (entries === null) {
+          if (attempt < 2) continue;
+          options.onUnexpected?.(
+            new Error(
+              `Directory history of ${ref.workspaceId} does not replay to its state.`,
+            ),
+          );
+          fail("UNAVAILABLE", POLICY_MESSAGES.historyUnavailable);
+        }
+        histories.set(ref.workspaceId, state, entries);
+      }
+      const page = historyPage(
+        entries,
+        command.before ?? null,
+        command.limit ?? 50,
+      );
+      if (page === null) {
+        fail(
+          "INVALID_INPUT",
+          "before must be an entry id from this history.",
+          "before",
+        );
+      }
+      return {
+        workspace: workspaceView(
+          caller.driveId,
+          state,
+          viewer,
+          caller.hostAdmin,
+        ),
+        directoryHistory: page,
+      };
+    }
   }
 
   type CompleteFields = {
@@ -1390,6 +1533,22 @@ export function createBillingApi(
     }
     if (rule.by !== "owner" && own) {
       fail("SELF_ACTION", "Nobody can approve or pay their own invoice.");
+    }
+    // ADR 0002, from this record's ACCEPTED events: refused before the
+    // invoice is read or this record is written (`repairDue` above may
+    // already have repaired other records). An ACCEPT still pending here,
+    // which `reconcile` settles below, and a race, are refused by
+    // BEGIN_TRANSITION's dry run instead, with the reducer's shorter message.
+    if (
+      rule.by === "payments" &&
+      repaired.policies.separateApproverAndPayer &&
+      found.events.some(
+        (event) =>
+          event.action === "ACCEPTED" &&
+          event.actor.toLowerCase() === caller.address,
+      )
+    ) {
+      fail("SELF_ACTION", POLICY_MESSAGES.separateApproverAndPayer);
     }
     const invoice = await documents.readInvoice(documentId, request);
     const { state, record } = await reconcile(

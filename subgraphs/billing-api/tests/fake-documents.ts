@@ -41,6 +41,7 @@ import {
   memberSubject,
   organizationOf,
   selectWorkspace,
+  DIRECTORY_ACTION_TYPES,
   type ActionOutcome,
   type BillingDocuments,
   type WorkspaceAction,
@@ -620,6 +621,26 @@ export function createFakeBillingDocuments(
         return Promise.reject(new Error(`Workspace ${workspaceId} not found.`));
       }
       return Promise.resolve(structuredClone(doc.state.global));
+    },
+
+    readDirectoryOperations(workspaceId, _request, max) {
+      const doc = workspaces.get(workspaceId);
+      if (!doc) {
+        return Promise.reject(new Error(`Workspace ${workspaceId} not found.`));
+      }
+      const types: readonly string[] = DIRECTORY_ACTION_TYPES;
+      const all = doc.operations.global
+        .filter((op) => types.includes(op.action.type))
+        .map((op) => ({
+          id: op.id,
+          index: op.index,
+          action: structuredClone(op.action) as WorkspaceAction,
+          failed: op.error !== undefined || op.deniedReason !== undefined,
+        }));
+      return Promise.resolve({
+        operations: all.slice(0, max),
+        complete: all.length <= max,
+      });
     },
 
     async dispatchWorkspace(workspaceId, actions, request) {

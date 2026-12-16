@@ -1,0 +1,274 @@
+/**
+ * The administrators' directory history (design 07 A11, ticket 07i): who
+ * changed which member's name or roles, the organization's name and
+ * activation, or a policy, and when.
+ *
+ * Built from the workspace's own BOOTSTRAP, SAVE_DIRECTORY and SET_POLICIES
+ * operations by replaying the applied ones through the Billing Workspace
+ * reducer and diffing consecutive states. Only these three touch the
+ * directory, the policies or `revision`, so the replay must end exactly at
+ * the stored state; when it does not, the history is not served.
+ */
+import type {
+  DirectoryChange,
+  DirectoryHistoryEntry,
+  DirectoryHistoryPage,
+  Member,
+  PolicyName,
+  Role,
+} from "../../billing/protocol.js";
+import { BillingWorkspace } from "../../document-models/billing-workspace/index.js";
+import type { DirectoryOperation, WorkspaceState } from "./documents.js";
+
+/** Directory operations read for one history at most; over it, UNAVAILABLE. */
+export const HISTORY_OPERATIONS_MAX = 10_000;
+export const HISTORY_LIMIT_DEFAULT = 50;
+export const HISTORY_LIMIT_MAX = 200;
+
+const POLICY_NAMES: readonly PolicyName[] = [
+  "separateApproverAndPayer",
+  "adminRoleChangesNeedAnotherAdmin",
+];
+
+type Snapshot = Pick<
+  WorkspaceState,
+  "organization" | "members" | "policies" | "revision"
+>;
+
+const lower = (address: string) => address.toLowerCase();
+
+/** The name an entry gives an actor who was not a member (L6): no wallet. */
+export const HOST_OPERATOR_NAME = "Host operator";
+
+const snapshotOf = (state: Snapshot): Snapshot => ({
+  organization: state.organization,
+  members: state.members,
+  policies: state.policies,
+  revision: state.revision,
+});
+
+function memberChanges(
+  before: readonly Member[],
+  after: readonly Member[],
+): DirectoryChange[] {
+  const changes: DirectoryChange[] = [];
+  const find = (list: readonly Member[], address: string) =>
+    list.find((m) => lower(m.address) === lower(address));
+  for (const member of after) {
+    const old = find(before, member.address);
+    if (!old) {
+      changes.push({ kind: "memberAdded", member: copy(member) });
+      continue;
+    }
+    if (old.name !== member.name) {
+      changes.push({
+        kind: "memberRenamed",
+        address: lower(member.address),
+        before: old.name,
+        after: member.name,
+      });
+    }
+    const added = member.roles.filter((r) => !old.roles.includes(r));
+    const removed = old.roles.filter((r) => !member.roles.includes(r));
+    if (added.length > 0 || removed.length > 0) {
+      changes.push({
+        kind: "rolesChanged",
+        address: lower(member.address),
+        name: member.name,
+        added,
+        removed,
+      });
+    }
+  }
+  for (const member of before) {
+    if (!find(after, member.address)) {
+      changes.push({ kind: "memberRemoved", member: copy(member) });
+    }
+  }
+  return changes;
+}
+
+const copy = (member: {
+  address: string;
+  name: string;
+  roles: readonly Role[];
+}): Member => ({
+  address: lower(member.address),
+  name: member.name,
+  roles: [...member.roles],
+});
+
+function changesOf(
+  type: string,
+  before: Snapshot,
+  after: Snapshot,
+): DirectoryChange[] {
+  if (type === "BOOTSTRAP") {
+    return [
+      { kind: "organizationCreated", name: after.organization?.name ?? "" },
+      ...after.members.map((member): DirectoryChange => ({
+        kind: "memberAdded",
+        member: copy(member),
+      })),
+    ];
+  }
+  const changes: DirectoryChange[] = [];
+  const from = before.organization;
+  const to = after.organization;
+  if (from && to && from.name !== to.name) {
+    changes.push({
+      kind: "organizationRenamed",
+      before: from.name,
+      after: to.name,
+    });
+  }
+  if (from && to && !from.active && to.active) {
+    changes.push({ kind: "activated" });
+  }
+  changes.push(...memberChanges(before.members, after.members));
+  for (const policy of POLICY_NAMES) {
+    if (before.policies[policy] !== after.policies[policy]) {
+      changes.push({
+        kind: "policyChanged",
+        policy,
+        enabled: after.policies[policy],
+      });
+    }
+  }
+  return changes;
+}
+
+/** Field by field: the host's stored state need not keep the reducer's key order. */
+const sameSnapshot = (a: Snapshot, b: Snapshot) =>
+  a.revision === b.revision &&
+  a.organization?.name === b.organization?.name &&
+  a.organization?.active === b.organization?.active &&
+  a.members.length === b.members.length &&
+  a.members.every((member, index) => {
+    const other = b.members[index];
+    return (
+      lower(member.address) === lower(other.address) &&
+      member.name === other.name &&
+      member.roles.join() === other.roles.join()
+    );
+  }) &&
+  POLICY_NAMES.every((policy) => a.policies[policy] === b.policies[policy]) &&
+  (a.policies.updatedAt ?? null) === (b.policies.updatedAt ?? null) &&
+  (a.policies.updatedBy ?? null) === (b.policies.updatedBy ?? null);
+
+/**
+ * Every change, oldest first, or null when the applied operations do not
+ * replay to `current` (a missing, reordered or undone operation). Refused
+ * and denied operations, and those that changed nothing, are not changes.
+ * A reshuffled operation is stored again under its id: the later copy is the
+ * one in effect, and the entry keeps that id.
+ *
+ * One document is reduced in sequence; the reducer does not change the state
+ * it is given, so each step's snapshot stays as it was for the diff.
+ */
+export function directoryHistory(
+  operations: readonly DirectoryOperation[],
+  current: WorkspaceState,
+): DirectoryHistoryEntry[] | null {
+  const latest = new Map<string, DirectoryOperation>();
+  for (const operation of operations) {
+    latest.set(entryId(operation), operation);
+  }
+  const ordered = [...latest.values()]
+    .filter((operation) => !operation.failed)
+    .sort((a, b) => a.index - b.index);
+  let document = BillingWorkspace.utils.createDocument();
+  let state = snapshotOf(document.state.global);
+  const entries: DirectoryHistoryEntry[] = [];
+  for (const operation of ordered) {
+    try {
+      document = BillingWorkspace.reducer(document, operation.action);
+    } catch {
+      return null;
+    }
+    if (document.operations.global.at(-1)?.error !== undefined) return null;
+    const next = snapshotOf(document.state.global);
+    const changes = changesOf(operation.action.type, state, next);
+    const input = operation.action.input as { actor: string; at: string };
+    if (changes.length > 0) {
+      const actor = lower(input.actor);
+      const member =
+        next.members.find((m) => lower(m.address) === actor) ??
+        state.members.find((m) => lower(m.address) === actor);
+      entries.push({
+        id: entryId(operation),
+        at: input.at,
+        actor: member ? actor : null,
+        actorName: member ? member.name : HOST_OPERATOR_NAME,
+        changes,
+      });
+    }
+    state = next;
+  }
+  return sameSnapshot(state, current) ? entries : null;
+}
+
+/** The operation id, which a reshuffle keeps (L4). */
+const entryId = (operation: DirectoryOperation) =>
+  operation.id || `#${operation.index}`;
+
+/**
+ * Newest first: `limit` entries older than the entry `before`, or null when
+ * no entry has that id.
+ */
+export function historyPage(
+  entries: readonly DirectoryHistoryEntry[],
+  before: string | null,
+  limit: number,
+): DirectoryHistoryPage | null {
+  const end =
+    before === null
+      ? entries.length
+      : entries.findIndex((entry) => entry.id === before);
+  if (end < 0) return null;
+  const older = entries.slice(0, end).reverse();
+  const page = older.slice(0, limit);
+  return {
+    entries: page,
+    nextBefore: older.length > limit ? page[page.length - 1].id : null,
+  };
+}
+
+/**
+ * The computed history per workspace, served again while the stored
+ * directory is the one it was computed for (M2): same revision, same
+ * snapshot. Only the directory's own operations change either, so anything
+ * else written to the workspace leaves the entry in place.
+ */
+export class DirectoryHistoryCache {
+  private readonly cached = new Map<
+    string,
+    { snapshot: Snapshot; entries: DirectoryHistoryEntry[] }
+  >();
+
+  constructor(private readonly max = 64) {}
+
+  get(
+    workspaceId: string,
+    current: WorkspaceState,
+  ): DirectoryHistoryEntry[] | null {
+    const hit = this.cached.get(workspaceId);
+    return hit && sameSnapshot(hit.snapshot, current) ? hit.entries : null;
+  }
+
+  set(
+    workspaceId: string,
+    current: WorkspaceState,
+    entries: DirectoryHistoryEntry[],
+  ): void {
+    this.cached.delete(workspaceId);
+    if (this.cached.size >= this.max) {
+      const oldest = this.cached.keys().next().value;
+      if (oldest !== undefined) this.cached.delete(oldest);
+    }
+    this.cached.set(workspaceId, {
+      snapshot: structuredClone(snapshotOf(current)),
+      entries,
+    });
+  }
+}
