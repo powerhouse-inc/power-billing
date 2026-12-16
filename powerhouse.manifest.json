@@ -18,6 +18,10 @@
     {
       "id": "billing/private-index",
       "name": "Billing Private Index"
+    },
+    {
+      "id": "billing/contributor-profile",
+      "name": "Contributor Profile"
     }
   ],
   "apps": [

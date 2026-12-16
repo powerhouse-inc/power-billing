@@ -18,11 +18,13 @@ import type {
 } from "./private/index.js";
 
 const ws = usePrivateWorkspace({ address, driveId }); // driveId = the ORGANISATION drive the app is open on
-// ws: { drafts, locations, loading, error, create, sourceLabel, settings, links, recordSubmission }
+// ws: { drafts, locations, loading, error, create, sourceLabel, settings, links, recordSubmission, profile, saveProfile }
 //   links: ReadonlyMap<draftId, DraftSubmissionLink>  <- this app drive's submissions, from the private index
 //   recordSubmission(link): Promise<void>             <- after a submit; rejects with a user-facing message
 //   locations: Record<draftId, "device" | "personal">   <- ADDITIVE, use for the Location column
-//   create(): Promise<string> -> new draft id; rejects with a user-facing message when unsafe
+//   create(): Promise<string> -> new draft id, prefilled from the private profile; rejects with a user-facing message when unsafe
+//   profile: ContributorProfileState | null             <- the private profile (ADR 0016)
+//   saveProfile(values): Promise<void>                  <- saves the profile document in the private workspace
 <DraftEditor id={draftId} onBack={...} onSubmit={async (state) => {...}} />
 <PublishedInvoice state={submittedState} />
 // ws.settings: render under Settings > Private workspace. It has no heading (you own it).

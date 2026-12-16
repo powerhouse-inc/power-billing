@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BILLING_PROTOCOL_VERSION } from "../../../billing/protocol.js";
 import type { Role, Workspace } from "../../../billing/protocol.js";
@@ -31,14 +32,17 @@ describe("SettingsView (ticket 22)", () => {
     mounted = null;
   });
 
-  function mount(ws: Workspace) {
+  function mount(
+    ws: Workspace | null,
+    privateSettings = <div data-testid="private" />,
+  ) {
     mounted = mountReact(
       <SettingsView
         workspace={ws}
         address={ME}
         displayName="Bob"
         endpointUrl="https://org.example/graphql/billing-api"
-        privateSettings={<div data-testid="private" />}
+        privateSettings={privateSettings}
         onCommitDirectory={vi.fn(() => Promise.resolve())}
         onRefresh={vi.fn()}
       />,
@@ -67,6 +71,30 @@ describe("SettingsView (ticket 22)", () => {
     const text = tree.container.textContent;
     expect(text).toContain("Payment operator, Reviewer");
     expect(text).not.toContain("payments, reviewer");
+  });
+
+  it("lets a former member open Private workspace and My profile", () => {
+    const base = workspace([]);
+    const tree = mount(
+      { ...base, organization: null, me: { ...base.me, former: true } },
+      <div>My profile form</div>,
+    );
+    expect(tree.container.textContent).not.toContain("My profile form");
+    const tab = tree.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.textContent.trim() === "Private workspace",
+    );
+    expect(tab).not.toBeNull();
+    act(() => tab?.click());
+    expect(tree.container.textContent).toContain("My profile form");
+  });
+
+  it("keeps My profile in Private workspace for people without organization access (privateOnly)", () => {
+    const tree = mount(null, <div>My profile form</div>);
+    expect(tree.container.textContent).toContain("My profile form");
+    expect(tree.container.textContent).not.toContain("People and access");
+    expect(tree.container.textContent).not.toContain("Organization workspace");
   });
 });
 
