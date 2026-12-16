@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
-import { adminIdentity, ROOT } from "./identities.mjs";
+import { adminIdentity, GENERATED_ADMIN, ROOT } from "./identities.mjs";
 
 const { values: opts } = parseArgs({
   options: {
@@ -59,7 +59,7 @@ const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 
 /** The session Connect would hold after signing this identity in. */
 function sessionOf(name) {
-  if (name === "admin") {
+  if (name === "admin" && !GENERATED_ADMIN) {
     const user = readJson(path.join(ROOT, ".ph", ".renown.json")).user;
     const keyPair = readJson(path.join(ROOT, ".ph", ".keypair.json")).keyPair;
     return {

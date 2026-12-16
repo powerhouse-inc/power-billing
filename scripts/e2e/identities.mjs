@@ -8,7 +8,9 @@
 // keeps these credentials (`auth.offlineCredentials`, `RENOWN_SOURCE=kept`) and
 // checks their proofs offline.
 //
-// The administrator is the user's own CLI identity (`.ph/.keypair.json` and the
+// With BILLING_E2E_ADMIN=generated the administrator is instead a generated
+// "admin" persona in .e2e/ (the user's .ph/ is then never read, and no ph-cli
+// command is run). Default: the administrator is the user's own CLI identity (`.ph/.keypair.json` and the
 // credential `ph login` stored in `.ph/.renown.json`); its bearer comes from
 // `ph access-token`. Its wallet key is never available here, so it is not
 // generated.
@@ -118,8 +120,21 @@ async function ensurePersona(name) {
   };
 }
 
-/** The user's CLI identity: address, client did and stored credential (public proof). */
+/** True when the administrator is a generated persona (opt-in, BILLING_E2E_ADMIN=generated). */
+export const GENERATED_ADMIN = process.env.BILLING_E2E_ADMIN === "generated";
+
+/** The administrator's address, client did and credential: the generated persona or the user's CLI identity. */
 export function adminIdentity() {
+  if (GENERATED_ADMIN) {
+    const dir = path.join(IDS_DIR, "admin");
+    const credential = readJson(path.join(dir, "credential.json"));
+    return {
+      name: "admin",
+      address: credential.issuer.ethereumAddress.toLowerCase(),
+      did: credential.credentialSubject.id,
+      credential,
+    };
+  }
   const file = path.join(ROOT, ".ph", ".renown.json");
   if (!existsSync(file))
     throw new Error("No .ph/.renown.json: run `ph login` in the repo first.");
@@ -135,6 +150,7 @@ export function adminIdentity() {
 }
 
 export async function ensureIdentities() {
+  if (GENERATED_ADMIN) await ensurePersona("admin");
   const out = {};
   for (const name of Object.keys(PERSONAS))
     out[name] = await ensurePersona(name);
@@ -163,7 +179,7 @@ export async function keptCredentials() {
 
 /** A fresh bearer for a generated persona (same JWT shape as `ph access-token`; no `aud`). */
 export async function bearerFor(name, expiresIn = 2 * 3600) {
-  if (name === "admin") return adminBearer();
+  if (name === "admin" && !GENERATED_ADMIN) return adminBearer();
   const persona = await ensurePersona(name);
   const crypto = await clientCrypto(
     path.join(IDS_DIR, name, "client-keypair.json"),
@@ -202,7 +218,9 @@ export async function adminBearer() {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const ids = await ensureIdentities();
   const admin = adminIdentity();
-  console.log(`admin  ${admin.address}  (your CLI identity)`);
+  console.log(
+    `admin  ${admin.address}  (${GENERATED_ADMIN ? "generated administrator" : "your CLI identity"})`,
+  );
   for (const [name, id] of Object.entries(ids))
     console.log(`${name.padEnd(6)} ${id.address}  ${PERSONAS[name]}`);
   console.log(

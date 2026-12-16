@@ -265,6 +265,15 @@ and a dedicated private drive. The contributor enters the full drive URL (`https
 settings and confirms it. Connect sends that host a Renown bearer, so only trusted hosts belong there. Admin on a
 personal host gives nothing in the organization, and the reverse holds too.
 
+## End-to-end harness
+
+`node scripts/e2e/run.mjs` boots a temporary Switchboard and runs `tests/e2e` with generated personas; the
+administrator is your own CLI identity (`.ph/`, bearer from `ph access-token`). `BILLING_E2E_ADMIN=generated` is an
+opt-in alternative for live runs while your own `ph login` is unavailable: it generates an `admin` persona in `.e2e/`
+(mode 600), signs it into the browser like the others, and lists its address in `ADMINS` for that temporary
+Switchboard only. `.ph/` is not touched and no ph-cli command runs in that mode. The run with your own login remains
+the acceptance run.
+
 ## Limitations and follow-ups
 
 - **Docker image and classic `ph switchboard`** do not read host files, so the add-on guard does not apply there,

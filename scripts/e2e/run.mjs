@@ -4,6 +4,15 @@
 //   node scripts/e2e/run.mjs            # build if stale, boot, set up, test, stop
 //   node scripts/e2e/run.mjs --serve    # boot and set up, then keep the host up for a
 //                                       # browser or manual pass (Ctrl-C stops it)
+//   BILLING_E2E_ADMIN=generated node scripts/e2e/run.mjs
+//                                       # opt-in: use a generated administrator persona
+//                                       # (.e2e/identities/admin) instead of your own `ph`
+//                                       # identity. For live runs while your `ph login` is
+//                                       # unavailable. .ph/ is never read or written and no
+//                                       # ph-cli command runs in this mode; its address goes in
+//                                       # ADMINS only for the Switchboard this script starts.
+//                                       # The default run with your own login stays the
+//                                       # acceptance run.
 //   options: --port <n>  --keep (keep the data dir)  --build (force a build)
 //
 // What it does:
@@ -42,6 +51,7 @@ import {
   bearerFor,
   E2E_DIR,
   ensureIdentities,
+  GENERATED_ADMIN,
   keptCredentials,
   ROOT,
 } from "./identities.mjs";
@@ -131,7 +141,11 @@ function startSwitchboard(port, dataDir) {
     ],
     {
       cwd: ROOT,
-      env: { ...process.env },
+      env: {
+        ...process.env,
+        // Generated administrator: a host operator of this temporary Switchboard only.
+        ...(GENERATED_ADMIN ? { ADMINS: adminIdentity().address } : {}),
+      },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
