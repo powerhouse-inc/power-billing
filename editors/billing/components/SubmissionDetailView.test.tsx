@@ -905,4 +905,141 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
     expect(operatorText).not.toContain("Check the incoming payment");
     expect(operatorText).toContain("Waiting for the owner to confirm receipt");
   });
+
+  it("repeats the payment destination, amount, currency and pay-after date before scheduling or recording a payment (ticket 20, D1)", () => {
+    const base = makeDetail();
+    const routed: SubmissionDetail = {
+      ...base,
+      currency: "EUR",
+      total: 1210,
+      status: "ACCEPTED",
+      payAfter: "2099-01-31T00:00:00.000Z",
+      can: ["schedulePayment"],
+      invoice: {
+        ...base.invoice,
+        currency: "EUR",
+        issuer: {
+          ...base.invoice.issuer,
+          paymentRouting: {
+            bank: {
+              name: "ING Bank",
+              accountNum: "NL91INGB0417164300",
+              accountType: null,
+              beneficiary: "Alice Consulting BV",
+              BIC: "INGBNL2A",
+              SWIFT: null,
+              ABA: null,
+              memo: null,
+              intermediaryBank: null,
+              address: {
+                streetAddress: "Bijlmerdreef 106",
+                extendedAddress: null,
+                city: "Amsterdam",
+                postalCode: null,
+                country: "NL",
+                stateProvince: null,
+              },
+            },
+            wallet: {
+              chainName: "Base",
+              chainId: "8453",
+              address: "0x3333333333333333333333333333333333333333",
+            },
+          },
+        },
+      },
+    };
+    const props = {
+      organizationName: "Powerhouse",
+      endpointUrl: "https://org.example/graphql/billing-api",
+      meAddress: FIONA,
+      meRoles: ["payments"] as const,
+      loading: false,
+      onBack: vi.fn(),
+      onRunCommand: vi.fn(() => Promise.resolve()),
+    };
+
+    mounted = mountReact(<SubmissionDetailView detail={routed} {...props} />);
+    act(() => {
+      button(mounted!, "Schedule external payment")?.click();
+    });
+    const panel = () =>
+      mounted!.container.findOne(
+        (el) =>
+          el.tagName === "SECTION" &&
+          (el.getAttribute("aria-label") === "Schedule external payment" ||
+            el.getAttribute("aria-label") === "Record external payment"),
+      );
+    const schedule = panel()?.textContent ?? "";
+    expect(schedule).toContain("Alice Consulting BV");
+    expect(schedule).toContain("ING Bank");
+    expect(schedule).toContain("NL91INGB0417164300");
+    expect(schedule).toContain("INGBNL2A");
+    expect(schedule).toContain("0x3333333333333333333333333333333333333333");
+    expect(schedule).toContain("Base");
+    expect(schedule).toContain("€1,210.00");
+    expect(schedule).toContain("EUR");
+    expect(schedule).toContain("31 Jan 2099");
+    expect(schedule).toContain("Not eligible before 31 Jan 2099");
+
+    // Recording the transfer ("mark paid") repeats the same facts.
+    mounted.rerender(
+      <SubmissionDetailView
+        detail={{
+          ...routed,
+          status: "PAYMENTSCHEDULED",
+          payAfter: "2026-01-02T00:00:00.000Z",
+          can: ["recordPayment"],
+          payments: [
+            {
+              id: "pay-1",
+              processorRef: "safe-tx-9",
+              paymentDate: null,
+              txnRef: null,
+              confirmed: false,
+              issue: null,
+              amount: 1210,
+            },
+          ],
+        }}
+        {...props}
+      />,
+    );
+    act(() => {
+      button(mounted!, "Record external payment")?.click();
+    });
+    const record = panel()?.textContent ?? "";
+    expect(record).toContain("Alice Consulting BV");
+    expect(record).toContain("NL91INGB0417164300");
+    expect(record).toContain("0x3333333333333333333333333333333333333333");
+    expect(record).toContain("€1,210.00");
+    expect(record).toContain("EUR");
+    expect(record).toContain("02 Jan 2026");
+    expect(record).not.toContain("Not eligible");
+  });
+
+  it("warns before scheduling when the invoice has no bank account or wallet (ticket 20, D1)", () => {
+    mounted = mountReact(
+      <SubmissionDetailView
+        detail={{
+          ...makeDetail(),
+          status: "ACCEPTED",
+          can: ["schedulePayment"],
+        }}
+        organizationName="Powerhouse"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={FIONA}
+        meRoles={["payments"]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    act(() => {
+      button(mounted!, "Schedule external payment")?.click();
+    });
+    expect(mounted.container.textContent).toContain(
+      "No bank account or wallet on this invoice.",
+    );
+  });
 });

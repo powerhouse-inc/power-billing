@@ -39,6 +39,7 @@ import {
 import { CorrectionComparison } from "./CorrectionComparison.js";
 import { EvidenceSection } from "./EvidenceSection.js";
 import { OrgAttachmentScope } from "./OrgAttachmentScope.js";
+import { PaymentConfirmationSummary } from "./PaymentConfirmationSummary.js";
 import { ClosePaymentPanel, PayAgainPanel } from "./PaymentProblemPanels.js";
 import { Button, Status } from "./Primitives.js";
 
@@ -685,6 +686,7 @@ export function SubmissionDetailView({
             {detail.contributor.name}. Billing does not initiate bank transfers
             or on-chain transactions.
           </p>
+          <PaymentConfirmationSummary detail={detail} checkEligibility />
           <label>
             External processor reference (e.g. Safe queue ID, Request ID, or
             bank batch)
@@ -759,6 +761,7 @@ export function SubmissionDetailView({
             payment <span className="bl-mono">{latestPayment.id}</span>. The
             owner will then confirm receipt or report a problem.
           </p>
+          <PaymentConfirmationSummary detail={detail} />
           <label>
             Transaction hash or bank transfer reference
             <input
