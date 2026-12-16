@@ -42,7 +42,7 @@ Behaviour the shell can rely on
 - Recovery and Reset: refusals carry a `recovery` (`none`, `reset`, `settings`, or `connect`), and Settings shows only allowed actions. **Reset** retires this device's index anchors (never read again, though retired drives stay watched for organization-host sync) and drops legacy browser-storage entries. The next draft starts a new device-only drafts drive, while older drafts remain in Connect. Reset is disabled under `connect` recovery so the sync warning stays on until the remote is removed in Connect.
 - `DraftEditor` opens only ids that `usePrivateWorkspace` listed for the current account. Anything else shows "This draft is not in your private workspace". Keep the hook mounted while a `DraftEditor` is open (`editor.tsx` already does).
 - `DraftEditor` renders its own bar: Back, title, location badge, Download .phd, Undo/Redo, and "Submit for payment" calling `onSubmit(state)`. Submit is disabled unless status is `DRAFT`. If `onSubmit` rejects, its message is shown in the bar.
-- Inside the editor, status and payment actions are refused, the invoice-addon calls (PDF extraction, Request Finance, Safe) are blocked, and attachment upload and view are refused with a message so nothing uploads to the organization.
+- Inside the editor, status and payment actions are refused and the invoice-addon calls (PDF extraction, Request Finance, Safe) are blocked. The editor's own file buttons keep files in the draft's private store (ADR 0020): this browser's IndexedDB for a device-only draft, the personal Switchboard (its confirmed origin, named explicitly) for a synced one. Nothing uploads to the organization before Submit. Any other document (Connect's own editor, `PublishedInvoice`) is still refused.
 - `PublishedInvoice` is inert and read-only, falling back to a plain summary if the editor cannot render it.
 - Neither root carries `bl-invoice-embed` any more: the shell wrappers already add it.
 
@@ -123,3 +123,13 @@ Requests (non-blocking)
   Settings says so.
 - `BillingShell` wraps Connect's `children` in `GuardedConnectDocument`: a document opened in Connect's own editor (for
   example a draft in a private drive) mounts only once the network and attachment guards are armed, on every drive.
+
+## 2026-12-16 — Ticket 27: files in private drafts (additive, ADR 0020)
+
+- Contract unchanged for the shell: `usePrivateWorkspace`, `DraftEditor`, `PublishedInvoice`.
+- `DraftEditor` hands the draft's private store to the attachment guard while it is open (`openDraftAttachments`), and
+  lists the draft's files under the editor ("Files in this draft", with Download and "File not on this device").
+- `readOpenDraftFile(draftId, ref)` (`attachments.ts`) reads a file of the draft open in Billing; the submit dialog uses it
+  to list every attached file checked by default. Exactly the checked files upload through the existing evidence path.
+- Device files live in IndexedDB `ph-billing:private-files:v1:<account>`, keyed by sha256 (`draft-files.ts`). Reset
+  deletes nothing; clearing site data removes them.

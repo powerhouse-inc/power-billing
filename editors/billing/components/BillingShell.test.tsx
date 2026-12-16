@@ -148,7 +148,7 @@ describe("BillingShell", () => {
           (service as { reserve: (o: unknown) => Promise<unknown> }).reserve(
             {},
           ),
-        ).rejects.toThrow(/nothing is uploaded to the organization/);
+        ).rejects.toThrow(/never upload to the organization/);
       }
       await expect(seen.addon).rejects.toThrow(/Billing blocked a request/);
     } finally {

@@ -5,6 +5,7 @@
  * never opens an organization document, and asks it before every write.
  */
 import { useSyncExternalStore } from "react";
+import type { AttachmentService } from "./attachments.js";
 import type { DraftLocation } from "./workspace.js";
 
 export interface DraftEntry {
@@ -24,6 +25,14 @@ export type DraftIndex =
       writeProblem: (entry: DraftEntry) => string | null;
       /** Called once a write was stopped, so the space reloads and closes. */
       onWriteStopped: () => void;
+      /**
+       * The private store for this entry's files (ADR 0020), or null when it
+       * has none. Gets the draft's own write check, to run before each call.
+       */
+      attachmentsFor?: (
+        entry: DraftEntry,
+        checkWrite: () => string | null,
+      ) => AttachmentService | null;
     }
   /** The private space is closed: no draft may be opened or written. */
   | { kind: "closed"; reason: string };
@@ -35,6 +44,8 @@ export type DraftAccess =
       location: DraftLocation;
       /** Why the draft may not be written now, or null; call right before each write. */
       checkWrite: () => string | null;
+      /** Where the draft's files are kept, or null when files can't be kept. */
+      attachments: AttachmentService | null;
     }
   | { kind: "closed"; reason: string }
   /** Not one of this account's private drafts (or the space is loading). */
@@ -89,10 +100,12 @@ export function draftAccessOf(id: string): DraftAccess {
   } else if (current?.kind === "open") {
     const entry = current.drafts.get(id);
     if (entry) {
+      const checkWrite = () => writeProblemOf(id);
       access = {
         kind: "open",
         location: entry.location,
-        checkWrite: () => writeProblemOf(id),
+        checkWrite,
+        attachments: current.attachmentsFor?.(entry, checkWrite) ?? null,
       };
     }
   }

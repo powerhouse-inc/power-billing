@@ -18,6 +18,7 @@
 .bp-private,
 .bp-draft-bar,
 .bp-draft-warning,
+.bp-draft-files,
 .bp-notice {
   --bp-text: var(--bl-text, var(--foreground));
   --bp-muted: var(--bl-muted, var(--muted-foreground));
@@ -52,6 +53,7 @@
 .dark .bp-private,
 .dark .bp-draft-bar,
 .dark .bp-draft-warning,
+.dark .bp-draft-files,
 .dark .bp-notice {
   color-scheme: dark;
 }
@@ -343,6 +345,7 @@
 .bp-private :focus-visible,
 .bp-draft-bar :focus-visible,
 .bp-draft-warning :focus-visible,
+.bp-draft-files :focus-visible,
 .bp-notice :focus-visible {
   outline: 3px solid var(--bp-ring);
   outline-offset: 2px;
@@ -621,6 +624,25 @@ span.bp-spin {
   padding: 10px 16px;
   border-bottom: 1px solid var(--bp-line);
   background: var(--bp-surface);
+}
+
+/* Files kept with a private draft (ADR 0020), below the invoice editor. */
+.bp-draft-files {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border-top: 1px solid var(--bp-line);
+  background: var(--bp-surface);
+  color: var(--bp-text);
+}
+
+.bp-draft-files h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.bp-draft-files p {
+  margin: 0;
 }
 
 .bp-lines {

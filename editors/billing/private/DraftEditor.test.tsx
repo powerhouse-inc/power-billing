@@ -15,6 +15,7 @@ let mockDownloadFn = vi.fn<() => Promise<void>>(() => Promise.resolve());
 const mockDocumentById =
   vi.fn<(id: string) => [InvoiceDocument, DocumentDispatch]>();
 const mockDraftLocations = new Map<string, DraftLocation>();
+const mockDraftAttachments = new Map<string, unknown>();
 const mockSpace: { closed: string | null; writeProblem: string | null } = {
   closed: null,
   writeProblem: null,
@@ -30,7 +31,12 @@ vi.mock("./draft-index.js", () => ({
     }
     const location = mockDraftLocations.get(id);
     return location
-      ? { kind: "open", location, checkWrite: () => mockSpace.writeProblem }
+      ? {
+          kind: "open",
+          location,
+          checkWrite: () => mockSpace.writeProblem,
+          attachments: mockDraftAttachments.get(id) ?? null,
+        }
       : { kind: "missing" };
   },
 }));
@@ -63,6 +69,9 @@ vi.mock("@powerhousedao/invoice/editors", () => ({
   },
 }));
 
+import { readOpenDraftFile } from "./attachments.js";
+import { createDeviceAttachmentService } from "./draft-files.js";
+import type { StoredFile } from "./draft-files.js";
 import { DraftEditor } from "./DraftEditor.js";
 import { DraftWriteStoppedError } from "./guards.js";
 
@@ -383,6 +392,108 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     expect(mounted.container.textContent).toContain("Download .phd");
     expect(mounted.container.textContent).toContain(
       "Saved on this device only",
+    );
+  });
+});
+
+describe("DraftEditor files (ticket 27, ADR 0020)", () => {
+  let mounted: MountedTree | null = null;
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+    mockDraftLocations.clear();
+    mockDraftAttachments.clear();
+  });
+
+  async function deviceStoreWith(text: string, fileName: string) {
+    const files = new Map<string, StoredFile>();
+    const service = createDeviceAttachmentService({
+      get: (hash) => Promise.resolve(files.get(hash)),
+      put: (hash, file) => {
+        files.set(hash, file);
+        return Promise.resolve();
+      },
+    });
+    const bytes = new TextEncoder().encode(text);
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const hash = Array.from(new Uint8Array(digest), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+    const upload = await service.reserve({
+      clientHash: hash,
+      sizeBytes: bytes.length,
+      mimeType: "application/pdf",
+      fileName,
+    });
+    await upload.send(new Blob([bytes]));
+    return {
+      service,
+      ref: `attachment://v1:${hash}` as const,
+    };
+  }
+
+  it("gives the editor's file buttons the draft's private store while it is open, and lists its files", async () => {
+    const { service, ref } = await deviceStoreWith("%PDF-kept", "kept.pdf");
+    const getSpy = vi.spyOn(service, "get");
+    const draft = makeInvoiceDraft("draft-files", "INV-27");
+    draft.state.global = {
+      ...draft.state.global,
+      baseInvoice: ref,
+      timeTrackingReport: `attachment://v1:${"f".repeat(64)}`,
+    };
+    mockDraftLocations.set("draft-files", "device");
+    mockDraftAttachments.set("draft-files", service);
+    mockDocumentById.mockReturnValue([draft, vi.fn()]);
+
+    mounted = mountReact(
+      <DraftEditor
+        id="draft-files"
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    expect((await readOpenDraftFile("draft-files", ref)).kind).toBe("found");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    const text = mounted.container.textContent;
+    expect(text).toContain("Files in this draft");
+    expect(text).toContain("kept.pdf");
+    expect(text).toContain("File not on this device. Attach it again.");
+
+    const download = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.getAttribute("aria-label") === "Download kept.pdf",
+    );
+    expect(download).not.toBeNull();
+    await act(async () => {
+      download?.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(getSpy).toHaveBeenCalledWith(ref, { documentId: "draft-files" });
+
+    mounted.unmount();
+    mounted = null;
+    expect((await readOpenDraftFile("draft-files", ref)).kind).toBe("missing");
+  });
+
+  it("says when files can't be kept with the draft in this browser", () => {
+    mockDraftLocations.set("draft-nofiles", "device");
+    mockDocumentById.mockReturnValue([
+      makeInvoiceDraft("draft-nofiles", "INV-28"),
+      vi.fn(),
+    ]);
+    mounted = mountReact(
+      <DraftEditor
+        id="draft-nofiles"
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    expect(mounted.container.textContent).toContain(
+      "This browser can\u2019t keep files with drafts.",
     );
   });
 });
