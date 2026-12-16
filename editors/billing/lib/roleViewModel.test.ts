@@ -99,14 +99,17 @@ describe("deriveRoleViewModel", () => {
       makeWorkspace({ phase: "unconfigured", canBootstrap: true }),
     );
     expect(op.mode).toBe("bootstrap");
-    expect(op.defaultPage).toBe("Settings");
-    expect(op.navSections).toEqual([]);
+    // Setup is its own page, so landing on Settings never hides it.
+    expect(op.defaultPage).toBe("Set up");
+    expect(op.navSections).toEqual([{ items: ["Set up"] }]);
+    expect(op.allowedPages).toEqual(["Set up", "Settings"]);
 
     const guest = deriveRoleViewModel(
       makeWorkspace({ phase: "unconfigured", canBootstrap: false }),
     );
     expect(guest.mode).toBe("unconfigured");
     expect(guest.canViewInvoices).toBe(false);
+    expect(guest.defaultPage).toBe("Set up");
   });
 
   it("routes setup phase to setup for admins and pending-setup (with private drafts) for others", () => {
@@ -114,7 +117,8 @@ describe("deriveRoleViewModel", () => {
       makeWorkspace({ phase: "setup", roles: ["admin"] }),
     );
     expect(adminSetup.mode).toBe("setup");
-    expect(adminSetup.defaultPage).toBe("Settings");
+    expect(adminSetup.defaultPage).toBe("Set up");
+    expect(adminSetup.allowedPages).toEqual(["Set up", "Settings"]);
 
     const waiting = deriveRoleViewModel(
       makeWorkspace({ phase: "setup", roles: ["contributor"] }),

@@ -6,6 +6,7 @@ import {
   CloudCheck,
   FilePenLine,
   FileText,
+  ListChecks,
   Loader2,
   Menu,
   Monitor,
@@ -33,6 +34,7 @@ const PAGE_ICONS: Record<BillingPage | "Agent", LucideIcon> = {
   Receipts: ReceiptText,
   Review: ClipboardCheck,
   Payments: Wallet,
+  "Set up": ListChecks,
   Settings,
   Agent: Sparkles,
 };

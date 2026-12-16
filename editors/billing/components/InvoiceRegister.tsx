@@ -97,6 +97,8 @@ function pageSubtitle(
       return "Confirmed payments";
     case "Outstanding":
       return "Awaiting payment";
+    case "Set up":
+      return "Set up Billing";
     case "Settings":
       return "Settings";
   }
