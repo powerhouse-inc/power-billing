@@ -897,7 +897,10 @@ describe("billing API: security review fixes (07c SM1, SM2, SL1, SL2, SL6)", () 
   it("SM1, ADR 0019: a leaked old key's BOOTSTRAP dated 1970, signed after the rotation, is no candidate at all", async () => {
     const t = setup();
     const oldK = await makeSigner("billing-api");
-    await t.documents.setTrustedDids([(await K()).did, oldK.app.key]);
+    // ADR 0019: the old key's recorded cutoff; it anchored nothing here.
+    await t.documents.setTrustedDids([(await K()).did, oldK.app.key], {
+      cutoffs: { [oldK.app.key]: 0 },
+    });
     ok(await t.command(OPERATOR, BOOTSTRAP));
     // The attacker gets a document that passes every check (ownerless,
     // protected, only parent its ledger) and signs with the old key.

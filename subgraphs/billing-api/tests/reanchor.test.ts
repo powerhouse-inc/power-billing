@@ -11,7 +11,6 @@ import {
   makeSigner,
   signFor,
 } from "../../../processors/billing-index/test-signers.js";
-import type { DB } from "../../../processors/billing-index/schema.js";
 import type { BillingSigner } from "../../../processors/billing-index/signer.js";
 import { testBillingSigner } from "./billing-signer.js";
 import {
@@ -47,7 +46,11 @@ async function rotated() {
   ok(await before.command(OPERATOR, BOOTSTRAP));
   const old = await testBillingSigner();
   const current = await newK();
-  await before.documents.setTrustedDids([current.did, old.did]);
+  // The operator records the old key's cutoff: the last ordinal stored
+  // before the rotation (ADR 0019).
+  await before.documents.setTrustedDids([current.did, old.did], {
+    cutoffs: { [old.did]: before.documents.headOrdinal() },
+  });
   const t = setup(
     before.db,
     {
@@ -181,29 +184,35 @@ describe("ADR 0019: the operator re-anchors an organization to the current key",
     expect(code(await noKey.command(OPERATOR, REANCHOR))).toBe("UNAVAILABLE");
   });
 
-  it("finds an organization whose rotation cutoff was lost, so the operator can re-anchor it", async () => {
-    const { t, workspaceId } = await rotated();
-    // The read model was rebuilt from nothing: the previous key's cutoff
-    // is 0, so its BOOTSTRAP no longer counts.
-    const store = await t.db.createNamespace<DB>(
-      BillingIndex.getNamespace("any"),
+  it("never re-anchors an organization a previous key set up after its cutoff, whatever its name (security review 31, M1)", async () => {
+    const { t, old } = await rotated();
+    // The leaked key plants an organization for a drive that has none yet,
+    // with a document that passes every check.
+    const forged = await t.documents.createLedger(OTHER_DRIVE, "Mallory", {});
+    const action = await signFor(
+      BillingWorkspace.actions.bootstrap({
+        appDriveId: OTHER_DRIVE,
+        ledgerDriveId: forged.ledgerDriveId,
+        name: "Mallory Org",
+        admin: { address: STRANGER, name: "Mallory" },
+        actor: STRANGER,
+        at: "2026-12-16T10:00:00.000Z",
+      }),
+      forged.workspaceId,
+      old.signer,
     );
-    await store
-      .updateTable("billing_index_signer_cutoff")
-      .set({ cutoff_ordinal: 0 })
-      .execute();
-    const restarted = setup(
-      t.db,
-      {
-        loadSigner: newK,
-        managedGranters: async () => [(await testBillingSigner()).did],
-      },
-      t.documents,
+    await t.documents.dispatchWorkspace(forged.workspaceId, [action], {});
+    // The operator is asked to re-anchor that drive, and types the name
+    // the attacker chose.
+    const result = await t.command(
+      OPERATOR,
+      { ...REANCHOR, name: "Mallory Org" },
+      OTHER_DRIVE,
     );
-    expect(ok(await restarted.workspace(ADMIN)).phase).toBe("unconfigured");
-
-    ok(await restarted.command(OPERATOR, REANCHOR));
-    expect(reanchors(t, workspaceId)).toHaveLength(1);
-    expect(ok(await restarted.workspace(ADMIN)).directory?.name).toBe("Acme");
+    expect(code(result)).toBe("INVALID_STATE");
+    expect(reanchors(t, forged.workspaceId)).toHaveLength(0);
+    expect(ok(await t.workspace(OPERATOR, OTHER_DRIVE)).phase).toBe(
+      "unconfigured",
+    );
   });
 });

@@ -23,7 +23,11 @@ import {
   type LoadTrustedDids,
 } from "./factory.js";
 import { down } from "./migrations.js";
-import { BillingIndex, type WorkspaceCandidate } from "./processor.js";
+import {
+  BillingIndex,
+  type KeyRotation,
+  type WorkspaceCandidate,
+} from "./processor.js";
 import type { DB } from "./schema.js";
 import { makeSigner, signFor, signLegacy } from "./test-signers.js";
 
@@ -66,6 +70,8 @@ const hostInfo = (): ProcessorHostInfo => ({
 async function createIndex(
   options: {
     trusted?: LoadTrustedDids;
+    /** The operator's rotation record (ADR 0019); none by default. */
+    rotation?: KeyRotation;
     database?: IRelationalDb;
     host?: ProcessorHostInfo | null;
   } = {},
@@ -79,6 +85,7 @@ async function createIndex(
   } as unknown as IProcessorHostModule;
   const builder = createBillingIndexFactoryBuilder(
     options.trusted ?? (() => Promise.resolve([K.app.key])),
+    () => Promise.resolve(options.rotation ?? {}),
   );
   const factory = await builder(module);
   const records = await factory({ id: "app-drive-header" } as PHDocumentHeader);
@@ -226,6 +233,17 @@ const candidate = (
 const found = (...candidates: WorkspaceCandidate[]) => ({
   available: true,
   candidates,
+});
+
+const SIGNER_MISSING = { available: false, reason: "SIGNER_MISSING" };
+
+/** The operator's cutoffs (ADR 0019): the last ordinal each earlier key anchors. */
+const cutoffs = (
+  ...entries: [RenownCryptoSigner, number][]
+): KeyRotation => ({
+  cutoffs: Object.fromEntries(
+    entries.map(([signer, ordinal]) => [signer.app.key, ordinal]),
+  ),
 });
 
 describe("BillingIndex factory", () => {
@@ -395,6 +413,7 @@ describe("BillingIndex trust rule (design 07 A12)", () => {
     const listed = await createIndex({
       database: db,
       trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+      rotation: cutoffs([OLD_K, 1]),
     });
     expect(await listed.lookup("app-1")).toEqual(found(candidate("ws-old")));
   });
@@ -417,6 +436,7 @@ describe("BillingIndex trust rule (design 07 A12)", () => {
     const rotated = await createIndex({
       database: db,
       trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+      rotation: cutoffs([OLD_K, 1]),
     });
     expect(await rotated.lookup("app-1")).toEqual(found(candidate("ws-old")));
   });
@@ -474,30 +494,28 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
     () =>
       Promise.resolve(signers.map((s) => s.app.key));
   /** Restarts the index on the same database with a new trust set. */
-  const restart = (...signers: RenownCryptoSigner[]) =>
-    createIndex({ database: db, trusted: trust(...signers) });
-  const lookupAs = (
-    expected: RenownCryptoSigner[],
-    appDriveId = "app-1",
-    options?: { includeRotated?: boolean },
-  ) =>
+  const restart = (signers: RenownCryptoSigner[], rotation?: KeyRotation) =>
+    createIndex({ database: db, trusted: trust(...signers), rotation });
+  const lookupAs = (expected: RenownCryptoSigner[], appDriveId = "app-1") =>
     BillingIndex.findWorkspaceCandidates(
       db!,
       appDriveId,
       expected.map((s) => s.app.key),
-      options,
     );
 
-  /** OLD_K bootstraps ws-old at ordinal 1, then OLD_K is rotated out for K. */
+  /**
+   * OLD_K bootstraps ws-old at ordinal 1, then the operator rotates to K
+   * and records OLD_K's cutoff: 1.
+   */
   async function rotatedOrganization() {
     const before = await createIndex({ trusted: trust(OLD_K) });
     await before.processor.onOperations([
       await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
     ]);
-    return restart(K, OLD_K);
+    return restart([K, OLD_K], cutoffs([OLD_K, 1]));
   }
 
-  it("never counts a BOOTSTRAP a previous key signs after the rotation, for any app drive", async () => {
+  it("never counts a BOOTSTRAP a previous key signs after its cutoff, for any app drive", async () => {
     const { processor, lookup } = await rotatedOrganization();
     await processor.onOperations([
       await bootstrap("ws-late", { signer: OLD_K, ordinal: 2 }),
@@ -518,28 +536,47 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
     );
   });
 
-  it("anchors nothing new with a did listed as previous from the start", async () => {
-    const { processor, lookup } = await createIndex({
-      trusted: trust(K, OLD_K),
-    });
-    await processor.onOperations([
-      await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
-    ]);
-    expect(await lookup("app-1")).toEqual(found());
+  it("anchors nothing with a did listed without a cutoff, and says so", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { processor, lookup } = await createIndex({
+        trusted: trust(K, OLD_K),
+      });
+      await processor.onOperations([
+        await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+      ]);
+      expect(await lookup("app-1")).toEqual(found());
+      const logged = warn.mock.calls.map((call) => String(call[0]));
+      expect(logged).toEqual([
+        expect.stringContaining(`SIGNER_CUTOFF_MISSING: ${OLD_K.app.key}`),
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
-  it("records the cutoff of a key that leaves without being listed, so listing it later reopens nothing", async () => {
-    const before = await createIndex({ trusted: trust(OLD_K) });
-    await before.processor.onOperations([
-      await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
-    ]);
-    const dropped = await restart(K);
-    // While nobody trusts it, the leaked key signs another BOOTSTRAP.
-    await dropped.processor.onOperations([
-      await bootstrap("ws-late", { signer: OLD_K, ordinal: 2 }),
-    ]);
-    const listed = await restart(K, OLD_K);
-    expect(await listed.lookup("app-1")).toEqual(found(candidate("ws-old")));
+  it("records a key that leaves without being listed, so it can never be current again by mistake", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const before = await createIndex({ trusted: trust(OLD_K) });
+      await before.processor.onOperations([
+        await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+      ]);
+      const dropped = await restart([K]);
+      // While nobody trusts it, the leaked key signs another BOOTSTRAP.
+      await dropped.processor.onOperations([
+        await bootstrap("ws-late", { signer: OLD_K, ordinal: 2 }),
+      ]);
+      // An old configuration with OLD_K current changes nothing.
+      await restart([OLD_K]);
+      expect(await lookupAs([OLD_K])).toEqual(SIGNER_MISSING);
+      expect(await lookupAs([K])).toEqual(found());
+      // Listing it with its cutoff counts only what it anchored before.
+      const listed = await restart([K, OLD_K], cutoffs([OLD_K, 1]));
+      expect(await listed.lookup("app-1")).toEqual(found(candidate("ws-old")));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("keeps the rotation cutoff through clear() and a replay", async () => {
@@ -556,21 +593,17 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
     expect(await lookup("app-1")).toEqual(before);
   });
 
-  it("fails closed when the read model is rebuilt from nothing: a previous key's BOOTSTRAP counts only for a re-anchor lookup", async () => {
-    const { processor } = await createIndex({ trusted: trust(K, OLD_K) });
+  it("keeps the operator's cutoff when the read model is rebuilt from nothing", async () => {
+    const { processor, lookup } = await createIndex({
+      trusted: trust(K, OLD_K),
+      rotation: cutoffs([OLD_K, 1]),
+    });
     await processor.onOperations([
       await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
       await bootstrap("ws-ignored", { signer: ATTACKER, ordinal: 2 }),
+      await bootstrap("ws-late", { signer: OLD_K, ordinal: 3 }),
     ]);
-    expect(await lookupAs([K, OLD_K])).toEqual(found());
-    expect(
-      await lookupAs([K, OLD_K], "app-1", { includeRotated: true }),
-    ).toEqual(found(candidate("ws-old")));
-    // Only trusted dids, even then.
-    await restart(K);
-    expect(await lookupAs([K], "app-1", { includeRotated: true })).toEqual(
-      found(),
-    );
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-old")));
   });
 
   it("counts a re-anchor signed by the current key: the workspace keeps its place after the previous key is dropped", async () => {
@@ -585,7 +618,7 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
       candidate("ws-k", { ordinal: 2 }),
     );
     expect(await lookup("app-1")).toEqual(expected);
-    const dropped = await restart(K);
+    const dropped = await restart([K]);
     expect(await dropped.lookup("app-1")).toEqual(expected);
   });
 
@@ -615,7 +648,7 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
       await reanchor("ws-late", { signer: OLD_K, ordinal: 9 }),
     ]);
     expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
-    const dropped = await restart(K);
+    const dropped = await restart([K]);
     expect(await dropped.lookup("app-1")).toEqual(found());
     expect(await BillingIndex.anchoredBy(db!, "ws-old", K.app.key)).toBe(false);
   });
@@ -626,7 +659,7 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
       await reanchor("ws-old", { appDriveId: "app-2", ordinal: 2 }),
       await reanchor("ws-old", { ledgerDriveId: "ledger-x", ordinal: 3 }),
     ]);
-    const dropped = await restart(K);
+    const dropped = await restart([K]);
     expect(await dropped.lookup("app-1")).toEqual(found());
     expect(await dropped.lookup("app-2")).toEqual(found());
     expect(await BillingIndex.anchoredBy(db!, "ws-old", K.app.key)).toBe(false);
@@ -649,7 +682,7 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
   it("keeps a re-anchor made under a key that is later rotated out itself (OLD_K, then K, then NEW_K)", async () => {
     const { processor } = await rotatedOrganization();
     await processor.onOperations([await reanchor("ws-old", { ordinal: 2 })]);
-    const second = await restart(NEW_K, K);
+    const second = await restart([NEW_K, K], cutoffs([K, 2]));
     await second.processor.onOperations([
       // K, now previous, re-anchors after its own rotation: ignored.
       await bootstrap("ws-late", { signer: K, ordinal: 3 }),
@@ -658,23 +691,9 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
     expect(await second.lookup("app-1")).toEqual(found(candidate("ws-old")));
   });
 
-  it("anchors without limit again for a key that becomes current again", async () => {
-    const { processor } = await rotatedOrganization();
-    await processor.onOperations([
-      await bootstrap("ws-late", { signer: OLD_K, ordinal: 2 }),
-    ]);
-    const back = await restart(OLD_K, K);
-    expect(await back.lookup("app-1")).toEqual(
-      found(candidate("ws-old"), candidate("ws-late", { ordinal: 2 })),
-    );
-  });
-
   it("refuses on a replica that agrees on the dids but not on which one is current", async () => {
     await rotatedOrganization();
-    expect(await lookupAs([OLD_K, K])).toEqual({
-      available: false,
-      reason: "SIGNER_MISSING",
-    });
+    expect(await lookupAs([OLD_K, K])).toEqual(SIGNER_MISSING);
     expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
   });
 
@@ -697,6 +716,281 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
     expect(await BillingIndex.anchoredBy(db!, "ws-none", K.app.key)).toBe(
       false,
     );
+  });
+
+  describe("security review 31 (ticket 31b)", () => {
+    /** Captures the index's warnings for one test. */
+    function captureWarnings() {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      return {
+        lines: () => warn.mock.calls.map((call) => String(call[0])),
+        restore: () => warn.mockRestore(),
+      };
+    }
+
+    it("H1, POC-A: a boot with the old key as current trusts nothing and changes nothing, so its later forgeries never count", async () => {
+      const warnings = captureWarnings();
+      try {
+        const { processor } = await rotatedOrganization();
+        // The leaked OLD_K forges an organization long after the rotation.
+        await processor.onOperations([
+          await bootstrap("ws-forged", {
+            signer: OLD_K,
+            appDriveId: "app-2",
+            ordinal: 50,
+          }),
+        ]);
+        expect(await lookupAs([K, OLD_K], "app-2")).toEqual(found());
+        // A stale replica, a restored secret or a rollback boots once with
+        // OLD_K current, without any new operation.
+        await restart([OLD_K, K]);
+        expect(warnings.lines()).toContainEqual(
+          expect.stringContaining(`SIGNER_ROTATED_OUT: ${OLD_K.app.key}`),
+        );
+        // It trusts nothing, and the shared store still trusts K: the stale
+        // replica cannot freeze the real current key.
+        expect(await lookupAs([OLD_K, K])).toEqual(SIGNER_MISSING);
+        expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
+        // Back to the intended configuration: the forgery still counts for
+        // nothing.
+        await restart([K, OLD_K], cutoffs([OLD_K, 1]));
+        expect(await lookupAs([K, OLD_K], "app-2")).toEqual(found());
+        expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
+      } finally {
+        warnings.restore();
+      }
+    });
+
+    it("H1: a stale replica with only the old key never freezes the current key", async () => {
+      const warnings = captureWarnings();
+      try {
+        const { processor } = await rotatedOrganization();
+        await processor.onOperations([
+          await bootstrap("ws-k", { appDriveId: "app-2", ordinal: 2 }),
+        ]);
+        await restart([OLD_K]);
+        // The healthy replicas restart: K is still current, without limit.
+        await restart([K, OLD_K], cutoffs([OLD_K, 1]));
+        await processor.onOperations([
+          await bootstrap("ws-k2", { appDriveId: "app-3", ordinal: 9 }),
+        ]);
+        expect(await lookupAs([K, OLD_K], "app-2")).toEqual(
+          found(candidate("ws-k", { ordinal: 2 })),
+        );
+        expect(await lookupAs([K, OLD_K], "app-3")).toEqual(
+          found(candidate("ws-k2", { ordinal: 9 })),
+        );
+      } finally {
+        warnings.restore();
+      }
+    });
+
+    it("H1: answers SIGNER_MISSING when the stored current key was rotated out, as after two replicas race", async () => {
+      await rotatedOrganization();
+      // Replica B (old configuration) wrote the trust set after replica A
+      // recorded OLD_K as rotated out.
+      const store = BillingIndex.query("BillingIndex", db!);
+      await store
+        .deleteFrom("billing_index_signer_cutoff")
+        .where("did", "=", OLD_K.app.key)
+        .execute();
+      await store
+        .insertInto("billing_index_signer_cutoff")
+        .values({ did: K.app.key, cutoff_ordinal: 0 })
+        .execute();
+      expect(await lookupAs([OLD_K, K])).toEqual(SIGNER_MISSING);
+      expect(
+        await BillingIndex.findWorkspaceCandidates(db!, "app-1"),
+      ).toEqual(SIGNER_MISSING);
+    });
+
+    it("H1: reinstating a rotated-out key is explicit and keeps its cutoff as a floor, also after it is rotated out again", async () => {
+      const warnings = captureWarnings();
+      try {
+        const { processor } = await rotatedOrganization();
+        await processor.onOperations([
+          await bootstrap("ws-forged", {
+            signer: OLD_K,
+            appDriveId: "app-2",
+            ordinal: 50,
+          }),
+        ]);
+        // Reinstating below the cutoff is refused.
+        await restart([OLD_K, K], {
+          ...cutoffs([K, 55]),
+          reinstate: { did: OLD_K.app.key, from: 0 },
+        });
+        expect(await lookupAs([OLD_K, K])).toEqual(SIGNER_MISSING);
+        // The operator reinstates OLD_K above every ordinal stored so far.
+        const back = await restart([OLD_K, K], {
+          ...cutoffs([K, 55]),
+          reinstate: { did: OLD_K.app.key, from: 60 },
+        });
+        await back.processor.onOperations([
+          await bootstrap("ws-again", {
+            signer: OLD_K,
+            appDriveId: "app-3",
+            ordinal: 70,
+          }),
+        ]);
+        expect(await lookupAs([OLD_K, K])).toEqual(found(candidate("ws-old")));
+        expect(await lookupAs([OLD_K, K], "app-2")).toEqual(found());
+        expect(await lookupAs([OLD_K, K], "app-3")).toEqual(
+          found(candidate("ws-again", { ordinal: 70 })),
+        );
+        // A restart with the same configuration keeps it.
+        await restart([OLD_K, K], {
+          ...cutoffs([K, 55]),
+          reinstate: { did: OLD_K.app.key, from: 60 },
+        });
+        expect(await lookupAs([OLD_K, K], "app-3")).toHaveProperty(
+          "available",
+          true,
+        );
+        // Rotated out again: the forgery between the first cutoff and the
+        // reinstatement never counts.
+        await restart([NEW_K, OLD_K], cutoffs([OLD_K, 80]));
+        expect(await lookupAs([NEW_K, OLD_K], "app-2")).toEqual(found());
+        expect(await lookupAs([NEW_K, OLD_K], "app-3")).toEqual(
+          found(candidate("ws-again", { ordinal: 70 })),
+        );
+        // The old reinstating configuration, booted again, changes nothing.
+        await restart([OLD_K, K], {
+          ...cutoffs([K, 55]),
+          reinstate: { did: OLD_K.app.key, from: 60 },
+        });
+        expect(await lookupAs([OLD_K, K])).toEqual(SIGNER_MISSING);
+        expect(await lookupAs([NEW_K, OLD_K], "app-3")).toEqual(
+          found(candidate("ws-again", { ordinal: 70 })),
+        );
+      } finally {
+        warnings.restore();
+      }
+    });
+
+    it("M1, POC-B: no lookup bypasses an intact cutoff", async () => {
+      const { processor } = await rotatedOrganization();
+      await processor.onOperations([
+        await bootstrap("ws-forged", {
+          signer: OLD_K,
+          appDriveId: "app-2",
+          ordinal: 50,
+        }),
+      ]);
+      // The reviewer's PoC asked for `includeRotated`; that option is gone.
+      const lookup = BillingIndex.findWorkspaceCandidates as (
+        ...args: unknown[]
+      ) => ReturnType<typeof BillingIndex.findWorkspaceCandidates>;
+      expect(
+        await lookup(db!, "app-2", [K.app.key, OLD_K.app.key], {
+          includeRotated: true,
+        }),
+      ).toEqual(found());
+    });
+
+    it("M2: a BOOTSTRAP made before the rotation counts even when the index processes it afterwards", async () => {
+      // The index lags (or was errored): it has not processed ws-old yet.
+      await createIndex({ trusted: trust(OLD_K) });
+      const { processor, lookup } = await restart(
+        [K, OLD_K],
+        cutoffs([OLD_K, 3]),
+      );
+      await processor.onOperations([
+        await bootstrap("ws-old", { signer: OLD_K, ordinal: 3 }),
+        await bootstrap("ws-forged", {
+          signer: OLD_K,
+          appDriveId: "app-2",
+          ordinal: 4,
+        }),
+      ]);
+      expect(await lookup("app-1")).toEqual(
+        found(candidate("ws-old", { ordinal: 3 })),
+      );
+      expect(await lookup("app-2")).toEqual(found());
+    });
+
+    it("L1: a crash inside clear() loses no rotation record", async () => {
+      const warnings = captureWarnings();
+      try {
+        const { processor } = await rotatedOrganization();
+        const history = [
+          await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+          await bootstrap("ws-forged", {
+            signer: OLD_K,
+            appDriveId: "app-2",
+            ordinal: 50,
+          }),
+        ];
+        await processor.onOperations(history.slice(1));
+        // The process dies after the drop, before the tables are set up again.
+        processor.initAndUpgrade = () => Promise.reject(new Error("killed"));
+        await expect(processor.clear()).rejects.toThrow("killed");
+        // A stale configuration boots next: OLD_K is still rotated out.
+        const stale = await restart([OLD_K]);
+        await stale.processor.onOperations(history);
+        expect(await lookupAs([OLD_K], "app-2")).toEqual(SIGNER_MISSING);
+        // The intended configuration comes back with nothing lost.
+        const healthy = await restart([K, OLD_K], cutoffs([OLD_K, 1]));
+        await healthy.processor.onOperations(history);
+        expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
+        expect(await lookupAs([K, OLD_K], "app-2")).toEqual(found());
+      } finally {
+        warnings.restore();
+      }
+    });
+
+    it("L2: a processor set up during clear() cannot zero the cutoffs", async () => {
+      const { processor, lookup } = await rotatedOrganization();
+      const history = [
+        await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+      ];
+      const reinit = processor.initAndUpgrade.bind(processor);
+      processor.initAndUpgrade = async () => {
+        // The factory builds a processor for a new drive in the middle of
+        // the rebuild, on the same configuration.
+        await restart([K, OLD_K], cutoffs([OLD_K, 1]));
+        await reinit();
+      };
+      await processor.clear();
+      await processor.onOperations(history);
+      expect(await lookup("app-1")).toEqual(found(candidate("ws-old")));
+    });
+
+    it("L3: upgrading a deployment that already lists an earlier key counts its rows only up to the recorded cutoff", async () => {
+      // Before this version, OLD_K was listed and fully trusted; the index
+      // recorded its rows, a forgery among them.
+      const before = await createIndex({ trusted: trust(K) });
+      await before.processor.onOperations([
+        await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+        await bootstrap("ws-forged", {
+          signer: OLD_K,
+          appDriveId: "app-2",
+          ordinal: 5,
+        }),
+      ]);
+      // The operator audits OLD_K's rows and records its cutoff: 1.
+      const upgraded = await restart([K, OLD_K], cutoffs([OLD_K, 1]));
+      expect(await upgraded.lookup("app-1")).toEqual(
+        found(candidate("ws-old")),
+      );
+      expect(await upgraded.lookup("app-2")).toEqual(found());
+    });
+
+    it("POC-C: a replica that boots without the billing key changes no other replica's trust", async () => {
+      const warnings = captureWarnings();
+      try {
+        await rotatedOrganization();
+        await createIndex({
+          database: db,
+          trusted: () => Promise.reject(new Error("no key")),
+        });
+        expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
+        await restart([K, OLD_K], cutoffs([OLD_K, 1]));
+        expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
+      } finally {
+        warnings.restore();
+      }
+    });
   });
 });
 
@@ -897,6 +1191,7 @@ describe("BillingIndex host key and housekeeping", () => {
     const { processor, lookup } = await createIndex({
       database: db,
       trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+      rotation: cutoffs([OLD_K, 2]),
     });
     await processor.onOperations([await bootstrap("ws-1", { ordinal: 5 })]);
     expect(await lookup("app-1")).toEqual(
