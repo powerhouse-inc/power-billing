@@ -175,23 +175,28 @@ export function useBillingWorkspace({
 
   // The token provider is ambient. A wallet change can reach it before
   // Connect re-renders the editor. Never display that other account's reply.
+  const foreignReply = useCallback(
+    (workspace: Workspace | null): BillingError | null =>
+      !workspace ||
+      workspace.driveId !== driveId ||
+      workspace.me.address.toLowerCase() !== address?.toLowerCase()
+        ? {
+            code: "UNAUTHENTICATED",
+            message: "Account or drive changed. Sign in again.",
+          }
+        : null,
+    [address, driveId],
+  );
+
   const applyWorkspace = useCallback(
     (
       order: number,
       workspace: Workspace | null,
       error: BillingError | null,
     ) => {
-      if (
-        !error &&
-        (!workspace ||
-          workspace.driveId !== driveId ||
-          workspace.me.address.toLowerCase() !== address?.toLowerCase())
-      ) {
-        error = {
-          code: "UNAUTHENTICATED",
-          message: "Account or drive changed. Sign in again.",
-        };
-        workspace = null;
+      if (!error) {
+        error = foreignReply(workspace);
+        if (error) workspace = null;
       }
       applied.current = order;
       const refreshedAt = workspace ? new Date().toISOString() : null;
@@ -208,7 +213,7 @@ export function useBillingWorkspace({
       });
       return error;
     },
-    [address, driveId, sessionKey],
+    [foreignReply, sessionKey],
   );
 
   const fetchAndApply = useCallback(
@@ -237,6 +242,16 @@ export function useBillingWorkspace({
     });
     return () => controller.abort();
   }, [locating, address, client, fetchAndApply]);
+
+  /** A re-read after a command, counted so auto refresh waits for it. */
+  const refetch = useCallback(async () => {
+    requestsInFlightRef.current += 1;
+    try {
+      await fetchAndApply();
+    } finally {
+      requestsInFlightRef.current -= 1;
+    }
+  }, [fetchAndApply]);
 
   const refresh = useCallback(async () => {
     if (locating) return;
@@ -295,17 +310,16 @@ export function useBillingWorkspace({
       }
 
       if (order < applied.current) {
-        // A later read could have started before this mutation committed.
-        // Re-read without returning an obsolete snapshot to the detail view.
-        void fetchAndApply();
-        return {
-          ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            message:
-              "Workspace changed. Check the latest state before retrying.",
-          },
-        };
+        // A newer reply already landed: keep its workspace, never this one.
+        // That read could have started before this command committed, so
+        // re-read. The command's own result (a submission, history) is still
+        // valid for its caller, so a committed command is not reported failed.
+        void refetch();
+        if (result.ok) {
+          const foreign = foreignReply(result.data.workspace);
+          if (foreign) return { ok: false, error: foreign };
+        }
+        return result;
       }
       if (result.ok) {
         const error = applyWorkspace(order, result.data.workspace, null);
@@ -319,7 +333,7 @@ export function useBillingWorkspace({
         result.error.code === "INVALID_STATE" ||
         result.error.code === "NOT_FOUND"
       ) {
-        void fetchAndApply();
+        void refetch();
       }
 
       return result;
@@ -329,7 +343,8 @@ export function useBillingWorkspace({
       client,
       driveId,
       endpointResolution,
-      fetchAndApply,
+      foreignReply,
+      refetch,
       sessionKey,
       applyWorkspace,
     ],

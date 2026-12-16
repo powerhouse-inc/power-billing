@@ -143,6 +143,8 @@ Existing organizations come back only after you generate and install a new billi
 3. Add the old did to `BILLING_SIGNER_PREVIOUS_DIDS`.
 4. Restart Switchboard. New organizations bootstrap with the new key, and the reader sweep moves billing-managed `READ` rows from the old did to the new did.
 
+**Restart every replica together.** If several Switchboard replicas share the read-model store, stop them all, give each the same `BILLING_SIGNER_PRIVATE_KEY` (or key file) and the same `BILLING_SIGNER_PREVIOUS_DIDS`, then start them. Do not roll the change one replica at a time. `BillingIndex` keeps one trusted-signer table in the shared store, written by whichever replica started last. A replica whose own trusted set differs from that table refuses every organization with `UNAVAILABLE` ("Billing needs its signing key on this Switchboard. Ask the operator.") until all replicas run the same key configuration.
+
 Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
 
 - **Permission rows.** Keep the old did listed until you verify that all its billing-managed `READ` rows have been rewritten or revoked. A sweep with `legacy: 0` only describes rows processed in that pass. The sweep skips recently verified documents and may defer work or encounter errors.
@@ -465,6 +467,23 @@ To recover a stuck submission as a host operator listed in `ADMINS`:
 
    - **The invoice reached `failed`'s target status (for example `ACCEPTED` or `REJECTED`) and one of `failed.invoiceActionIds` shows applied.** Reconcile dispatches `SETTLE_LATE_TRANSITION` automatically on the next repair pass on that workspace (after the reader sweep flags the drift). To settle it manually, dispatch `SETTLE_LATE_TRANSITION` via `execute` on `/graphql/r` with `scope: "global"` and input `{ id, transitionId, actor, at }`. Include `payAfter` for `ACCEPT`, `rejection: { reason, final }` for `REJECT`, and optional `detail`. The reducer keeps `failed.actor` on the recorded event.
    - **The invoice moved out of band without one of the failed decision's own actions applied.** If the invoice reached `failed`'s target status but none of `failed.invoiceActionIds` shows applied (the jobs are refused or lost), do not dispatch `SETTLE_LATE_TRANSITION`; this needs an operator. Inspect the invoice's operations to see what changed. `powerhouse/invoice` does not permit every reverse transition, so recovery may require restoring the reactor store from backup rather than dispatching another invoice action.
+
+### Workspace failed its safety check (`WORKSPACE_UNSAFE`)
+
+`billing-api` refuses an organization when the host records prove that its Billing workspace was tampered with or that its ledger drive is gone. Members see `UNAVAILABLE` ("Billing stopped: this drive's billing workspace failed its safety check (…). This will not fix itself."), nobody can bootstrap the drive again, and Switchboard logs:
+
+```text
+WORKSPACE_UNSAFE: workspace <workspaceId> of drive <appDriveId>: <detail>.
+```
+
+The sweep skips that organization and counts it under `errors`. Unlike "the billing workspace index is catching up", this state does not clear by waiting. Only a host operator with access to the protected, ownerless documents can create it, so treat it as an incident.
+
+| `<detail>`                                                 | What the host records show                                                                                                          | What to do                                                                                                                                                                                                                                                        |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `an unexpected relationship links the workspace or ledger` | A relationship other than the ledger's single `child` link points at the workspace, or any relationship points at the ledger drive. | Find out who added it. Any relationship from a drive puts its target in that drive's sync collection. As a host operator, remove every relationship except the ledger's `child` link to the workspace. Billing serves the organization again on the next request. |
+| `a header names another document`                          | The document read under the indexed id reports a different id.                                                                      | Treat the candidate as hostile, as in [Respond to a billing key leak](#respond-to-a-billing-key-leak). Restore the reactor store from backup, or delete the hostile workspace document. Its rows leave `BillingIndex` when the deletion operation arrives.        |
+| `the ledger is not a drive`                                | The indexed ledger id names a document that is not a `powerhouse/document-drive`.                                                   | As above: the candidate does not match what Billing created. Restore from backup or delete the workspace document.                                                                                                                                                |
+| `the ledger drive no longer exists`                        | The ledger drive was deleted or purged. `BillingIndex` follows only `billing/workspace` documents, so its row stays.                | Restore the ledger drive from a reactor-store backup. If it cannot be restored, its published invoices are gone. Delete the workspace document so the drive can be bootstrapped again, then re-create the organization's directory.                               |
 
 ## Spot orphan documents
 

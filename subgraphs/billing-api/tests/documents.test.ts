@@ -128,6 +128,35 @@ describe("billing API: fail-closed policy, signer and index checks", () => {
     expect(code(await restarted.workspace(ADMIN))).toBe("UNAVAILABLE");
   });
 
+  it("says a tampered workspace or missing ledger will not pass, and alerts the operator (16 H1/H2)", async () => {
+    const t = await activeTeam();
+    const unexpected: unknown[] = [];
+    const restarted = setup(
+      t.db,
+      { onUnexpected: (error) => unexpected.push(error) },
+      t.documents,
+    );
+    t.documents.inspectWorkspace = () =>
+      Promise.resolve({
+        readable: false,
+        unsafe: "the ledger drive no longer exists",
+      });
+    for (const answer of [
+      await restarted.workspace(ADMIN),
+      await restarted.command(OPERATOR, BOOTSTRAP),
+    ]) {
+      expect(answer).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE" },
+      });
+      const message = JSON.stringify(answer);
+      expect(message).not.toContain("catching up");
+      expect(message).toContain("the ledger drive no longer exists");
+      expect(message).toContain("will not fix itself");
+    }
+    expect(String(unexpected[0])).toContain("WORKSPACE_UNSAFE");
+  });
+
   it("refuses to bootstrap without K, or when K fails to load, and creates nothing", async () => {
     const without = setup(undefined, { loadSigner: undefined });
     const missing = await without.command(OPERATOR, BOOTSTRAP);

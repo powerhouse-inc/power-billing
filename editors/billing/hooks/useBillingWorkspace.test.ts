@@ -207,6 +207,84 @@ describe("useBillingWorkspace auto refresh", () => {
     expect(current.error?.code).toBe("UNAUTHENTICATED");
   });
 
+  it("returns a superseded command's own success and keeps the newest workspace", async () => {
+    mounted = mountWorkspace(ALICE).mounted;
+    await flushMicrotasks();
+    const named = (name: string): Workspace => ({
+      ...makeWorkspace(),
+      organization: { name, active: true },
+    });
+    let release!: () => void;
+    mocks.executeCommand.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = () =>
+          resolve({ ok: true, data: { workspace: named("Stale") } });
+      }),
+    );
+    let pending!: Promise<BillingResult<CommandOutput>>;
+    act(() => {
+      pending = current.runCommand({ type: "directoryHistory" });
+    });
+    // A later refresh lands first.
+    mocks.fetchWorkspace.mockResolvedValueOnce({
+      ok: true,
+      data: named("Newer"),
+    });
+    await act(async () => {
+      await current.refresh();
+    });
+    expect(current.workspace?.organization?.name).toBe("Newer");
+    const fetches = mocks.fetchWorkspace.mock.calls.length;
+    mocks.fetchWorkspace.mockResolvedValueOnce({
+      ok: true,
+      data: named("Refetched"),
+    });
+    let result!: BillingResult<CommandOutput>;
+    await act(async () => {
+      release();
+      result = await pending;
+    });
+    // The command committed: the caller sees success, not a failure.
+    expect(result.ok).toBe(true);
+    expect(current.error).toBeNull();
+    expect(current.workspace?.organization?.name).not.toBe("Stale");
+    await flushMicrotasks();
+    // The workspace comes from a re-read newer than both replies.
+    expect(mocks.fetchWorkspace.mock.calls.length).toBe(fetches + 1);
+    expect(current.workspace?.organization?.name).toBe("Refetched");
+  });
+
+  it("rejects a superseded reply for another account", async () => {
+    mounted = mountWorkspace(ALICE).mounted;
+    await flushMicrotasks();
+    let release!: () => void;
+    mocks.executeCommand.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = () =>
+          resolve({
+            ok: true,
+            data: { workspace: { ...makeWorkspace(), driveId: "other" } },
+          });
+      }),
+    );
+    let pending!: Promise<BillingResult<CommandOutput>>;
+    act(() => {
+      pending = current.runCommand({ type: "directoryHistory" });
+    });
+    await act(async () => {
+      await current.refresh();
+    });
+    let result!: BillingResult<CommandOutput>;
+    await act(async () => {
+      release();
+      result = await pending;
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "UNAUTHENTICATED" },
+    });
+  });
+
   it("rejects foreign wallet and drive replies, including command data", async () => {
     const other = makeWorkspace();
     other.me.address = "0x2222222222222222222222222222222222222222";

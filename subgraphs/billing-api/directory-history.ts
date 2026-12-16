@@ -299,47 +299,48 @@ export function historyPage(
 }
 
 /**
- * The computed history per workspace, served again while the stored
- * directory is the one it was computed for (M2): same revision, same
- * snapshot. Only the directory's own operations change either, so anything
- * else written to the workspace leaves the entry in place.
+ * The computed history per workspace, served again while the workspace
+ * document is at the operation revision it was computed for (M2, review 16
+ * M1). That revision rises on every operation, so a request followed by a
+ * cancel, which leaves the same snapshot, is still a miss; a reshuffle also
+ * raises it. Any other write to the workspace is a miss too, which costs a
+ * replay, never a stale page. The snapshot is compared as well, so a reply
+ * from another source with a reused revision is not served.
  */
 export class DirectoryHistoryCache {
   private readonly cached = new Map<
     string,
-    { snapshot: Snapshot; entries: DirectoryHistoryEntry[] }
+    { revision: number; snapshot: Snapshot; entries: DirectoryHistoryEntry[] }
   >();
 
   constructor(private readonly max = 64) {}
 
   get(
     workspaceId: string,
+    revision: number,
     current: WorkspaceState,
   ): DirectoryHistoryEntry[] | null {
     const hit = this.cached.get(workspaceId);
-    return hit && sameSnapshot(hit.snapshot, current) ? hit.entries : null;
+    return hit &&
+      hit.revision === revision &&
+      sameSnapshot(hit.snapshot, current)
+      ? hit.entries
+      : null;
   }
 
   set(
     workspaceId: string,
+    revision: number,
     current: WorkspaceState,
     entries: DirectoryHistoryEntry[],
   ): void {
     this.cached.delete(workspaceId);
-    // Asking and cancelling can leave an identical snapshot on any replica.
-    // Only reuse it when such a cycle is impossible without a revision change.
-    if (
-      !current.policyRequest &&
-      POLICY_NAMES.some((policy) => current.policies[policy]) &&
-      current.members.filter((m) => m.roles.includes("admin")).length >= 2
-    ) {
-      return;
-    }
     if (this.cached.size >= this.max) {
       const oldest = this.cached.keys().next().value;
       if (oldest !== undefined) this.cached.delete(oldest);
     }
     this.cached.set(workspaceId, {
+      revision,
       snapshot: structuredClone(snapshotOf(current)),
       entries,
     });

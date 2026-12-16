@@ -946,10 +946,14 @@ describe("07i: directory history (A11)", () => {
     ok(await history(t, ADMIN, { limit: 2 }));
     ok(await history(t, ADMIN, { before: all.entries[1].id, limit: 2 }));
     expect(counter.reads).toBe(1);
-    // Anything else in the workspace leaves the cache alone.
+    // Any other workspace operation moves the revision: one re-read, then
+    // cached again (review 16 M1 keys the cache on the operation revision).
     ok(await t.command(ALICE, submitCommand("draft-a:1")));
+    const unchanged = ok(await history(t)).directoryHistory!;
+    expect(unchanged).toEqual(all);
+    expect(counter.reads).toBe(2);
     ok(await history(t));
-    expect(counter.reads).toBe(1);
+    expect(counter.reads).toBe(2);
     // A directory change is read on the next call.
     advance(1_000);
     const current = ok(await t.workspace(ADMIN)).directory!;
@@ -960,7 +964,7 @@ describe("07i: directory history (A11)", () => {
       }),
     );
     const after = ok(await history(t)).directoryHistory!;
-    expect(counter.reads).toBe(2);
+    expect(counter.reads).toBe(3);
     expect(after.entries[0].changes).toEqual([
       { kind: "organizationRenamed", before: "Acme Ltd", after: "Acme Group" },
     ]);
@@ -1365,6 +1369,30 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
         .directoryHistory!.entries.slice(0, 2)
         .map((e) => e.changes[0].kind),
     ).toEqual(["policyOffCancelled", "policyOffRequested"]);
+  });
+
+  it("keeps the history cache for two administrators with a policy on, until any operation", async () => {
+    const t = await twoAdminsBothOn();
+    const read = t.documents.readDirectoryOperations.bind(t.documents);
+    let reads = 0;
+    t.documents.readDirectoryOperations = (...args) => {
+      reads++;
+      return read(...args);
+    };
+    ok(await history(t));
+    ok(await history(t));
+    expect(reads).toBe(1);
+    // Request then cancel leaves the same snapshot; the revision still moves.
+    const id = await requestOff(t, ALL_ON);
+    ok(await cancelOff(t, id, BOB));
+    expect(
+      ok(await history(t))
+        .directoryHistory!.entries.slice(0, 2)
+        .map((e) => e.changes[0].kind),
+    ).toEqual(["policyOffCancelled", "policyOffRequested"]);
+    expect(reads).toBe(2);
+    ok(await history(t));
+    expect(reads).toBe(2);
   });
 
   it("records who asked, who declined, withdrew or confirmed, and when", async () => {

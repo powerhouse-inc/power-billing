@@ -49,7 +49,11 @@ export type WorkspaceRef = {
  * `none` lists the candidates the document check refused, so a cached entry
  * among them is dropped. `INDEX_CATCHING_UP`: a candidate is retired in its
  * document but not yet in the index, or could not be read; answering `none`
- * then would invite a second bootstrap.
+ * then would invite a second bootstrap. `WORKSPACE_UNSAFE` (review 16 H1/H2):
+ * the earliest candidate's host records prove tampering or absence (an extra
+ * relationship, a header that names another document, a ledger that is not a
+ * drive or no longer exists). That does not pass with time: an operator must
+ * repair it, so it is not reported as catching up.
  */
 export type WorkspaceLookup =
   | { kind: "found"; workspace: WorkspaceRef }
@@ -57,6 +61,13 @@ export type WorkspaceLookup =
   | {
       kind: "unavailable";
       reason: "SIGNER_MISSING" | "INDEX_NOT_READY" | "INDEX_CATCHING_UP";
+    }
+  | {
+      kind: "unavailable";
+      reason: "WORKSPACE_UNSAFE";
+      workspaceId: string;
+      /** What the host records prove, for the operator's log. */
+      detail: string;
     };
 
 /**
@@ -156,6 +167,16 @@ export interface BillingDocuments {
     workspaceId: string,
     request: BillingRequest,
   ): Promise<WorkspaceState>;
+
+  /**
+   * The global state with the document's global operation revision, from one
+   * read. The revision rises on every global operation (request and cancel
+   * included, and a reshuffle), so it keys what is derived from the state.
+   */
+  readWorkspaceRevision(
+    workspaceId: string,
+    request: BillingRequest,
+  ): Promise<{ state: WorkspaceState; revision: number }>;
 
   /**
    * The workspace's DIRECTORY_ACTION_TYPES operations on branch `main`,
@@ -330,7 +351,8 @@ export type HostProtection = {
 
 /** What the host says about a candidate and its ledger. */
 export type CandidateEvidence =
-  | { readable: false }
+  /** `unsafe`: a permanent proof of tampering or absence, not a read failure. */
+  | { readable: false; unsafe?: string }
   | {
       readable: true;
       documentType: string;
@@ -377,7 +399,11 @@ export function judgeCandidate(
   evidence: CandidateEvidence,
 ): CandidateVerdict {
   if (candidate.retired) return reject("retired in the index");
-  if (!evidence.readable) return reject("unreadable", true);
+  if (!evidence.readable) {
+    return evidence.unsafe
+      ? reject(evidence.unsafe)
+      : reject("unreadable", true);
+  }
   if (evidence.documentType !== WORKSPACE_DOCUMENT_TYPE) {
     return reject("not a billing/workspace");
   }
@@ -435,12 +461,20 @@ export async function selectWorkspace(
       (a.workspaceDocumentId < b.workspaceDocumentId ? -1 : 1),
   );
   for (const candidate of ordered) {
-    const evidence = candidate.retired
-      ? ({ readable: false } as const)
+    const evidence: CandidateEvidence = candidate.retired
+      ? { readable: false }
       : await inspect(candidate).catch(() => ({ readable: false }) as const);
     // A read failure is not proof that the earlier workspace is invalid.
+    // Proof of tampering or absence stops selection too, but says so.
     if (!candidate.retired && !evidence.readable) {
-      return { kind: "unavailable", reason: "INDEX_CATCHING_UP" };
+      return evidence.unsafe
+        ? {
+            kind: "unavailable",
+            reason: "WORKSPACE_UNSAFE",
+            workspaceId: candidate.workspaceDocumentId,
+            detail: evidence.unsafe,
+          }
+        : { kind: "unavailable", reason: "INDEX_CATCHING_UP" };
     }
     const verdict = judgeCandidate(appDriveId, candidate, evidence);
     if (verdict.accept) {
@@ -632,6 +666,27 @@ const NO_CHANGE = (): ReaderChange => ({
   legacy: [],
 });
 
+/**
+ * The reactor's names for a document that is not there: DocumentNotFoundError,
+ * its DocumentPurgedError subclass, and DocumentDeletedError
+ * (reactor dist/load-spec-Bdah4e1H.js:9-15,182-212). Only the name crosses
+ * the job queue, so match by name.
+ */
+const ABSENT_ERRORS = new Set([
+  "DocumentNotFoundError",
+  "DocumentPurgedError",
+  "DocumentDeletedError",
+]);
+const ABSENT = Symbol("absent");
+
+/** The value, or ABSENT when the reactor says the document is not there. */
+function orAbsent<T>(read: Promise<T>): Promise<T | typeof ABSENT> {
+  return read.catch((error: unknown) => {
+    if (error instanceof Error && ABSENT_ERRORS.has(error.name)) return ABSENT;
+    throw error;
+  });
+}
+
 /** Production BillingDocuments adapter backed by Switchboard's reactor and BillingIndex. */
 export function createSwitchboardDocuments(
   deps: SwitchboardDocumentsDeps,
@@ -644,10 +699,11 @@ export function createSwitchboardDocuments(
     return permissions;
   }
 
+  /** null: an edge that is not `child`, or more than one page of them. */
   async function parentsOf(
     read: ReturnType<SwitchboardDocumentsDeps["hostRead"]>,
     id: string,
-  ): Promise<string[]> {
+  ): Promise<string[] | null> {
     // Any edge from a drive includes its target in that drive's sync collection.
     // The only permitted incoming edge is a single child link from the ledger.
     const page = await read.getIncomingRelationshipEdges(id);
@@ -655,7 +711,7 @@ export function createSwitchboardDocuments(
       page.nextCursor ||
       page.results.some((edge) => edge.relationshipType !== "child")
     ) {
-      throw new Error("Unexpected billing drive relationship.");
+      return null;
     }
     return page.results.map((edge) => edge.sourceId);
   }
@@ -689,19 +745,37 @@ export function createSwitchboardDocuments(
         [workspaceGrants, ledgerGrants],
       ] = await Promise.all([
         read.get(id),
-        read.get(ledgerId),
+        // Only the ledger's header and `document` scope: its global state
+        // lists a node per invoice. IReactorReadClient.get with
+        // ViewFilter.scopes (reactor dist/index-lyCdMyla.d.ts:354-363) reads
+        // only the header, `document` and the named scopes
+        // (dist/document-indexer-Dvatvj56.js:1562-1596).
+        orAbsent(read.get(ledgerId, { scopes: ["document"] })),
         permissions?.getDocumentProtection(id) ?? null,
         permissions?.getDocumentProtection(ledgerId) ?? null,
         parentsOf(read, id),
-        parentsOf(read, ledgerId),
+        orAbsent(parentsOf(read, ledgerId)),
         grantCounts(permissions, [id, ledgerId]),
       ]);
-      if (
-        document.header.id !== id ||
-        ledger.header.id !== ledgerId ||
-        ledger.header.documentType !== DRIVE_DOCUMENT_TYPE
-      ) {
-        return { readable: false };
+      // The index only follows billing/workspace documents, so a deleted
+      // ledger never leaves the candidate list: permanent, not a lag.
+      if (ledger === ABSENT || ledger.state.document.isDeleted) {
+        return { readable: false, unsafe: "the ledger drive no longer exists" };
+      }
+      if (document.header.id !== id || ledger.header.id !== ledgerId) {
+        return { readable: false, unsafe: "a header names another document" };
+      }
+      if (ledger.header.documentType !== DRIVE_DOCUMENT_TYPE) {
+        return { readable: false, unsafe: "the ledger is not a drive" };
+      }
+      if (wsParents === null || ledgerParents === null) {
+        return {
+          readable: false,
+          unsafe: "an unexpected relationship links the workspace or ledger",
+        };
+      }
+      if (ledgerParents === ABSENT) {
+        return { readable: false, unsafe: "the ledger drive no longer exists" };
       }
       return {
         readable: true,
@@ -756,6 +830,10 @@ export function createSwitchboardDocuments(
     },
 
     async readWorkspace(workspaceId, request) {
+      return (await this.readWorkspaceRevision(workspaceId, request)).state;
+    },
+
+    async readWorkspaceRevision(workspaceId, request) {
       const clients = deps.clientsOf(request);
       const document = await clients.read.get(workspaceId);
       if (!BillingWorkspace.utils.isDocumentOfType(document)) {
@@ -763,7 +841,12 @@ export function createSwitchboardDocuments(
           `Document ${workspaceId} is not a ${WORKSPACE_DOCUMENT_TYPE}.`,
         );
       }
-      return document.state.global;
+      // PHDocumentHeader.revision: per scope, updated on every operation
+      // (@powerhousedao/shared dist/types-6Us02E_e.d.ts:518-524).
+      return {
+        state: document.state.global,
+        revision: document.header.revision.global,
+      };
     },
 
     async readDirectoryOperations(workspaceId, request, max) {

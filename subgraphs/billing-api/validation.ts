@@ -109,6 +109,27 @@ export function receiptAmount(value: unknown, field: string): number {
   return finite(value, field, { min: Number.MIN_VALUE, max: 1e12 });
 }
 
+/**
+ * Amounts are plain floats with no currency precision (`receiptAmount` above),
+ * and the invoice model compares prices with an absolute tolerance of 1e-5
+ * (`LINE_ITEM_PRICE_TOLERANCE`, @powerhousedao/invoice
+ * dist/node/invoice-ldrzLByD.mjs:1951; v1 `EPSILON`, :904). A typed amount
+ * matches a computed total within that tolerance, or a few float steps of the
+ * total where those are larger (near the 1e12 cap one step is ~1e-4). Both
+ * stay far below a cent, so a shortfall is still refused.
+ */
+export function sameAmount(typed: number, total: number): boolean {
+  return (
+    Math.abs(typed - total) <=
+    Math.max(1e-5, 8 * Number.EPSILON * Math.abs(total))
+  );
+}
+
+/** A computed total as a person reads it: no float noise past 15 digits. */
+export function displayAmount(total: number): string {
+  return String(Number(total.toPrecision(15)));
+}
+
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;

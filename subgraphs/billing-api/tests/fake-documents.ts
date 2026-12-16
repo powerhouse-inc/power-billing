@@ -239,6 +239,14 @@ export type FakeBillingDocuments = BillingDocuments & {
   markQuery(request: object): void;
   /** Writes attempted for query requests, all refused. */
   refusedQueryWrites: number;
+  /**
+   * Rewrites an invoice document's global state, bypassing every check. Models
+   * an invoice reduced by an older model version (v1 stores unrounded totals).
+   */
+  tamperInvoice(
+    documentId: string,
+    change: (state: InvoiceState) => void,
+  ): void;
   /** Rewrites a workspace document's state, bypassing every check. */
   tamperState(
     workspaceId: string,
@@ -659,6 +667,17 @@ export function createFakeBillingDocuments(
       return Promise.resolve(structuredClone(doc.state.global));
     },
 
+    readWorkspaceRevision(workspaceId) {
+      const doc = workspaces.get(workspaceId);
+      if (!doc) {
+        return Promise.reject(new Error(`Workspace ${workspaceId} not found.`));
+      }
+      return Promise.resolve({
+        state: structuredClone(doc.state.global),
+        revision: doc.header.revision.global,
+      });
+    },
+
     readDirectoryOperations(workspaceId, _request, max) {
       const doc = workspaces.get(workspaceId);
       if (!doc) {
@@ -947,6 +966,17 @@ export function createFakeBillingDocuments(
       if (patch.protected !== undefined) record.protected = patch.protected;
       if (patch.grants) record.grants = structuredClone(patch.grants);
       if (patch.extraParents) record.extraParents = [...patch.extraParents];
+    },
+
+    tamperInvoice(documentId, change) {
+      const doc = invoices.get(documentId);
+      if (!doc) throw new Error(`Invoice ${documentId} not found.`);
+      const state = structuredClone(doc.state.global);
+      change(state);
+      invoices.set(documentId, {
+        ...doc,
+        state: { ...doc.state, global: state },
+      });
     },
 
     tamperState(workspaceId, change) {

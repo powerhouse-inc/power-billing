@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { IProcessorHostModule } from "@powerhousedao/reactor-browser";
 import type {
   IRelationalDb,
@@ -389,6 +391,40 @@ describe("BillingIndex trust rule (design 07 A12)", () => {
     const database = db!;
     const rotated = await createIndex({ database });
     expect(await rotated.lookup("app-1")).toEqual(found());
+  });
+
+  it("refuses on a replica whose trusted set differs from the shared table until they agree (16 H8)", async () => {
+    // Two replicas share one read-model store. The rotated one starts last.
+    const old = await createIndex({
+      trusted: () => Promise.resolve([K.app.key]),
+    });
+    await old.processor.onOperations([await bootstrap("ws-1")]);
+    const database = db!;
+    await createIndex({
+      database,
+      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+    });
+    const lookupAs = (expected: string[]) =>
+      BillingIndex.findWorkspaceCandidates(database, "app-1", expected);
+    // The replica still on the old configuration refuses every organization.
+    expect(await lookupAs([K.app.key])).toEqual({
+      available: false,
+      reason: "SIGNER_MISSING",
+    });
+    expect(await lookupAs([K.app.key, OLD_K.app.key])).toEqual(
+      found(candidate("ws-1")),
+    );
+    // So the runbook says to restart every replica together.
+    const runbook = readFileSync(
+      fileURLToPath(new URL("../../BILLING-OPERATOR.md", import.meta.url)),
+      "utf8",
+    );
+    const rotation = runbook.slice(
+      runbook.indexOf("### Rotate the billing key"),
+      runbook.indexOf("### Respond to a billing key leak"),
+    );
+    expect(rotation).toContain("Restart every replica together");
+    expect(rotation).toContain("same `BILLING_SIGNER_PREVIOUS_DIDS`");
   });
 });
 

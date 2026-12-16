@@ -92,6 +92,8 @@ function adapter(
     parents?: Map<string, string[]>;
     extraLink?: boolean;
     moreParents?: boolean;
+    /** Each host `get` view, by document id. */
+    views?: Map<string, unknown>;
     protection?: Map<
       string,
       { protected: boolean; ownerAddress: string | null }
@@ -228,11 +230,14 @@ function adapter(
     "host",
     calls,
     {
-      get: (id: string) => {
+      get: (id: string, view?: unknown) => {
+        options.views?.set(id, view);
         const document = documents.get(id);
-        return document
-          ? Promise.resolve(document)
-          : Promise.reject(new Error("not found"));
+        if (document) return Promise.resolve(document);
+        // The reactor's DocumentNotFoundError, matched by name.
+        const missing = new Error(`Document ${id} not found`);
+        missing.name = "DocumentNotFoundError";
+        return Promise.reject(missing);
       },
       getOutgoingRelationshipEdges: (
         id: string,
@@ -492,6 +497,69 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
       (await adapter({ documents, parents }).port.findWorkspace(APP_DRIVE))
         .kind,
     ).toBe("unavailable");
+  });
+
+  it("answers WORKSPACE_UNSAFE, not catching up, for tampering or a missing ledger (16 H1/H2)", async () => {
+    const parents = new Map([["ws-1", ["ledger-1"]]]);
+    const unsafe = {
+      kind: "unavailable",
+      reason: "WORKSPACE_UNSAFE",
+      workspaceId: "ws-1",
+    };
+    for (const extra of [{ extraLink: true }, { moreParents: true }]) {
+      const { port } = adapter({ documents: await seed(), parents, ...extra });
+      expect(await port.findWorkspace(APP_DRIVE)).toMatchObject({
+        ...unsafe,
+        detail: "an unexpected relationship links the workspace or ledger",
+      });
+    }
+    const variants: [string, (documents: Map<string, PHDocument>) => void][] = [
+      ["the ledger drive no longer exists", (d) => d.delete("ledger-1")],
+      [
+        "the ledger drive no longer exists",
+        (d) => {
+          const ledger = d.get("ledger-1")!;
+          d.set("ledger-1", {
+            ...ledger,
+            state: {
+              ...ledger.state,
+              document: { ...ledger.state.document, isDeleted: true },
+            },
+          });
+        },
+      ],
+      [
+        "the ledger is not a drive",
+        (d) => d.set("ledger-1", stubDocument("ledger-1", "billing/workspace")),
+      ],
+      [
+        "a header names another document",
+        (d) => {
+          const ws = d.get("ws-1")!;
+          d.set("ws-1", { ...ws, header: { ...ws.header, id: "ws-2" } });
+        },
+      ],
+    ];
+    for (const [detail, change] of variants) {
+      const documents = await seed();
+      change(documents);
+      const { port } = adapter({ documents, parents });
+      expect(await port.findWorkspace(APP_DRIVE)).toEqual({
+        ...unsafe,
+        detail,
+      });
+    }
+  });
+
+  it("reads only the ledger's header and document scope, not its node list", async () => {
+    const views = new Map<string, unknown>();
+    const { port } = adapter({
+      documents: await seed(),
+      parents: new Map([["ws-1", ["ledger-1"]]]),
+      views,
+    });
+    expect((await port.findWorkspace(APP_DRIVE)).kind).toBe("found");
+    expect(views.get("ledger-1")).toEqual({ scopes: ["document"] });
   });
 
   it("answers UNAVAILABLE (catching up) when a candidate can't be read", async () => {

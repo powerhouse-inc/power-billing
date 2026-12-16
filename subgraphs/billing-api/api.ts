@@ -62,6 +62,8 @@ import {
   evidence,
   invoiceSnapshot,
   receiptAmount,
+  sameAmount,
+  displayAmount,
   parseCommand,
   type SanitizedInvoice,
 } from "./validation.js";
@@ -454,6 +456,14 @@ const SIGNER_UNAVAILABLE =
   "Billing needs its signing key on this Switchboard. Ask the operator.";
 
 /**
+ * Review 16 H1/H2: the host records prove the workspace was tampered with or
+ * its ledger is gone. Kept as UNAVAILABLE (no new protocol code) with a
+ * message that says it will not pass by itself.
+ */
+const workspaceUnsafe = (detail: string) =>
+  `Billing stopped: this drive's billing workspace failed its safety check (${detail}). This will not fix itself. Ask the operator to follow "Workspace failed its safety check" in BILLING-OPERATOR.md.`;
+
+/**
  * `canWrite`: the request is a mutation. Query-bound host clients refuse
  * writes, so a query never writes (07c SM2). `restricted`: admitted without
  * drive READ, only as the owner of submissions here (ADR 0008).
@@ -761,6 +771,14 @@ export function createBillingApi(
         if (lookup.reason === "SIGNER_MISSING") {
           fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
         }
+        if (lookup.reason === "WORKSPACE_UNSAFE") {
+          options.onUnexpected?.(
+            new Error(
+              `WORKSPACE_UNSAFE: workspace ${lookup.workspaceId} of drive ${appDriveId}: ${lookup.detail}.`,
+            ),
+          );
+          fail("UNAVAILABLE", workspaceUnsafe(lookup.detail));
+        }
         if (lookup.reason === "INDEX_CATCHING_UP") {
           fail(
             "UNAVAILABLE",
@@ -776,12 +794,19 @@ export function createBillingApi(
   async function loadWorkspace(
     caller: Caller,
     request: BillingRequest,
-  ): Promise<{ ref: WorkspaceRef; state: WorkspaceState } | null> {
+  ): Promise<{
+    ref: WorkspaceRef;
+    state: WorkspaceState;
+    revision: number;
+  } | null> {
     const appDriveId = caller.driveId;
     const lookup = await lookupWorkspaceRef(caller, request);
     if (!lookup) return null;
     const { ref, fromCache } = lookup;
-    const state = await documents.readWorkspace(ref.workspaceId, request);
+    const { state, revision } = await documents.readWorkspaceRevision(
+      ref.workspaceId,
+      request,
+    );
     const organization = state.organization;
     // The document must belong to this drive and ledger (07c review M4).
     const belongs =
@@ -805,13 +830,21 @@ export function createBillingApi(
     }
     if (fromCache) {
       const evidence = await documents.inspectWorkspace(ref);
+      if (!evidence.readable && evidence.unsafe) {
+        options.onUnexpected?.(
+          new Error(
+            `WORKSPACE_UNSAFE: workspace ${ref.workspaceId} of drive ${appDriveId}: ${evidence.unsafe}.`,
+          ),
+        );
+        fail("UNAVAILABLE", workspaceUnsafe(evidence.unsafe));
+      }
       if (
         !judgeCandidate(appDriveId, { ...ref, retired: false }, evidence).accept
       ) {
         fail("UNAVAILABLE", "Billing cannot verify the new workspace yet.");
       }
     }
-    return { ref, state };
+    return { ref, state, revision };
   }
 
   function viewerOf(caller: Caller, ws: WorkspaceState | null): Viewer {
@@ -996,11 +1029,13 @@ export function createBillingApi(
           build: (_record, invoice) => {
             // The contributor confirms the full invoice total. A different amount
             // is a payment issue for finance, not a receipt.
+            // Compared within the invoice's float precision (sameAmount): v1
+            // invoices store unrounded totals such as 110.00000000000001.
             const total = invoice.totalPriceTaxIncl;
-            if (command.amount !== total) {
+            if (!sameAmount(command.amount, total)) {
               fail(
                 "INVALID_INPUT",
-                `Confirm the invoice total (${total} ${invoice.currency}). If you received a different amount, tell finance.`,
+                `Confirm the invoice total (${displayAmount(total)} ${invoice.currency}). If you received a different amount, tell finance.`,
                 "amount",
               );
             }
@@ -1283,12 +1318,12 @@ export function createBillingApi(
           "Billing is not set up for this drive yet.",
         );
       }
-      const { ref, state } = loaded;
+      const { ref, state, revision } = loaded;
       const viewer = viewerOf(caller, state);
       if (!has(viewer, "admin")) {
         fail("FORBIDDEN", POLICY_MESSAGES.historyNotAdmin);
       }
-      let entries = histories.get(ref.workspaceId, state);
+      let entries = histories.get(ref.workspaceId, revision, state);
       if (entries === null) {
         const read = await documents.readDirectoryOperations(
           ref.workspaceId,
@@ -1313,7 +1348,7 @@ export function createBillingApi(
           );
           fail("UNAVAILABLE", POLICY_MESSAGES.historyUnavailable);
         }
-        histories.set(ref.workspaceId, state, entries);
+        histories.set(ref.workspaceId, revision, state, entries);
       }
       const page = historyPage(
         entries,
@@ -3002,6 +3037,18 @@ export function createBillingApi(
     for (const appDriveId of drives) {
       try {
         const lookup = await documents.findWorkspace(appDriveId, by.managed);
+        if (
+          lookup.kind === "unavailable" &&
+          lookup.reason === "WORKSPACE_UNSAFE"
+        ) {
+          // Not swept, and not a lag: counted so the operator looks (16 H1).
+          report.errors += 1;
+          options.onUnexpected?.(
+            new Error(
+              `WORKSPACE_UNSAFE: workspace ${lookup.workspaceId} of drive ${appDriveId}: ${lookup.detail}.`,
+            ),
+          );
+        }
         if (lookup.kind !== "found") continue;
         const ref = lookup.workspace;
         report.workspaces += 1;

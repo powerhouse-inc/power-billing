@@ -20,13 +20,15 @@ const wallet = (w: Record<string, unknown>) => ({
   },
 });
 
-async function paid(total = 5000) {
+async function paid(total = 5000, item: Record<string, unknown> = {}) {
   const t = await activeTeam();
   const id = ok(
     await t.command(
       ALICE,
       submitCommand("draft:1", {
-        lineItems: [lineItem({ quantity: 1, unitPriceTaxExcl: total })],
+        lineItems: [
+          lineItem({ quantity: 1, unitPriceTaxExcl: total, ...item }),
+        ],
       }),
     ),
   ).submission!.id;
@@ -96,6 +98,30 @@ describe("review A fixes", () => {
       code(await t.command(ALICE, { ...receipt, amount: 1e12 - 100 })),
     ).toBe("INVALID_INPUT");
     ok(await t.command(ALICE, { ...receipt, amount: 1e12 }));
+  });
+
+  it("accepts the true total typed against a float-noisy computed total", async () => {
+    const t = await paid(100, { taxPercent: 10 });
+    // Invoice v1 sums unrounded floats (invoice-ldrzLByD.mjs:895-902): 100 at
+    // 10% tax is stored as 110.00000000000001. v2 cleans it; v1 invoices remain.
+    const { id: documentId } =
+      t.documents.documentsOfType("powerhouse/invoice")[0];
+    t.documents.tamperInvoice(documentId, (state) => {
+      state.totalPriceTaxIncl = 100 * 1.1;
+    });
+    const receipt = {
+      type: "confirmReceipt",
+      submissionId: t.id,
+      paymentId: t.paymentId,
+    };
+    const short = await t.command(ALICE, { ...receipt, amount: 109.99 });
+    expect(short).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "amount" },
+    });
+    // The message shows the total as the contributor would type it.
+    expect(JSON.stringify(short)).toContain("(110 USD)");
+    ok(await t.command(ALICE, { ...receipt, amount: 110 }));
   });
 
   it("refuses totals outside the receipt range before reserving the number", async () => {
