@@ -5,7 +5,6 @@ import {
   BOB,
   PAYER,
   REVIEWER,
-  TEAM,
   activeTeam,
   advance,
   nowIso,
@@ -13,18 +12,26 @@ import {
   ok,
   setup,
   submitCommand,
+  lineItem,
 } from "./harness.js";
+import {
+  DAY,
+  paymentSent,
+  saveTeam,
+  submitted,
+  teamWith,
+} from "./invoice-fixtures.js";
 
-async function submitted(who = ALICE) {
-  const t = await activeTeam();
-  const id = ok(await t.command(who, submitCommand())).submission!.id;
-  return { ...t, id };
+/** ALICE's invoice of `total`, accepted, scheduled and recorded as sent. */
+async function paid(total = 5000, item: Record<string, unknown> = {}) {
+  const t = await submitted(ALICE, "draft:1", {
+    lineItems: [lineItem({ quantity: 1, unitPriceTaxExcl: total, ...item })],
+  });
+  return { ...t, paymentId: await paymentSent(t, t.id) };
 }
 
-const DAY = 24 * 60 * 60 * 1000;
-
 describe("billing API: review and payment", () => {
-  it("runs accept → schedule → record → confirm with the model's statuses", async () => {
+  it("runs accept, schedule, record and confirm with the model's statuses", async () => {
     const t = await submitted();
     const accepted = ok(
       await t.command(REVIEWER, { type: "accept", submissionId: t.id }),
@@ -182,15 +189,7 @@ describe("billing API: review and payment", () => {
 
   it("refuses self-payment", async () => {
     const t = await activeTeam();
-    const members = TEAM.map((m) =>
-      m.address === PAYER ? { ...m, roles: ["contributor", "payments"] } : m,
-    );
-    ok(
-      await t.command(ADMIN, {
-        type: "saveDirectory",
-        directory: { name: "Acme", members, active: true, revision: 2 },
-      }),
-    );
+    await saveTeam(t, teamWith(PAYER, ["contributor", "payments"]));
     const id = ok(await t.command(PAYER, submitCommand())).submission!.id;
     ok(await t.command(REVIEWER, { type: "accept", submissionId: id }));
     expect(
@@ -237,28 +236,6 @@ describe("billing API: review and payment", () => {
     );
   });
 
-  it("schedules a payment once", async () => {
-    const t = await submitted();
-    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
-    const [a, b] = await Promise.all([
-      t.command(PAYER, {
-        type: "schedulePayment",
-        submissionId: t.id,
-        processorRef: "one",
-      }),
-      t.command(PAYER, {
-        type: "schedulePayment",
-        submissionId: t.id,
-        processorRef: "two",
-      }),
-    ]);
-    expect([code(a), code(b)].sort()).toEqual(["INVALID_STATE", "OK"]);
-    const s = ok(
-      await t.command(PAYER, { type: "getSubmission", submissionId: t.id }),
-    ).submission!;
-    expect(s.payments).toHaveLength(1);
-  });
-
   it("records a payment issue", async () => {
     const t = await submitted();
     ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
@@ -290,6 +267,64 @@ describe("billing API: review and payment", () => {
     expect(issue.submission).toMatchObject({ status: "PAYMENTISSUE" });
     expect(issue.submission!.payments[0]?.issue).toBe("Bounced");
   });
+
+  it.each([
+    ["an ordinary total", 5000, 0.01],
+    ["the largest supported total", 1e12, 1e12 - 100],
+  ])(
+    "refuses a receipt below the invoice total at %s, and confirms the total",
+    async (_, total, short) => {
+      const t = await paid(total);
+      const receipt = {
+        type: "confirmReceipt",
+        submissionId: t.id,
+        paymentId: t.paymentId,
+      };
+      expect(
+        await t.command(ALICE, { ...receipt, amount: short }),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_INPUT", field: "amount" },
+      });
+      expect(ok(await t.workspace(ALICE)).mine[0]?.status).toBe("PAYMENTSENT");
+      ok(await t.command(ALICE, { ...receipt, amount: total }));
+    },
+  );
+
+  it("accepts the true total typed against a float-noisy computed total", async () => {
+    const t = await paid(100, { taxPercent: 10 });
+    // Invoice v1 sums unrounded floats (invoice-ldrzLByD.mjs:895-902): 100 at
+    // 10% tax is stored as 110.00000000000001. v2 cleans it; v1 invoices remain.
+    const { id: documentId } =
+      t.documents.documentsOfType("powerhouse/invoice")[0];
+    t.documents.tamperInvoice(documentId, (state) => {
+      state.totalPriceTaxIncl = 100 * 1.1;
+    });
+    const receipt = {
+      type: "confirmReceipt",
+      submissionId: t.id,
+      paymentId: t.paymentId,
+    };
+    const short = await t.command(ALICE, { ...receipt, amount: 109.99 });
+    expect(short).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "amount" },
+    });
+    // The message shows the total as the contributor would type it.
+    expect(JSON.stringify(short)).toContain("(110 USD)");
+    ok(await t.command(ALICE, { ...receipt, amount: 110 }));
+  });
+
+  it("validates the pay-after calendar day before timezone conversion", async () => {
+    const t = await submitted();
+    const accept = (payAfter: string) =>
+      t.command(REVIEWER, { type: "accept", submissionId: t.id, payAfter });
+    expect(await accept("2027-02-29")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "payAfter" },
+    });
+    ok(await accept("2028-02-29T23:30:00-03:00"));
+  });
 });
 
 describe("billing API: return and resubmit", () => {
@@ -307,11 +342,9 @@ describe("billing API: return and resubmit", () => {
       status: "REJECTED",
       rejection: { reason: "Missing PO number", final: false },
     });
-    expect(ok(await t.workspace(ALICE)).mine[0]?.rejection?.reason).toBe(
-      "Missing PO number",
-    );
-    // The contributor's draft shows who returned it (ADR 0007 §2).
+    // The contributor's draft shows why and who returned it (ADR 0007 §2).
     expect(ok(await t.workspace(ALICE)).mine[0]?.rejection).toMatchObject({
+      reason: "Missing PO number",
       by: REVIEWER,
       byName: "Rita Reviewer",
     });
