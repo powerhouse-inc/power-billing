@@ -9,11 +9,18 @@
  * after creating them on this device. Sync cannot write browser storage, so a
  * planted index is never read, whatever it claims.
  *
- * Only ids are kept here: the settings and links themselves live in the
- * documents (ADR 0012). Settings > Reset retires the account's anchors: they
- * are no longer read, so the next draft starts a new device-only drafts
- * drive, but Billing keeps checking that a retired drive never syncs with the
- * organization's host. Nothing is deleted.
+ * Only ids are kept here: the settings, links and the list of private drafts
+ * live in the documents (ADR 0012). Since ADR 0021 a new index is a loose
+ * document with no drive; it is kept under the v2 key. The v1 key holds the
+ * indexes made earlier, each in its device-only drafts drive: Billing still
+ * reads it (to fold those drives in and to recognise them), and only Reset
+ * writes it. Old code that is still open in another tab reads and writes v1
+ * only, so it can never overwrite a v2 id.
+ *
+ * Settings > Reset retires the account's anchors: they are no longer read, so
+ * the next draft starts a new private index, but Billing keeps checking that
+ * a retired drive never syncs with the organization's host. Nothing is
+ * deleted.
  *
  * The same storage also keeps, for the whole device, the id and host of every
  * organization drive Billing was opened on (M2): a personal Switchboard must
@@ -28,7 +35,12 @@ import type { AccountKey } from "./registry.js";
 
 export interface DeviceAnchor {
   documentId: string;
-  driveId: string;
+  /**
+   * The device-only drafts drive the index was made in (before ADR 0021), or
+   * an old drive whose drafts it adopted; null for an index that never had a
+   * drive.
+   */
+  driveId: string | null;
 }
 
 export interface DeviceAnchors {
@@ -38,7 +50,7 @@ export interface DeviceAnchors {
   isDeviceDrive(driveId: string): boolean;
   /** The indexes Reset retired: never read again, but their drives stay watched. */
   listRetired(account: AccountKey): DeviceAnchor[];
-  /** Remembers an index this device just created and initialized. */
+  /** Remembers an index this device just created and initialized (v2 key). */
   add(account: AccountKey, anchor: DeviceAnchor): void;
   /** Retires every index the account still uses on this device. */
   retire(account: AccountKey): void;
@@ -57,9 +69,16 @@ export type AnchorStorage = Pick<
 >;
 
 const DEVICE_PREFIX = "ph-billing:device-index:v1:";
+const LOOSE_PREFIX = "ph-billing:private-index:v2:";
 
+/** The anchors of indexes made in a device-only drafts drive (before ADR 0021). */
 export function deviceAnchorKey(account: AccountKey): string {
   return DEVICE_PREFIX + account;
+}
+
+/** The anchors of indexes made since ADR 0021: loose documents. */
+export function looseAnchorKey(account: AccountKey): string {
+  return LOOSE_PREFIX + account;
 }
 
 /** Device-wide, not per account: a host one account opened is an organization host for all. */
@@ -80,7 +99,8 @@ function parseOrganizationHosts(raw: string | null): KnownOrganizationHosts {
   }
 }
 
-const AnchorsSchema = z.array(
+/** v1: every index was made in a drive. */
+const DriveAnchorsSchema = z.array(
   z.object({
     documentId: z.string().min(1),
     driveId: z.string().min(1),
@@ -88,12 +108,28 @@ const AnchorsSchema = z.array(
   }),
 );
 
-type StoredAnchor = z.infer<typeof AnchorsSchema>[number];
+/** v2: a loose index, with the old drive it adopted, if any. */
+const LooseAnchorsSchema = z.array(
+  z.object({
+    documentId: z.string().min(1),
+    driveId: z.string().min(1).optional(),
+    retired: z.literal(true).optional(),
+  }),
+);
 
-function parse(raw: string | null): StoredAnchor[] {
+interface StoredAnchor {
+  documentId: string;
+  driveId?: string;
+  retired?: true;
+}
+
+function parse(
+  schema: typeof DriveAnchorsSchema | typeof LooseAnchorsSchema,
+  raw: string | null,
+): StoredAnchor[] {
   if (raw === null) return [];
   try {
-    const parsed = AnchorsSchema.safeParse(JSON.parse(raw));
+    const parsed = schema.safeParse(JSON.parse(raw));
     return parsed.success ? parsed.data : [];
   } catch {
     return [];
@@ -101,19 +137,45 @@ function parse(raw: string | null): StoredAnchor[] {
 }
 
 function anchorOf({ documentId, driveId }: StoredAnchor): DeviceAnchor {
-  return { documentId, driveId };
+  return { documentId, driveId: driveId ?? null };
+}
+
+function stored({ documentId, driveId }: DeviceAnchor): StoredAnchor {
+  return driveId === null ? { documentId } : { documentId, driveId };
 }
 
 export function storageDeviceAnchors(storage: AnchorStorage): DeviceAnchors {
-  const read = (account: AccountKey) =>
-    parse(storage.getItem(deviceAnchorKey(account)));
+  const readDrive = (account: AccountKey) =>
+    parse(DriveAnchorsSchema, storage.getItem(deviceAnchorKey(account)));
+  const readLoose = (account: AccountKey) =>
+    parse(LooseAnchorsSchema, storage.getItem(looseAnchorKey(account)));
+  /** v1 first: those indexes are older. */
+  const read = (account: AccountKey) => [
+    ...readDrive(account),
+    ...readLoose(account),
+  ];
+  const retireKey = (key: string, known: StoredAnchor[]) => {
+    if (known.every((entry) => entry.retired)) return;
+    storage.setItem(
+      key,
+      JSON.stringify(
+        known.map((entry) => ({ ...stored(anchorOf(entry)), retired: true })),
+      ),
+    );
+  };
   return {
     isDeviceDrive(driveId) {
       for (let i = 0; i < storage.length; i++) {
         const key = storage.key(i);
+        const schema = key?.startsWith(DEVICE_PREFIX)
+          ? DriveAnchorsSchema
+          : key?.startsWith(LOOSE_PREFIX)
+            ? LooseAnchorsSchema
+            : null;
         if (
-          key?.startsWith(DEVICE_PREFIX) &&
-          parse(storage.getItem(key)).some((a) => a.driveId === driveId)
+          key &&
+          schema &&
+          parse(schema, storage.getItem(key)).some((a) => a.driveId === driveId)
         )
           return true;
       }
@@ -128,24 +190,16 @@ export function storageDeviceAnchors(storage: AnchorStorage): DeviceAnchors {
         .filter((entry) => entry.retired)
         .map(anchorOf),
     add(account, anchor) {
-      const known = read(account);
-      if (known.some((entry) => entry.documentId === anchor.documentId)) {
+      if (read(account).some((entry) => entry.documentId === anchor.documentId))
         return;
-      }
       storage.setItem(
-        deviceAnchorKey(account),
-        JSON.stringify([...known, anchorOf(anchor)]),
+        looseAnchorKey(account),
+        JSON.stringify([...readLoose(account), stored(anchor)]),
       );
     },
     retire(account) {
-      const known = read(account);
-      if (known.every((entry) => entry.retired)) return;
-      storage.setItem(
-        deviceAnchorKey(account),
-        JSON.stringify(
-          known.map((entry) => ({ ...anchorOf(entry), retired: true })),
-        ),
-      );
+      retireKey(deviceAnchorKey(account), readDrive(account));
+      retireKey(looseAnchorKey(account), readLoose(account));
     },
     organizationHosts: () =>
       parseOrganizationHosts(storage.getItem(ORGANIZATION_HOSTS_KEY)),

@@ -118,10 +118,10 @@ describe("migrateLegacyStorage", () => {
     expect(reactor.writes).toEqual([]);
   });
 
-  it("moves settings and links into a device index in the old device drive once, then clears the old keys", async () => {
+  it("moves settings and links into a loose device index once, folds the old device drive in, then clears the old keys (ADR 0021)", async () => {
     const reactor = memoryReactor();
-    reactor.drives.set("old-local", ["draft-a"]);
-    reactor.drives.set("personal-drive", []);
+    const draftA = reactor.plantInvoice("old-local", "Old draft");
+    reactor.drives.set("personal-drive", { extra: [] });
     reactor.remotes.push({
       driveId: "personal-drive",
       url: PERSONAL.graphqlEndpoint,
@@ -144,25 +144,31 @@ describe("migrateLegacyStorage", () => {
     if (view.kind !== "ready") throw new Error(view.reason);
     expect(view.record).toEqual({
       version: 1,
-      localDriveId: "old-local",
       destination: "personal",
       personal: PERSONAL,
     });
-    expect(view.drafts.map((d) => d.document.header.id)).toEqual(["draft-a"]);
+    expect(
+      view.drafts.map((d) => [d.document.header.id, d.location, d.driveId]),
+    ).toEqual([[draftA, "device", null]]);
     expect(view.links).toEqual([
       { ...legacyLink("draft-a", 2), organizationDriveId: ORG_DRIVE },
     ]);
     expect([...storage.items.keys()]).toEqual(["unrelated-key"]);
     expect(reactor.writes).toEqual([
-      "index:old-local",
-      "index-ops:old-local", // initialize, then anchor
-      "index-ops:old-local", // the old settings
-      "index-ops:old-local", // the link
+      "index:loose",
+      "index-ops:loose", // initialize, then anchor (with the adopted drive)
+      "index-ops:loose", // fold at once: the old drive's draft
+      "detach:old-local",
+      "delete-drive:old-local",
+      "index-ops:loose", // the old settings
+      "index-ops:loose", // the link
     ]);
+    expect(reactor.drives.has("old-local")).toBe(false);
+    expect(await reactor.port.listParents(draftA)).toEqual([]);
 
     // Once: the next load writes nothing.
     await load();
-    expect(reactor.writes).toHaveLength(4);
+    expect(reactor.writes).toHaveLength(7);
   });
 
   it("is idempotent when the old keys come back: the index wins, stored links are skipped, newer ones move", async () => {
@@ -185,9 +191,9 @@ describe("migrateLegacyStorage", () => {
       JSON.stringify([legacyLink("draft-a", 2), legacyLink("draft-b", 1)]),
     );
     expect(await migrate()).toBe("moved");
-    expect(reactor.writes.slice(writes)).toEqual(["index-ops:local-1"]);
+    expect(reactor.writes.slice(writes)).toEqual(["index-ops:loose"]);
     const read = await registry.read(account);
-    expect(read.kind === "ok" && read.record.localDriveId).toBe("local-1");
+    expect(reactor.anchors.list(account)).toHaveLength(1);
     expect(read.kind === "ok" && read.links.map((l) => l.draftId)).toEqual([
       "draft-a",
       "draft-b",
@@ -222,13 +228,12 @@ describe("migrateLegacyStorage", () => {
     );
     expect(Object.fromEntries(storage.items)).toEqual(initial);
 
-    // The next load retries and completes without a second device drive.
+    // The next load retries and completes with one index and no drive.
     const again = await load();
     if (again.kind !== "ready") throw new Error(again.reason);
     expect(again.links.map((l) => l.draftId)).toEqual(["draft-a"]);
-    expect(reactor.writes.filter((w) => w.startsWith("drive:"))).toEqual([
-      "drive:local-1",
-    ]);
+    expect(reactor.indexes.size).toBe(1);
+    expect(reactor.driveIds()).toEqual([ORG_DRIVE]);
     expect(storage.items.size).toBe(0);
   });
 
@@ -267,14 +272,13 @@ describe("migrateLegacyStorage", () => {
     const [first, second] = await Promise.all([migrate(), migrate()]);
     expect(first).toBe("moved");
     expect(second).toBe("moved");
-    expect(reactor.writes.filter((w) => w.startsWith("drive:"))).toHaveLength(
-      1,
-    );
+    expect(reactor.indexes.size).toBe(1);
+    expect(reactor.driveIds()).toEqual([ORG_DRIVE]);
   });
 
   it("moves the old settings on a later load when only their write failed (M-c)", async () => {
     const reactor = memoryReactor();
-    reactor.drives.set("personal-drive", []);
+    reactor.drives.set("personal-drive", { extra: [] });
     reactor.remotes.push({
       driveId: "personal-drive",
       url: PERSONAL.graphqlEndpoint,
@@ -300,9 +304,8 @@ describe("migrateLegacyStorage", () => {
       destination: "device",
       personal: PERSONAL,
     });
-    expect(reactor.writes.filter((w) => w.startsWith("drive:"))).toEqual([
-      "drive:local-1",
-    ]);
+    expect(reactor.indexes.size).toBe(1);
+    expect(reactor.driveIds().sort()).toEqual([ORG_DRIVE, "personal-drive"]);
     expect(storage.items.size).toBe(0);
   });
 
@@ -324,7 +327,7 @@ describe("migrateLegacyStorage", () => {
 
   it("refuses with the right recovery when the old device drive now syncs, and Reset drops the old keys (M-c)", async () => {
     const reactor = memoryReactor();
-    reactor.drives.set("old-local", ["draft-a"]);
+    reactor.plantInvoice("old-local", "Old draft");
     reactor.remotes.push({
       driveId: ORG_DRIVE,
       url: "https://org.example/graphql",
@@ -362,7 +365,7 @@ describe("migrateLegacyStorage", () => {
 
     // With the organization's host instead, only removing that sync helps.
     const orgSynced = memoryReactor();
-    orgSynced.drives.set("old-local", ["draft-a"]);
+    const draftA = orgSynced.plantInvoice("old-local", "Old draft");
     orgSynced.remotes.push(
       { driveId: ORG_DRIVE, url: "https://org.example/graphql" },
       { driveId: "old-local", url: "https://org.example/graphql" },
@@ -386,9 +389,8 @@ describe("migrateLegacyStorage", () => {
     orgSynced.dropRemotes("old-local");
     const reopened = await second.load();
     if (reopened.kind !== "ready") throw new Error(reopened.reason);
-    expect(reopened.drafts.map((d) => d.document.header.id)).toEqual([
-      "draft-a",
-    ]);
+    expect(reopened.drafts.map((d) => d.document.header.id)).toEqual([draftA]);
+    expect(orgSynced.drives.has("old-local")).toBe(false);
   });
 
   it("drops only this account's old keys on this app drive", () => {

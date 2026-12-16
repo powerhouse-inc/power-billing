@@ -6,11 +6,11 @@
  * the editor's add-on requests (PDF extraction, Request Finance, Safe) are
  * blocked, and the editor's file buttons keep files in the draft's private
  * store (this browser or the personal Switchboard, ADR 0020), never on the
- * organization's host. Right before each write, the draft's drive is checked
- * against the sync remotes as they are then: once it syncs somewhere it must
- * not (a device-only drive with any remote, the personal drive with another
- * host), nothing more is written and the editor closes with the reason. The
- * shell owns the submission confirmation.
+ * organization's host. Right before each write, the draft is checked against
+ * the sync remotes and its parents as they are then: once it could sync
+ * somewhere it must not (a device-only draft added to any drive, the personal
+ * drive syncing with another host), nothing more is written and the editor
+ * closes with the reason. The shell owns the submission confirmation.
  */
 import { isInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
@@ -115,7 +115,7 @@ function GuardedDraft({
 }: DraftEditorProps & {
   embedded: boolean;
   location: DraftLocation;
-  checkWrite: () => string | null;
+  checkWrite: () => Promise<string | null>;
   attachments: AttachmentService | null;
 }) {
   const [document, dispatch] = useDocumentById(id);

@@ -13,9 +13,10 @@ export const PROFILE_DOCUMENT_TYPE = "billing/contributor-profile";
 export type ContributorProfileState = GlobalStateOf<typeof ContributorProfile>;
 export type ContributorProfileAction = ActionOf<typeof ContributorProfile>;
 
-/** One Contributor Profile document in one private drive. */
+/** One Contributor Profile document: loose on this device, or in the personal drive. */
 export interface ContributorProfileEntry {
-  driveId: string;
+  /** The personal drive holding it; null for a loose document (ADR 0021). */
+  driveId: string | null;
   documentId: string;
   state: ContributorProfileState;
 }

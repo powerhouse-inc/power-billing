@@ -12,10 +12,15 @@ export interface ChangeEvent {
 }
 
 export interface PrivateScope {
-  /** Private drafts and this device's index documents. */
+  /** Private drafts, profiles and this device's index documents. */
   documentIds: ReadonlySet<string>;
-  /** Device-only drives and the personal drive. */
+  /** The personal drive. */
   driveIds: ReadonlySet<string>;
+  /**
+   * The space is closed until a link is removed in Connect (a private
+   * document was added to a drive): any unlink may end it.
+   */
+  reopenOnUnlink?: boolean;
 }
 
 export function concernsPrivateSpace(
@@ -33,10 +38,21 @@ export function concernsPrivateSpace(
         scope.documentIds.has(event.context.childId)
       );
     case "child_added":
+      // A drive gaining a private document (ADR 0021: it could sync from
+      // there) closes the space on reload.
+      return (
+        (event.context?.parentId !== undefined &&
+          scope.driveIds.has(event.context.parentId)) ||
+        (event.context?.childId !== undefined &&
+          scope.documentIds.has(event.context.childId))
+      );
     case "child_removed":
       return (
-        event.context?.parentId !== undefined &&
-        scope.driveIds.has(event.context.parentId)
+        scope.reopenOnUnlink === true ||
+        (event.context?.parentId !== undefined &&
+          scope.driveIds.has(event.context.parentId)) ||
+        (event.context?.childId !== undefined &&
+          scope.documentIds.has(event.context.childId))
       );
     default:
       // "created" is followed by "child_added" for the drive it lands in.

@@ -17,6 +17,7 @@ import {
 import { legacyLinksKey, legacyRegistryKey } from "./legacy-storage.js";
 import { NO_KNOWN_ORGANIZATION_HOSTS } from "./personal-endpoint.js";
 import type { MemoryReactor } from "./test-reactor.js";
+import { BillingPrivateIndex } from "./private-index-model.js";
 import {
   connectPersonalDrive,
   disconnectPersonalDrive,
@@ -57,13 +58,31 @@ function aliceSetup(reactor = memoryReactor()) {
   return { reactor, registry, account, load };
 }
 
-/** Alice's device index, created earlier on this device, in `driveId`. */
+/** Alice's device index, created earlier on this device: a loose document. */
 function ownDevice(
   reactor: MemoryReactor,
-  driveId: string,
   then: Parameters<MemoryReactor["ownIndex"]>[2] = [],
 ) {
-  return reactor.ownIndex(driveId, accountOf(ALICE), then);
+  return reactor.ownIndex(null, accountOf(ALICE), then);
+}
+
+/** A device-only draft Alice made earlier: loose, and named by her index. */
+function ownDraft(reactor: MemoryReactor, indexId: string, name = "Draft") {
+  const id = reactor.plantInvoice(null, name);
+  const entry = reactor.indexes.get(indexId);
+  if (!entry) throw new Error("no index");
+  entry.doc = indexActionsApply(entry.doc, id);
+  return id;
+}
+
+function indexActionsApply(
+  doc: NonNullable<ReturnType<MemoryReactor["indexes"]["get"]>>["doc"],
+  draftId: string,
+) {
+  return BillingPrivateIndex.reducer(
+    doc,
+    indexActions.recordDraft({ draftId, at: AT }),
+  );
 }
 
 /** An index for Alice that arrived by sync: this device never created it. */
@@ -92,7 +111,7 @@ const verified = {
 /** The organization drive and a ledger drive sync with the organization's host. */
 function withOrganizationHost(reactor: MemoryReactor) {
   reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
-  reactor.drives.set(LEDGER, []);
+  reactor.drives.set(LEDGER, { extra: [] });
   reactor.remotes.push({ driveId: LEDGER, url: ORG_URL });
 }
 
@@ -110,7 +129,7 @@ describe("loadPrivateWorkspace", () => {
     expect(reactor.writes).toEqual([]);
   });
 
-  it("creates the first draft in a new device-only drive with its device index, and lists it on the next load", async () => {
+  it("creates the first draft as a loose document named by a new loose device index, creates no drive, and lists it on the next load (ADR 0021)", async () => {
     const { reactor, load, account } = aliceSetup();
     const first = await load();
     if (first.kind !== "ready") throw new Error(first.reason);
@@ -120,36 +139,52 @@ describe("loadPrivateWorkspace", () => {
 
     const id = await first.create();
 
+    // The index is created and initialized, names the draft, and only then
+    // is the draft stored.
     expect(reactor.writes).toEqual([
-      "drive:local-1",
-      "index:local-1",
-      "index-ops:local-1",
-      "invoice:local-1",
+      "index:loose",
+      "index-ops:loose",
+      "index-ops:loose",
+      "invoice:loose",
     ]);
-    expect(reactor.anchors.list(account)).toEqual([
-      { documentId: "index-2", driveId: "local-1" },
-    ]);
-    expect(reactor.drives.get(ORG_DRIVE)).toEqual([]);
+    const [anchor] = reactor.anchors.list(account);
+    expect(anchor).toEqual({ documentId: anchor.documentId, driveId: null });
+    expect(reactor.indexState(anchor.documentId).draftIds).toEqual([id]);
+    expect(reactor.driveIds()).toEqual([ORG_DRIVE]);
+    expect(await reactor.port.listParents(id)).toEqual([]);
+    expect(await reactor.port.listParents(anchor.documentId)).toEqual([]);
     expect(reactor.remotes).toEqual([]);
     const again = await load();
     if (again.kind !== "ready") throw new Error(again.reason);
-    expect(again.record.localDriveId).toBe("local-1");
-    expect(again.indexDocumentIds).toEqual(["index-2"]);
-    expect(again.privateDriveIds).toEqual(["local-1"]);
+    expect(again.indexDocumentIds).toEqual([anchor.documentId]);
+    expect(again.privateDriveIds).toEqual([]);
+    expect(again.looseDocumentIds).toEqual([anchor.documentId, id]);
     expect(again.drafts.map((d) => [d.document.header.id, d.location])).toEqual(
       [[id, "device"]],
     );
     await again.create();
-    expect(reactor.writes.filter((w) => w.startsWith("drive:"))).toHaveLength(
+    expect(reactor.driveIds()).toEqual([ORG_DRIVE]);
+    expect(reactor.writes.filter((w) => w.startsWith("index:"))).toHaveLength(
       1,
     );
+  });
+
+  it("lists only the documents the index names, never another invoice in the reactor", async () => {
+    const { reactor, load } = aliceSetup();
+    const indexId = ownDevice(reactor);
+    const own = ownDraft(reactor, indexId, "Mine");
+    reactor.plantInvoice(null, "Loose, not named");
+    reactor.plantInvoice(ORG_DRIVE, "Organization invoice");
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+    expect(view.drafts.map((d) => d.document.header.id)).toEqual([own]);
   });
 
   it.each<[string, (r: MemoryReactor) => void]>([
     [
       "names the app drive as its personal drive",
       (r) => {
-        ownDevice(r, "local-x", [
+        ownDevice(r, [
           indexActions.connectPersonalDrive({
             ...PERSONAL,
             driveId: ORG_DRIVE,
@@ -158,9 +193,11 @@ describe("loadPrivateWorkspace", () => {
       },
     ],
     [
-      "names its device-only drive as its personal drive",
+      "names an old device drive as its personal drive",
       (r) => {
-        ownDevice(r, "local-x", [
+        r.oldDeviceDrive(accountOf(ALICE), { driveId: "local-x" });
+        r.remotes.push({ driveId: "local-x", url: PERSONAL.graphqlEndpoint });
+        ownDevice(r, [
           indexActions.connectPersonalDrive({
             ...PERSONAL,
             driveId: "local-x",
@@ -175,9 +212,9 @@ describe("loadPrivateWorkspace", () => {
       },
     ],
     [
-      "finds its device-only drive syncing somewhere",
+      "finds its old device drive syncing somewhere",
       (r) => {
-        ownDevice(r, "local-x");
+        r.oldDeviceDrive(accountOf(ALICE), { driveId: "local-x" });
         r.remotes.push({
           driveId: "local-x",
           url: "https://somewhere.example/graphql",
@@ -185,10 +222,17 @@ describe("loadPrivateWorkspace", () => {
       },
     ],
     [
+      "finds a draft it names added to a drive",
+      (r) => {
+        const draft = ownDraft(r, ownDevice(r));
+        r.addParent(draft, "some-drive");
+      },
+    ],
+    [
       "finds its personal drive syncing to another host",
       (r) => {
-        ownDevice(r, "local-x", [indexActions.connectPersonalDrive(PERSONAL)]);
-        r.drives.set("personal-drive", []);
+        ownDevice(r, [indexActions.connectPersonalDrive(PERSONAL)]);
+        r.drives.set("personal-drive", { extra: [] });
         r.remotes.push({
           driveId: "personal-drive",
           url: "https://evil.example/graphql",
@@ -199,7 +243,7 @@ describe("loadPrivateWorkspace", () => {
       "finds its personal drive on the organization's host",
       (r) => {
         withOrganizationHost(r);
-        ownDevice(r, "local-x", [
+        ownDevice(r, [
           indexActions.connectPersonalDrive({
             ...PERSONAL,
             driveId: LEDGER,
@@ -211,13 +255,13 @@ describe("loadPrivateWorkspace", () => {
       },
     ],
     [
-      "cannot find its own index in its device-only drive",
+      "cannot find its own index in its old device drive",
       (r) => {
-        r.drives.set("local-x", []);
-        r.anchors.add(accountOf(ALICE), {
-          documentId: "gone",
-          driveId: "local-x",
-        });
+        r.drives.set("local-x", { extra: [] });
+        r.storage.setItem(
+          `ph-billing:device-index:v1:${accountOf(ALICE)}`,
+          JSON.stringify([{ documentId: "gone", driveId: "local-x" }]),
+        );
       },
     ],
   ])(
@@ -232,19 +276,23 @@ describe("loadPrivateWorkspace", () => {
     },
   );
 
-  it("refuses, and says so, when its device-only drive starts syncing with the organization's host", async () => {
+  it("refuses, and says so, when its old device drive syncs with the organization's host, and leaves that drive alone", async () => {
     const { reactor, registry, account, load } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
-    const deviceDrive = await registry.ensureDeviceDrive(account);
-    reactor.drives.get(deviceDrive)?.push("draft-1");
-    reactor.remotes.push({ driveId: deviceDrive, url: ORG_URL });
+    const old = reactor.oldDeviceDrive(account);
+    reactor.remotes.push({ driveId: old.driveId, url: ORG_URL });
     const view = await load();
-    expect(view).toMatchObject({ kind: "refused", account });
+    expect(view).toMatchObject({
+      kind: "refused",
+      account,
+      recovery: "connect",
+    });
     expect(view.kind === "refused" && view.reason).toMatch(
       /started syncing with your organization's host \(https:\/\/org\.example\)/,
     );
+    expect(reactor.drives.has(old.driveId)).toBe(true);
     const writes = reactor.writes.length;
-    await expect(registry.ensureDeviceDrive(account)).rejects.toThrow(
+    await expect(registry.ensureIndex(account)).rejects.toThrow(
       /organization's host/,
     );
     expect(reactor.writes).toHaveLength(writes);
@@ -258,37 +306,47 @@ describe("loadPrivateWorkspace", () => {
       driveId: LEDGER,
       url: "https://alice.example/d/x",
     });
+    const named = reactor.plantInvoice(null, "Named by a planted index");
     plantedDevice(reactor, ORG_DRIVE, [steer]);
     plantedDevice(reactor, LEDGER);
-    // An unsynced drive, with the oldest timestamp: still not this device's.
-    plantedDevice(reactor, "unsynced", [steer]);
+    // A loose index with the oldest timestamp: still not this device's.
+    reactor.plantIndex(null, [
+      indexActions.initializeIndex({
+        account: accountOf(ALICE),
+        at: "2000-01-01T00:00:00.000Z",
+      }),
+      steer,
+      indexActions.recordDraft({ draftId: named, at: AT }),
+    ]);
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
     expect(view.record).toEqual({
       version: 1,
-      localDriveId: null,
       destination: "device",
       personal: null,
     });
+    expect(view.drafts).toEqual([]);
     await view.create();
     expect(reactor.writes.filter((w) => w.startsWith("invoice:"))).toEqual([
-      expect.stringMatching(/^invoice:local-/),
+      "invoice:loose",
     ]);
-    expect(reactor.drives.get(ORG_DRIVE)).toEqual([]);
-    expect(reactor.drives.get(LEDGER)).toEqual([]);
+    expect(await reactor.port.listInvoices(ORG_DRIVE)).toEqual([]);
+    expect(await reactor.port.listInvoices(LEDGER)).toEqual([]);
   });
 
   it("ignores another account's device index on the same device", async () => {
     const { reactor, load } = aliceSetup();
-    reactor.ownIndex("local-bob", accountOf(BOB));
+    const bobs = reactor.ownIndex(null, accountOf(BOB));
+    ownDraft(reactor, bobs, "Bob's");
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
-    expect(view.record.localDriveId).toBeNull();
+    expect(view.indexDocumentIds).toEqual([]);
+    expect(view.drafts).toEqual([]);
   });
 
   it("uses the first device index when two tabs raced, and lists drafts and links from both", async () => {
     const { reactor, load } = aliceSetup();
-    ownDevice(reactor, "local-a", [
+    const a = ownDevice(reactor, [
       indexActions.recordSubmission({
         id: "l1",
         organizationDriveId: ORG_DRIVE,
@@ -310,7 +368,7 @@ describe("loadPrivateWorkspace", () => {
         at: AT,
       }),
     ]);
-    ownDevice(reactor, "local-b", [
+    const b = ownDevice(reactor, [
       indexActions.recordSubmission({
         id: "l2",
         organizationDriveId: ORG_DRIVE,
@@ -322,15 +380,14 @@ describe("loadPrivateWorkspace", () => {
         at: AT,
       }),
     ]);
-    reactor.drives.get("local-a")?.push("draft-a");
-    reactor.drives.get("local-b")?.push("draft-b");
+    const draftA = ownDraft(reactor, a, "A");
+    const draftB = ownDraft(reactor, b, "B");
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
-    expect(view.record.localDriveId).toBe("local-a");
-    expect(view.privateDriveIds).toEqual(["local-a", "local-b"]);
+    expect(view.indexDocumentIds).toEqual([a, b]);
     expect(view.drafts.map((d) => [d.document.header.id, d.location])).toEqual([
-      ["draft-a", "device"],
-      ["draft-b", "device"],
+      [draftA, "device"],
+      [draftB, "device"],
     ]);
     expect(view.links.map((l) => l.submissionId).sort()).toEqual([
       "sub-a",
@@ -340,10 +397,8 @@ describe("loadPrivateWorkspace", () => {
 
   async function personalWorkspace(syncing: boolean) {
     const { reactor, load } = aliceSetup();
-    ownDevice(reactor, "local-1", [
-      indexActions.connectPersonalDrive(PERSONAL),
-    ]);
-    reactor.drives.set("personal-drive", []);
+    ownDevice(reactor, [indexActions.connectPersonalDrive(PERSONAL)]);
+    reactor.drives.set("personal-drive", { extra: [] });
     if (syncing)
       reactor.remotes.push({
         driveId: "personal-drive",
@@ -447,20 +502,18 @@ describe("loadPrivateWorkspace", () => {
       { driveId: "personal-drive", url: "https://alice.example/graphql" },
     ]);
     expect(reactor.writes).toEqual([
-      "drive:local-1",
-      "index:local-1",
-      "index-ops:local-1",
-      "index-ops:local-1",
+      "index:loose",
+      "index-ops:loose",
+      "index-ops:loose",
     ]);
-    reactor.drives.set("personal-drive", []);
+    reactor.drives.set("personal-drive", { extra: [] });
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
     expect(view.record).toMatchObject({
-      localDriveId: "local-1",
       destination: "personal",
       personal: { ...verified, confirmedAt: "2026-12-15T12:00:00.000Z" },
     });
-    expect(view.privateDriveIds).toEqual(["local-1", "personal-drive"]);
+    expect(view.privateDriveIds).toEqual(["personal-drive"]);
     await view.create();
     expect(reactor.writes.at(-1)).toBe("invoice:personal-drive");
   });
@@ -492,7 +545,11 @@ describe("loadPrivateWorkspace", () => {
       { driveId: ORG_DRIVE },
       /organization drive cannot be your personal drive/,
     ],
-    ["the device-only drive", { driveId: "local-1" }, /device-only/],
+    [
+      "an old device drive",
+      { driveId: "local-1" },
+      /old "Billing · private drafts \(this device\)" drive/,
+    ],
     [
       "a drive on the organization's host",
       {
@@ -518,7 +575,12 @@ describe("loadPrivateWorkspace", () => {
   ])("refuses to connect %s", async (_name, overrides, reason) => {
     const { reactor, registry, account } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
-    ownDevice(reactor, "local-1");
+    ownDevice(reactor);
+    // An old device drive Billing folded in earlier: still recognised.
+    reactor.storage.setItem(
+      `ph-billing:device-index:v1:${account}`,
+      JSON.stringify([{ documentId: "old-index", driveId: "local-1" }]),
+    );
     await expect(
       connectPersonalDrive({
         account,
@@ -542,7 +604,7 @@ describe("loadPrivateWorkspace", () => {
       verified,
       now: new Date(),
     });
-    reactor.drives.set("personal-drive", ["synced-draft"]);
+    const synced = reactor.plantInvoice("personal-drive", "Synced");
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
     await disconnectPersonalDrive({
       account,
@@ -551,7 +613,7 @@ describe("loadPrivateWorkspace", () => {
       organizationDriveId: ORG_DRIVE,
     });
     expect(reactor.remotes).toEqual([{ driveId: ORG_DRIVE, url: ORG_URL }]);
-    expect(reactor.drives.get("personal-drive")).toEqual(["synced-draft"]);
+    expect(reactor.invoices.get(synced)?.driveId).toBe("personal-drive");
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
     expect(view.record.destination).toBe("device");
@@ -572,7 +634,7 @@ describe("loadPrivateWorkspace", () => {
   it("disconnect never removes the sync of the app drive or a device-only drive, even when the settings name it", async () => {
     const { reactor, registry, account } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: PERSONAL.graphqlEndpoint });
-    ownDevice(reactor, "local-1", [
+    ownDevice(reactor, [
       indexActions.connectPersonalDrive({ ...PERSONAL, driveId: ORG_DRIVE }),
     ]);
     await disconnectPersonalDrive({
@@ -588,7 +650,12 @@ describe("loadPrivateWorkspace", () => {
     expect(read.kind === "ok" && read.record.personal).toBeNull();
 
     const own = aliceSetup();
-    ownDevice(own.reactor, "local-1", [
+    // An old device drive this device folded in earlier.
+    own.reactor.storage.setItem(
+      `ph-billing:device-index:v1:${account}`,
+      JSON.stringify([{ documentId: "old-index", driveId: "local-1" }]),
+    );
+    ownDevice(own.reactor, [
       indexActions.connectPersonalDrive({ ...PERSONAL, driveId: "local-1" }),
     ]);
     await disconnectPersonalDrive({
@@ -612,7 +679,7 @@ describe("loadPrivateWorkspace", () => {
       verified,
       now: new Date(),
     });
-    reactor.drives.set("personal-drive", []);
+    reactor.drives.set("personal-drive", { extra: [] });
     await setDraftDestination({ account, registry, destination: "device" });
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
@@ -621,7 +688,7 @@ describe("loadPrivateWorkspace", () => {
       personal: { driveId: "personal-drive" },
     });
     await view.create();
-    expect(reactor.writes.at(-1)).toBe("invoice:local-1");
+    expect(reactor.writes.at(-1)).toBe("invoice:loose");
     expect(reactor.remotes).toHaveLength(1);
     await setDraftDestination({ account, registry, destination: "personal" });
     const back = await load();
@@ -640,10 +707,10 @@ describe("loadPrivateWorkspace", () => {
     const reactor = memoryReactor();
     const registry = registryFor(reactor);
     const account = accountOf(ALICE);
-    ownDevice(reactor, "local-x", [
+    const indexId = ownDevice(reactor, [
       indexActions.connectPersonalDrive({ ...PERSONAL, driveId: ORG_DRIVE }),
     ]);
-    reactor.drives.get("local-x")?.push("draft-1");
+    const draft = ownDraft(reactor, indexId);
     const base = {
       organizationDriveId: ORG_DRIVE,
       registry,
@@ -656,7 +723,7 @@ describe("loadPrivateWorkspace", () => {
     });
     expect(damaged).toMatchObject({ kind: "refused", account });
     // Reset (Settings) retires the device anchors and starts a fresh
-    // device-only space; the old drive and its drafts are not deleted.
+    // private index; the old drafts stay on the device, unlisted.
     await resetPrivateSpace({ account, registry });
     const reset = await loadPrivateWorkspace({
       ...base,
@@ -665,8 +732,7 @@ describe("loadPrivateWorkspace", () => {
     });
     if (reset.kind !== "ready") throw new Error(reset.reason);
     expect(reset.drafts).toEqual([]);
-    expect(reset.record.localDriveId).toBeNull();
-    expect(reactor.drives.get("local-x")).toEqual(["draft-1"]);
+    expect(reactor.invoices.has(draft)).toBe(true);
     const mismatch = await loadPrivateWorkspace({
       ...base,
       shellAddress: BOB,
@@ -680,7 +746,7 @@ describe("review proofs (ticket 10), as regression tests", () => {
   it("A: after the personal drive stops syncing, an index planted in it never steers new drafts", async () => {
     const { reactor, registry, account, load } = aliceSetup();
     withOrganizationHost(reactor);
-    reactor.drives.set(PERSONAL.driveId, []);
+    reactor.drives.set(PERSONAL.driveId, { extra: [] });
     await connectPersonalDrive({
       account,
       registry,
@@ -705,18 +771,17 @@ describe("review proofs (ticket 10), as regression tests", () => {
     await setDraftDestination({ account, registry, destination: "device" });
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
-    expect(view.record.localDriveId).toBe("local-1");
     expect(view.record.personal?.driveId).toBe(PERSONAL.driveId);
     await view.create();
     expect(reactor.writes.filter((w) => w.startsWith("invoice:"))).toEqual([
-      "invoice:local-1",
+      "invoice:loose",
     ]);
-    expect(reactor.drives.get(LEDGER)).toEqual([]);
+    expect(await reactor.port.listInvoices(LEDGER)).toEqual([]);
   });
 
   it("A2: Billing's own disconnect writes only to this device's index, and reconnecting works", async () => {
     const { reactor, registry, account } = aliceSetup();
-    reactor.drives.set(PERSONAL.driveId, []);
+    reactor.drives.set(PERSONAL.driveId, { extra: [] });
     const connect = () =>
       connectPersonalDrive({
         account,
@@ -738,8 +803,8 @@ describe("review proofs (ticket 10), as regression tests", () => {
     const read = await registry.read(account);
     expect(read).toMatchObject({
       kind: "ok",
-      record: { localDriveId: "local-1", personal: null },
-      deviceDriveIds: ["local-1"],
+      record: { personal: null },
+      foldedDriveIds: [],
     });
     await connect();
     expect(reactor.remotes).toEqual([
@@ -747,26 +812,28 @@ describe("review proofs (ticket 10), as regression tests", () => {
     ]);
   });
 
-  it("B: a device-only drive that starts syncing with the organization's host refuses instead of opening empty", async () => {
-    const { reactor, registry, account, load } = aliceSetup();
+  it("B: an old device drive that syncs with the organization's host refuses instead of opening empty, and is never folded", async () => {
+    const { reactor, account, load } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
-    const deviceDrive = await registry.ensureDeviceDrive(account);
-    reactor.remotes.push({ driveId: deviceDrive, url: ORG_URL });
+    const old = reactor.oldDeviceDrive(account);
+    reactor.remotes.push({ driveId: old.driveId, url: ORG_URL });
     expect((await load()).kind).toBe("refused");
+    expect(reactor.drives.has(old.driveId)).toBe(true);
   });
 
-  it("C: in the 'started syncing' refusal, Disconnect reports it and Reset starts a new device-only drive", async () => {
+  it("C: in the 'started syncing' refusal, Disconnect reports it and Reset starts a new private space, leaving that drive alone", async () => {
     const { reactor, registry, account, load } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
-    const deviceDrive = await registry.ensureDeviceDrive(account);
+    const old = reactor.oldDeviceDrive(account);
     reactor.remotes.push({
-      driveId: deviceDrive,
+      driveId: old.driveId,
       url: "https://elsewhere.example/graphql",
     });
     const refused = await load();
     expect(refused).toMatchObject({
       kind: "refused",
       reason: DEVICE_DRIVE_SYNCING_REASON,
+      recovery: "reset",
     });
     await expect(
       disconnectPersonalDrive({
@@ -779,49 +846,60 @@ describe("review proofs (ticket 10), as regression tests", () => {
     await resetPrivateSpace({ account, registry });
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
-    expect(view.record.localDriveId).toBeNull();
+    expect(view.drafts).toEqual([]);
     await view.create();
-    expect(reactor.writes.at(-1)).toBe("invoice:local-3");
-    expect(reactor.drives.get(deviceDrive)).toEqual([]);
+    expect(reactor.writes.at(-1)).toBe("invoice:loose");
+    // A syncing drive is never folded or deleted.
+    expect(reactor.drives.has(old.driveId)).toBe(true);
+    expect(view.retiredDriveIds).toEqual([old.driveId]);
   });
 
   it("Reset retires the device anchors even when the index reads fine (B2)", async () => {
     const { reactor, registry, account, load } = aliceSetup();
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
-    await view.create();
+    const draft = await view.create();
     const before = await registry.read(account);
     expect(before.kind).toBe("ok");
     await resetPrivateSpace({ account, registry });
     const after = await registry.read(account);
-    expect(after).toMatchObject({ kind: "empty" });
-    if (after.kind !== "empty") throw new Error("expected empty");
-    expect(after.retiredDriveIds.length).toBe(1);
-    expect(reactor.writes.at(-1)).toMatch(/^invoice:/);
+    expect(after).toEqual({
+      kind: "empty",
+      foldedDriveIds: [],
+      retiredDriveIds: [],
+    });
+    // Nothing is deleted: the draft stays on the device, unlisted.
+    expect(reactor.invoices.has(draft)).toBe(true);
+    const fresh = await load();
+    if (fresh.kind !== "ready") throw new Error(fresh.reason);
+    expect(fresh.drafts).toEqual([]);
   });
 
-  it("C: Reset also recovers when this device's index is gone from its drive", async () => {
+  it("C: Reset also recovers when this device's index is gone from its old drive", async () => {
     const { reactor, registry, account, load } = aliceSetup();
-    reactor.drives.set("local-x", ["draft-1"]);
-    reactor.anchors.add(account, { documentId: "gone", driveId: "local-x" });
+    reactor.drives.set("local-x", { extra: [] });
+    reactor.storage.setItem(
+      `ph-billing:device-index:v1:${account}`,
+      JSON.stringify([{ documentId: "gone", driveId: "local-x" }]),
+    );
     expect(await load()).toMatchObject({
       kind: "refused",
       reason: DEVICE_INDEX_MISSING_REASON,
     });
     await resetPrivateSpace({ account, registry });
     expect((await load()).kind).toBe("ready");
+    expect(reactor.drives.has("local-x")).toBe(true);
   });
 
-  it("D: two concurrent first uses make one device-only drive", async () => {
+  it("D: two concurrent first uses make one device index and no drive", async () => {
     const { reactor, registry, account } = aliceSetup();
     const [a, b] = await Promise.all([
-      registry.ensureDeviceDrive(account),
-      registry.ensureDeviceDrive(account),
+      registry.ensureIndex(account),
+      registry.ensureIndex(account),
     ]);
     expect(a).toBe(b);
-    expect(reactor.writes.filter((w) => w.startsWith("drive:"))).toHaveLength(
-      1,
-    );
+    expect(reactor.indexes.size).toBe(1);
+    expect(reactor.driveIds()).toEqual([ORG_DRIVE]);
   });
 });
 
@@ -871,7 +949,6 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
     const legacy = memoryStorage({
       [legacyRegistryKey(account)]: JSON.stringify({
         version: 1,
-        localDriveId: null,
         destination: "personal",
         personal: {
           ...PERSONAL,
@@ -906,22 +983,17 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
       });
       expect(view.links.map((l) => l.draftId)).toEqual(["draft-a"]);
     }
-    expect(reactor.writes.filter((w) => w.startsWith("drive:"))).toEqual([
-      "drive:local-1",
-    ]);
+    expect(reactor.driveIds()).toEqual([ORG_DRIVE]);
     expect(reactor.indexes.size).toBe(1);
     expect(reactor.anchors.list(account)).toHaveLength(1);
     expect(legacy.items.size).toBe(0);
   });
 
-  it("P3: Reset is refused while the device-only drive syncs with the organization's host; removing that sync reopens it", async () => {
+  it("P3: Reset is refused while an old device drive syncs with the organization's host; removing that sync reopens it", async () => {
     const { reactor, registry, account, load } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
-    const first = await load();
-    if (first.kind !== "ready") throw new Error(first.reason);
-    const draft = await first.create();
-    const [{ driveId: old }] = reactor.anchors.list(account);
-    reactor.remotes.push({ driveId: old, url: ORG_URL });
+    const old = reactor.oldDeviceDrive(account);
+    reactor.remotes.push({ driveId: old.driveId, url: ORG_URL });
 
     const refused = await load();
     expect(refused).toMatchObject({ kind: "refused", recovery: "connect" });
@@ -935,29 +1007,34 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
     expect(reactor.anchors.list(account)).toHaveLength(1);
     expect((await load()).kind).toBe("refused");
 
-    reactor.remotes.splice(reactor.remotes.length - 1, 1);
+    reactor.dropRemotes(old.driveId);
     const reopened = await load();
     if (reopened.kind !== "ready") throw new Error(reopened.reason);
-    expect(reopened.drafts.map((d) => d.document.header.id)).toEqual([draft]);
+    expect(reopened.drafts.map((d) => d.document.header.id)).toEqual(
+      old.draftIds,
+    );
   });
 
   it("P3: a drive retired by Reset that later syncs with the organization's host closes the space again", async () => {
     const { reactor, registry, account, load } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
-    const old = await registry.ensureDeviceDrive(account);
-    reactor.remotes.push({
-      driveId: old,
-      url: "https://alice.example/graphql",
-    });
+    const old = reactor.oldDeviceDrive(account);
+    // A folder Billing did not put there: the drive cannot be folded.
+    reactor.drives
+      .get(old.driveId)
+      ?.extra.push({ id: "f", kind: "folder", documentType: null });
     expect(await load()).toMatchObject({ kind: "refused", recovery: "reset" });
     await resetPrivateSpace({ account, registry });
     const fresh = await load();
     if (fresh.kind !== "ready") throw new Error(fresh.reason);
-    expect(fresh.retiredDriveIds).toEqual([old]);
+    expect(fresh.retiredDriveIds).toEqual([old.driveId]);
     await fresh.create();
     expect(reactor.anchors.list(account)).toHaveLength(1);
 
-    reactor.remotes.push({ driveId: old, url: "https://ORG.example./graphql" });
+    reactor.remotes.push({
+      driveId: old.driveId,
+      url: "https://ORG.example./graphql",
+    });
     expect(
       privateSpaceProblem({
         view: fresh,
@@ -974,84 +1051,74 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
     );
   });
 
-  it("P4: a remote added while the device index is read stops the new draft before it is created", async () => {
-    const { reactor, account, load } = aliceSetup();
+  it("P4: a parent the device index gained stops the next draft before it is stored", async () => {
+    const { reactor, load } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
     const first = await load();
     if (first.kind !== "ready") throw new Error(first.reason);
     await first.create();
-    const [{ driveId: drive }] = reactor.anchors.list(account);
-    const again = await load();
-    if (again.kind !== "ready") throw new Error(again.reason);
-
-    // The remote appears during the second read of the index inside create().
-    let reads = 0;
-    const original = { ...reactor.port };
-    reactor.port.listPrivateIndexes = async (driveId) => {
-      const result = await original.listPrivateIndexes(driveId);
-      if (++reads === 2) reactor.remotes.push({ driveId, url: ORG_URL });
-      return result;
-    };
-    await expect(again.create()).rejects.toThrow(/organization's host/);
-    expect(reactor.writes.filter((w) => w === `invoice:${drive}`)).toHaveLength(
-      1,
-    );
+    const [{ documentId: indexId }] = reactor.anchors.list(accountOf(ALICE));
+    // Someone adds the index to a drive before the next draft.
+    reactor.addParent(indexId, LEDGER);
+    expect((await load()).kind).toBe("refused");
+    const invoices = reactor.invoices.size;
+    await expect(first.create()).rejects.toThrow(/another drive/);
+    expect(reactor.invoices.size).toBe(invoices);
   });
 
-  it("P4: the invoice is created only after a check of the remotes as they are right before it", async () => {
+  it("P4: no remote on the organization's host stops a device draft, which is in no drive", async () => {
     const { reactor, load } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
-    // The new drive starts syncing right after its index was initialized.
-    const original = { ...reactor.port };
-    reactor.port.executePrivateIndex = async (documentId, actions) => {
-      await original.executePrivateIndex(documentId, actions);
-      reactor.remotes.push({ driveId: "local-1", url: ORG_URL });
-    };
-    await expect(view.create()).rejects.toThrow(/organization's host/);
-    expect(reactor.writes.some((w) => w.startsWith("invoice:"))).toBe(false);
+    const id = await view.create();
+    expect(reactor.writes.at(-1)).toBe("invoice:loose");
+    expect(await reactor.port.listParents(id)).toEqual([]);
   });
 });
 
-describe("an open draft stops writing when its drive starts syncing (M-a)", () => {
+describe("an open draft stops writing when it is no longer private (M-a, ADR 0021)", () => {
   const device = {
     version: 1,
-    localDriveId: "local-1",
     destination: "device",
     personal: null,
   } as const;
   const personal = {
     version: 1,
-    localDriveId: "local-1",
     destination: "personal",
     personal: PERSONAL,
   } as const;
   const org = { driveId: ORG_DRIVE, url: ORG_URL };
 
-  it("allows a device-only draft while its drive has no remote, and stops it on any remote", () => {
+  it("allows a loose device draft whatever drives sync, and stops it when it gains a parent", async () => {
+    const reactor = memoryReactor();
+    const draft = reactor.plantInvoice(null, "Mine");
     const check = (remotes: { driveId: string; url: string | null }[] | null) =>
       draftWriteProblem({
-        driveId: "local-1",
+        port: reactor.port,
+        documentId: draft,
+        what: "This draft",
+        driveId: null,
         location: "device",
         record: device,
         organizationDriveId: ORG_DRIVE,
         remotes,
         known: NO_KNOWN_ORGANIZATION_HOSTS,
       });
-    expect(check([org])).toBeNull();
-    expect(check([org, { driveId: "local-1", url: ORG_URL }])).toMatch(
-      /organization's host \(https:\/\/org\.example\)/,
+    expect(await check([org])).toBeNull();
+    expect(await check(null)).toMatch(/local reactor/);
+    reactor.addParent(draft, ORG_DRIVE);
+    expect(await check([org])).toMatch(
+      /added to another drive or document \(org-drive\)/,
     );
-    expect(check([org, { driveId: "local-1", url: null }])).toMatch(
-      /a host Billing cannot identify/,
-    );
+    reactor.removeParent(draft, ORG_DRIVE);
+    expect(await check([org])).toBeNull();
+    // A device draft that is in a drive is not one Billing made.
     expect(
-      check([org, { driveId: "local-1", url: "https://me.example/graphql" }]),
-    ).toBe(DEVICE_DRIVE_SYNCING_REASON);
-    expect(check(null)).toMatch(/local reactor/);
-    expect(
-      draftWriteProblem({
+      await draftWriteProblem({
+        port: reactor.port,
+        documentId: draft,
+        what: "This draft",
         driveId: ORG_DRIVE,
         location: "device",
         record: device,
@@ -1059,15 +1126,39 @@ describe("an open draft stops writing when its drive starts syncing (M-a)", () =
         remotes: [org],
         known: NO_KNOWN_ORGANIZATION_HOSTS,
       }),
-    ).toMatch(/private drives/);
+    ).toMatch(/in a drive, not in your private space/);
   });
 
-  it("allows a personal draft only with the confirmed endpoint", () => {
+  it("fails closed when the parents cannot be read", async () => {
+    const reactor = memoryReactor();
+    const draft = reactor.plantInvoice(null, "Mine");
+    reactor.port.listParents = () => Promise.reject(new Error("offline"));
+    await expect(
+      draftWriteProblem({
+        port: reactor.port,
+        documentId: draft,
+        what: "This draft",
+        driveId: null,
+        location: "device",
+        record: device,
+        organizationDriveId: ORG_DRIVE,
+        remotes: [org],
+        known: NO_KNOWN_ORGANIZATION_HOSTS,
+      }),
+    ).rejects.toThrow(/offline/);
+  });
+
+  it("allows a personal draft only with the confirmed endpoint, in no other drive", async () => {
+    const reactor = memoryReactor();
+    const draft = reactor.plantInvoice(PERSONAL.driveId, "Personal");
     const check = (
       remotes: { driveId: string; url: string | null }[],
       record: typeof personal | typeof device = personal,
     ) =>
       draftWriteProblem({
+        port: reactor.port,
+        documentId: draft,
+        what: "This draft",
         driveId: PERSONAL.driveId,
         location: "personal",
         record,
@@ -1076,29 +1167,34 @@ describe("an open draft stops writing when its drive starts syncing (M-a)", () =
         known: NO_KNOWN_ORGANIZATION_HOSTS,
       });
     const mine = { driveId: PERSONAL.driveId, url: PERSONAL.graphqlEndpoint };
-    expect(check([org, mine])).toBeNull();
-    expect(check([org])).toBeNull(); // sync stopped: writes stay on the device
+    expect(await check([org, mine])).toBeNull();
+    expect(await check([org])).toBeNull(); // sync stopped: writes stay on the device
     expect(
-      check([org, mine, { driveId: PERSONAL.driveId, url: ORG_URL }]),
+      await check([org, mine, { driveId: PERSONAL.driveId, url: ORG_URL }]),
     ).toMatch(/syncing with https:\/\/org\.example\/graphql instead of/);
-    expect(check([org, mine], device)).toMatch(/no longer your personal drive/);
+    expect(await check([org, mine], device)).toMatch(
+      /no longer your personal drive/,
+    );
     // The personal host turns out to serve the organization (trailing dot too).
     expect(
-      check([
+      await check([
         { driveId: ORG_DRIVE, url: "https://ALICE.example.:443/graphql" },
         mine,
       ]),
     ).toMatch(/serves your organization's billing drive/);
+    reactor.addParent(draft, LEDGER);
+    expect(await check([org, mine])).toMatch(
+      /another drive or document \(ledger-drive\)/,
+    );
   });
 
-  it("closes the open space when any private drive gains a remote it must not have", async () => {
-    const { reactor, load } = aliceSetup();
+  it("closes the open space when a folded drive's id or the personal drive gains a remote it must not have", async () => {
+    const { reactor, account, load } = aliceSetup();
     reactor.remotes.push(org);
-    const first = await load();
-    if (first.kind !== "ready") throw new Error(first.reason);
-    await first.create();
+    const old = reactor.oldDeviceDrive(account);
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
+    expect(view.foldedDriveIds).toEqual([old.driveId]);
     const problem = () =>
       privateSpaceProblem({
         view,
@@ -1107,9 +1203,9 @@ describe("an open draft stops writing when its drive starts syncing (M-a)", () =
         known: NO_KNOWN_ORGANIZATION_HOSTS,
       });
     expect(problem()).toBeNull();
-    reactor.remotes.push({ driveId: "local-1", url: ORG_URL });
-    expect(problem()).toMatch(/organization's host/);
-    reactor.dropRemotes("local-1");
+    reactor.remotes.push({ driveId: old.driveId, url: ORG_URL });
+    expect(problem()).toMatch(/folded/);
+    reactor.dropRemotes(old.driveId);
     expect(problem()).toBeNull();
     reactor.port.listRemotes = () => null;
     expect(problem()).toMatch(/local reactor/);
@@ -1119,13 +1215,13 @@ describe("an open draft stops writing when its drive starts syncing (M-a)", () =
 describe("a private document that also sits in another drive (L-a)", () => {
   it("refuses a device index that another drive also lists", async () => {
     const { reactor, registry, account, load } = aliceSetup();
-    await registry.ensureDeviceDrive(account);
+    await registry.ensureIndex(account);
     const [{ documentId }] = reactor.anchors.list(account);
     reactor.addParent(documentId, LEDGER);
     const view = await load();
     expect(view).toMatchObject({ kind: "refused", recovery: "connect" });
     expect(view.kind === "refused" && view.reason).toMatch(
-      /private-draft settings also sits in another drive \(ledger-drive\)/,
+      /private-draft settings has been added to another drive or document \(ledger-drive\)/,
     );
     await expect(
       registry.recordSubmissions(account, [
@@ -1150,7 +1246,7 @@ describe("a private document that also sits in another drive (L-a)", () => {
     const view = await load();
     expect(view).toMatchObject({ kind: "refused", recovery: "connect" });
     expect(view.kind === "refused" && view.reason).toMatch(
-      /another drive \(org-drive\)/,
+      /another drive or document \(org-drive\)/,
     );
   });
 });
@@ -1212,11 +1308,11 @@ describe("a personal Switchboard is never a host of any organization this device
 
   it("closes organization B's private space when the stored personal drive is on organization A's host", async () => {
     const { reactor, load } = aliceSetup();
-    ownDevice(reactor, "local-1", [
+    ownDevice(reactor, [
       indexActions.connectPersonalDrive({ ...PERSONAL, ...onOrgA }),
     ]);
-    reactor.drives.set("local-1", []);
-    reactor.drives.set(PERSONAL.driveId, []);
+    reactor.drives.set("local-1", { extra: [] });
+    reactor.drives.set(PERSONAL.driveId, { extra: [] });
     reactor.remotes.push({
       driveId: PERSONAL.driveId,
       url: onOrgA.graphqlEndpoint,
@@ -1233,12 +1329,14 @@ describe("a personal Switchboard is never a host of any organization this device
       /serves your organization's billing drive/,
     );
     expect(
-      draftWriteProblem({
+      await draftWriteProblem({
+        port: reactor.port,
+        documentId: "draft-1",
+        what: "This draft",
         driveId: PERSONAL.driveId,
         location: "personal",
         record: {
           version: 1,
-          localDriveId: "local-1",
           destination: "personal",
           personal: { ...PERSONAL, ...onOrgA },
         },
@@ -1251,11 +1349,12 @@ describe("a personal Switchboard is never a host of any organization this device
 
   it("never remembers one of the account's own private drives as an organization drive", async () => {
     const reactor = memoryReactor();
-    ownDevice(reactor, "local-1", [
-      indexActions.connectPersonalDrive(PERSONAL),
-    ]);
-    reactor.drives.set("local-1", []);
-    reactor.drives.set(PERSONAL.driveId, []);
+    // This device's settings, in the index of an old device drive.
+    reactor.oldDeviceDrive(accountOf(ALICE), {
+      driveId: "local-1",
+      then: [indexActions.connectPersonalDrive(PERSONAL)],
+    });
+    reactor.drives.set(PERSONAL.driveId, { extra: [] });
     reactor.remotes.push({
       driveId: PERSONAL.driveId,
       url: PERSONAL.graphqlEndpoint,
@@ -1266,15 +1365,14 @@ describe("a personal Switchboard is never a host of any organization this device
         anchors: reactor.anchors,
         organizationDriveId: opened,
       });
-      expect(
-        await loadPrivateWorkspace({
-          shellAddress: ALICE,
-          user: { address: ALICE, chainId: 1 },
-          organizationDriveId: opened,
-          registry,
-          port: reactor.port,
-        }),
-      ).toMatchObject({ kind: "refused" });
+      const got = await loadPrivateWorkspace({
+        shellAddress: ALICE,
+        user: { address: ALICE, chainId: 1 },
+        organizationDriveId: opened,
+        registry,
+        port: reactor.port,
+      });
+      expect(got).toMatchObject({ kind: "refused" });
     }
     expect(reactor.anchors.organizationHosts()).toEqual({
       driveIds: [],
@@ -1348,16 +1446,21 @@ describe("private profile (ADR 0016)", () => {
       values: PROFILE,
       now: AT,
     });
+    // The index names the profile before it is stored; no drive is made.
     expect(reactor.writes).toEqual([
-      "drive:local-1",
-      "index:local-1",
-      "index-ops:local-1",
-      "profile:local-1",
-      "profile-ops:local-1",
+      "index:loose",
+      "index-ops:loose",
+      "index-ops:loose",
+      "profile:loose",
+      "profile-ops:loose",
     ]);
-    expect(reactor.drives.get(ORG_DRIVE)).toEqual([]);
-    expect([...reactor.profiles.values()].map((p) => p.driveId)).toEqual([
-      "local-1",
+    expect(reactor.driveIds()).toEqual([ORG_DRIVE]);
+    const [profileId] = reactor.profiles.keys();
+    expect(reactor.profiles.get(profileId)?.driveId).toBeNull();
+    expect(await reactor.port.listParents(profileId)).toEqual([]);
+    const [anchor] = reactor.anchors.list(account);
+    expect(reactor.indexState(anchor.documentId).profileIds).toEqual([
+      profileId,
     ]);
 
     const view = await load();
@@ -1426,7 +1529,7 @@ describe("private profile (ADR 0016)", () => {
         },
       },
     });
-    expect(reactor.writes.at(-1)).toBe("invoice:local-1");
+    expect(reactor.writes.at(-1)).toBe("invoice:loose");
   });
 
   it("prefills the default currency into new drafts only", async () => {
@@ -1542,7 +1645,7 @@ describe("private profile (ADR 0016)", () => {
       verified,
       now: new Date("2026-12-15T12:00:00Z"),
     });
-    reactor.drives.set("personal-drive", []);
+    reactor.drives.set("personal-drive", { extra: [] });
     await savePrivateProfile({
       account,
       registry,
@@ -1554,7 +1657,7 @@ describe("private profile (ADR 0016)", () => {
     expect([...reactor.profiles.values()].map((p) => p.driveId)).toEqual([
       "personal-drive",
     ]);
-    expect(reactor.drives.get(ORG_DRIVE)).toEqual([]);
+    expect(reactor.driveIds().sort()).toEqual([ORG_DRIVE, "personal-drive"]);
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
     expect(view.profile?.location).toBe("personal");
@@ -1577,7 +1680,7 @@ describe("private profile (ADR 0016)", () => {
     expect(reactor.profiles.size).toBe(0);
   });
 
-  it("refuses to save the profile while its private drive syncs with the organization's host", async () => {
+  it("refuses to save the profile once it has been added to a drive, and writes nothing (ADR 0021)", async () => {
     const { reactor, registry, account } = aliceSetup();
     await savePrivateProfile({
       account,
@@ -1587,8 +1690,10 @@ describe("private profile (ADR 0016)", () => {
       values: PROFILE,
       now: AT,
     });
-    reactor.remotes.push({ driveId: "local-1", url: ORG_URL });
+    const [profileId] = reactor.profiles.keys();
+    reactor.addParent(profileId, ORG_DRIVE);
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
+    const before = reactor.writes.length;
     await expect(
       savePrivateProfile({
         account,
@@ -1598,7 +1703,45 @@ describe("private profile (ADR 0016)", () => {
         values: PROFILE,
         now: LATER,
       }),
-    ).rejects.toThrow(/organization's host/);
+    ).rejects.toThrow(/added to another drive or document \(org-drive\)/);
+    expect(reactor.writes).toHaveLength(before);
+  });
+
+  it("refuses to save the personal profile while the personal drive syncs with the organization's host", async () => {
+    const { reactor, registry, account } = aliceSetup();
+    await connectPersonalDrive({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      verified,
+      now: new Date("2026-12-15T12:00:00Z"),
+    });
+    reactor.drives.set("personal-drive", { extra: [] });
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: PROFILE,
+      now: AT,
+    });
+    reactor.remotes.push({
+      driveId: ORG_DRIVE,
+      url: "https://alice.example/graphql",
+    });
+    const before = reactor.writes.length;
+    await expect(
+      savePrivateProfile({
+        account,
+        registry,
+        port: reactor.port,
+        organizationDriveId: ORG_DRIVE,
+        values: PROFILE,
+        now: LATER,
+      }),
+    ).rejects.toThrow(/organization's billing drive/);
+    expect(reactor.writes).toHaveLength(before);
   });
 });
 
@@ -1614,7 +1757,7 @@ describe("reconnecting a personal drive from a second device (B5)", () => {
       verified,
       now: new Date("2026-12-15T12:00:00Z"),
     });
-    first.reactor.drives.set("personal-drive", []);
+    first.reactor.drives.set("personal-drive", { extra: [] });
     const view1 = await first.load();
     if (view1.kind !== "ready") throw new Error(view1.reason);
     const draftId = await view1.create();
@@ -1625,10 +1768,9 @@ describe("reconnecting a personal drive from a second device (B5)", () => {
     plantedDevice(second.reactor, "personal-drive", [
       indexActions.connectPersonalDrive(PERSONAL),
     ]);
-    second.reactor.drives.set("personal-drive", [
-      ...(second.reactor.drives.get("personal-drive") ?? []),
-      draftId,
-    ]);
+    const synced = first.reactor.invoices.get(draftId);
+    if (!synced) throw new Error("no draft");
+    second.reactor.invoices.set(draftId, synced);
     const before = await second.load();
     if (before.kind !== "ready") throw new Error(before.reason);
     expect(before.record).toMatchObject({ destination: "device" });

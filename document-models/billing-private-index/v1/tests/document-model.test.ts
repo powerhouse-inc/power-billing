@@ -20,6 +20,8 @@ describe("Billing Private Index v1 setup", () => {
       personalDrive: null,
       settingsUpdatedAt: null,
       links: [],
+      draftIds: [],
+      profileIds: [],
     });
   });
 

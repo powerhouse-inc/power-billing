@@ -201,11 +201,12 @@ export function createDeviceAttachmentService(
 /** Runs `checkWrite` before every call; a problem refuses the call. */
 export function withWriteCheck(
   service: AttachmentService,
-  checkWrite: () => string | null,
+  checkWrite: () => string | null | Promise<string | null>,
 ): AttachmentService {
-  const checked = <T>(run: () => Promise<T>): Promise<T> => {
-    const problem = checkWrite();
-    return problem === null ? run() : Promise.reject(new Error(problem));
+  const checked = async <T>(run: () => Promise<T>): Promise<T> => {
+    const problem = await checkWrite();
+    if (problem !== null) throw new Error(problem);
+    return run();
   };
   return {
     reserve: (options) => checked(() => service.reserve(options)),
@@ -223,7 +224,7 @@ export function withWriteCheck(
 export function createPersonalAttachmentService(input: {
   origin: string;
   getToken: TokenProvider;
-  checkWrite: () => string | null;
+  checkWrite: () => string | null | Promise<string | null>;
   fetchImpl?: OrgAttachmentFetch;
 }): AttachmentService {
   return withWriteCheck(

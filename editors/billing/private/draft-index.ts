@@ -2,7 +2,9 @@
  * Which documents are the signed-in account's private drafts, where each
  * lives, and whether each may be written right now. `usePrivateWorkspace`
  * publishes it; `DraftEditor` refuses any id not in it, so the guarded editor
- * never opens an organization document, and asks it before every write.
+ * never opens an organization document, and asks it before every write. The
+ * answer reads the draft's parents from the reactor (ADR 0021), so it is a
+ * promise.
  */
 import { useSyncExternalStore } from "react";
 import type { AttachmentService } from "./attachments.js";
@@ -10,19 +12,22 @@ import type { DraftLocation } from "./workspace.js";
 
 export interface DraftEntry {
   location: DraftLocation;
-  /** The private drive holding the draft. */
-  driveId: string;
+  /** The personal drive holding the draft; null for a device-only (loose) draft. */
+  driveId: string | null;
 }
+
+/** Why a draft may not be written now, or null; read right before each write. */
+export type WriteCheck = () => Promise<string | null>;
 
 export type DraftIndex =
   | {
       kind: "open";
       drafts: ReadonlyMap<string, DraftEntry>;
       /**
-       * Why a draft in this entry's drive may not be written now, or null.
-       * Reads the sync remotes as they are at the call.
+       * Why this draft may not be written now, or null. Reads the sync
+       * remotes and the draft's parents as they are at the call.
        */
-      writeProblem: (entry: DraftEntry) => string | null;
+      writeProblem: (id: string, entry: DraftEntry) => Promise<string | null>;
       /** Called once a write was stopped, so the space reloads and closes. */
       onWriteStopped: () => void;
       /**
@@ -31,7 +36,7 @@ export type DraftIndex =
        */
       attachmentsFor?: (
         entry: DraftEntry,
-        checkWrite: () => string | null,
+        checkWrite: WriteCheck,
       ) => AttachmentService | null;
     }
   /** The private space is closed: no draft may be opened or written. */
@@ -43,7 +48,7 @@ export type DraftAccess =
       kind: "open";
       location: DraftLocation;
       /** Why the draft may not be written now, or null; call right before each write. */
-      checkWrite: () => string | null;
+      checkWrite: WriteCheck;
       /** Where the draft's files are kept, or null when files can't be kept. */
       attachments: AttachmentService | null;
     }
@@ -76,13 +81,24 @@ function closeNow(reason: string): void {
 }
 
 /** Why the draft may not be written now, from the latest published index. */
-function writeProblemOf(id: string): string | null {
+async function writeProblemOf(id: string): Promise<string | null> {
   const index = current;
   if (index === null) return "Your private workspace is still loading.";
   if (index.kind === "closed") return index.reason;
   const entry = index.drafts.get(id);
   if (!entry) return "This draft is no longer in your private workspace.";
-  const problem = index.writeProblem(entry);
+  let problem: string | null;
+  try {
+    problem = await index.writeProblem(id, entry);
+  } catch (error) {
+    // A check that cannot run refuses the write (fail closed).
+    problem =
+      error instanceof Error
+        ? `Billing could not check this draft before saving: ${error.message}`
+        : "Billing could not check this draft before saving.";
+  }
+  // The space closed or reloaded while the check ran: ask the new one.
+  if (current !== index) return writeProblemOf(id);
   if (problem !== null) {
     closeNow(problem);
     index.onWriteStopped();

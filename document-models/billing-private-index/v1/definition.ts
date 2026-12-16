@@ -1,12 +1,14 @@
 /**
  * Version 1 of the Billing Private Index: one contributor's index of their
- * private drafts on one device, kept in that device's device-only drafts drive
- * and never in an app drive, a ledger drive or a drive that syncs.
+ * private space on one device. It is a loose document in that device's local
+ * reactor (no drive, no parent, ADR 0021); before ADR 0021 it sat in a
+ * device-only drafts drive. It is never in an app drive, a ledger drive or a
+ * drive that syncs.
  *
  * It holds this device's private-space settings (where new drafts go, the
- * personal Switchboard drive it syncs) and the links from private drafts to
- * the submissions made from them. It never holds invoice content, tokens or
- * private notes.
+ * personal Switchboard drive it syncs), the ids of the device's private
+ * drafts and profiles, and the links from private drafts to the submissions
+ * made from them. It never holds invoice content, tokens or private notes.
  */
 import { defineDocumentModel, ph } from "document-model";
 
@@ -46,7 +48,7 @@ export const billingPrivateIndexModel = defineDocumentModel({
   id: "billing/private-index",
   name: "Billing Private Index",
   description:
-    "One device's private-space settings and its links from private drafts to their submissions. Lives only in that device's device-only drafts drive.",
+    "One device's private-space settings, the ids of its private drafts and profiles, and its links from private drafts to their submissions. A loose document on that device only.",
   extension: ".bpi",
   version: 1,
   author: {
@@ -68,6 +70,14 @@ export const billingPrivateIndexModel = defineDocumentModel({
           links: ph.list(ph.ref(SubmissionLink, { required: true }), {
             required: true,
           }),
+          /**
+           * The device-only drafts of this private space (ADR 0021). Optional:
+           * an index made before ADR 0021 has no value until its first
+           * `recordDraft`.
+           */
+          draftIds: ph.list(ph.PHID({ required: true })),
+          /** The private profile documents of this space (ADR 0021). Optional, as `draftIds`. */
+          profileIds: ph.list(ph.PHID({ required: true })),
         },
       }),
       initialValue: {
@@ -77,6 +87,8 @@ export const billingPrivateIndexModel = defineDocumentModel({
         personalDrive: null,
         settingsUpdatedAt: null,
         links: [],
+        draftIds: [],
+        profileIds: [],
       },
     },
   },

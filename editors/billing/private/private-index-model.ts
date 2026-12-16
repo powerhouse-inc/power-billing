@@ -1,7 +1,8 @@
 /**
- * The Billing Private Index model as the private space uses it: one document
- * per private drive with the draft-to-submission links and, in the
- * device-only drive, this device's private-space settings.
+ * The Billing Private Index model as the private space uses it: one loose
+ * document per device and account (ADR 0021) with this device's private-space
+ * settings, the ids of its private drafts and profiles, and the
+ * draft-to-submission links.
  */
 import type { ActionOf, GlobalStateOf } from "document-model";
 import { BillingPrivateIndex } from "../../../document-models/billing-private-index/index.js";
@@ -13,9 +14,8 @@ export const PRIVATE_INDEX_DOCUMENT_TYPE = "billing/private-index";
 export type PrivateIndexState = GlobalStateOf<typeof BillingPrivateIndex>;
 export type PrivateIndexAction = ActionOf<typeof BillingPrivateIndex>;
 
-/** One private index on this device, with the drive that holds it. */
+/** One private index on this device. */
 export interface PrivateIndexEntry {
-  driveId: string;
   documentId: string;
   state: PrivateIndexState;
 }

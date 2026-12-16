@@ -21,3 +21,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0017. Payment operators keep read access to the invoices they paid](0017-payment-operators-keep-what-they-paid.md)
 - [0018. The background sweep repairs interrupted steps in idle organizations](0018-repairing-idle-organizations.md)
 - [0020. Files in private drafts stay private until the contributor submits them](0020-files-in-private-drafts.md)
+- [0021. The private space on this device has no drive](0021-the-private-space-has-no-drive.md)

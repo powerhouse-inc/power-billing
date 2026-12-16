@@ -615,7 +615,7 @@ export function AccessView({
 
       <div className="bl-callout" data-tone="blue">
         <LockKeyhole aria-hidden="true" />
-        Access applies to {directory.name} only. Private drives and sign-in
+        Access applies to {directory.name} only. Private drafts and sign-in
         credentials stay with each user. Nobody can approve or pay their own
         invoices.
       </div>
