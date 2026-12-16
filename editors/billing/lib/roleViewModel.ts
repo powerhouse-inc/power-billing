@@ -368,6 +368,8 @@ export interface WorkspaceCollections {
   decidedEntries: SubmissionBillingEntry[];
   paymentEntries: SubmissionBillingEntry[];
   closedPaymentEntries: SubmissionBillingEntry[];
+  /** What this payment operator paid (ADR 0017). */
+  paidEntries: SubmissionBillingEntry[];
   /** Deduplicated union of all entries visible to the user (for search and local agent). */
   allVisibleEntries: BillingEntry[];
   counts: Partial<Record<BillingPage, number>>;
@@ -502,6 +504,7 @@ export function buildWorkspaceCollections(params: {
       decidedEntries: [],
       paymentEntries: [],
       closedPaymentEntries: [],
+      paidEntries: [],
       allVisibleEntries: [],
       counts: {},
     };
@@ -524,6 +527,7 @@ export function buildWorkspaceCollections(params: {
       decidedEntries: [],
       paymentEntries: [],
       closedPaymentEntries: [],
+      paidEntries: [],
       allVisibleEntries: formerMine,
       counts: { "My invoices": formerMine.length },
     };
@@ -612,6 +616,17 @@ export function buildWorkspaceCollections(params: {
         )
       : [];
 
+  const paidEntries: SubmissionBillingEntry[] =
+    workspace && viewModel?.mode === "active" && viewModel.isPayments
+      ? (workspace.paid ?? []).map((s) =>
+          submissionToBillingEntry({
+            submission: s,
+            organizationName: orgName,
+            scope: "payments",
+          }),
+        )
+      : [];
+
   // Deduplicate by submission id for global search & agent. A submitted draft
   // is found as its submission, never as a second "Draft" row.
   const seenSubmissionIds = new Set<string>();
@@ -624,6 +639,7 @@ export function buildWorkspaceCollections(params: {
     ...decidedEntries,
     ...paymentEntries,
     ...closedPaymentEntries,
+    ...paidEntries,
   ]) {
     if (!seenSubmissionIds.has(entry.id)) {
       seenSubmissionIds.add(entry.id);
@@ -658,6 +674,7 @@ export function buildWorkspaceCollections(params: {
     decidedEntries,
     paymentEntries,
     closedPaymentEntries,
+    paidEntries,
     allVisibleEntries,
     counts,
   };

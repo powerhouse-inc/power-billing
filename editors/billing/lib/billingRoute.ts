@@ -61,6 +61,7 @@ export const DEFAULT_PAYMENTS_TAB: PaymentsTab = "Payment queue";
 export const DEFAULT_SETTINGS_ACCESS_TAB: AccessTab = "People";
 const DECIDED_TAB = "decided";
 const CLOSED_TAB = "closed";
+const PAID_TAB = "paid";
 const PRIVATE_WORKSPACE_TAB = "private-workspace";
 const ORGANIZATION_TAB = "organization";
 const PEOPLE_TAB = "people";
@@ -150,9 +151,13 @@ export function readBillingRoute(
         ? "Decided by you"
         : DEFAULT_REVIEW_TAB,
     paymentsTab:
-      page === "Payments" && search.tab === CLOSED_TAB
-        ? "Closed"
-        : DEFAULT_PAYMENTS_TAB,
+      page !== "Payments"
+        ? DEFAULT_PAYMENTS_TAB
+        : search.tab === CLOSED_TAB
+          ? "Closed"
+          : search.tab === PAID_TAB
+            ? "Paid"
+            : DEFAULT_PAYMENTS_TAB,
     settingsTab: settings.settingsTab,
     settingsAccessTab: settings.settingsAccessTab,
     open: draftId
@@ -179,7 +184,9 @@ export function billingRouteSearch(
       ? DECIDED_TAB
       : route.page === "Payments" && route.paymentsTab === "Closed"
         ? CLOSED_TAB
-        : settingsTabSlug(route);
+        : route.page === "Payments" && route.paymentsTab === "Paid"
+          ? PAID_TAB
+          : settingsTabSlug(route);
   return {
     page: route.page ? PAGE_SLUGS[route.page] : undefined,
     tab,

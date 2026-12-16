@@ -84,6 +84,22 @@ export const decidedBy = (s: SubmissionRecord, address: string) =>
       event.actor.toLowerCase() === address,
   );
 
+/**
+ * An APPLIED SCHEDULE or RECORD by this address: they paid it (ADR 0017).
+ * Reporting an issue, closing or paying again is not paying.
+ */
+export const paidBy = (s: SubmissionRecord, address: string) =>
+  s.events.some(
+    (event) =>
+      (event.action === "PAYMENT_SCHEDULED" ||
+        event.action === "PAYMENT_RECORDED") &&
+      event.actor.toLowerCase() === address,
+  );
+
+/** When the latest payment was recorded as sent; null before (ADR 0017). */
+const paidAtOf = (s: SubmissionRecord) =>
+  s.events.findLast((event) => event.action === "PAYMENT_RECORDED")?.at ?? null;
+
 /** The newest published version of the chain `s` belongs to. */
 export function chainHead(
   records: readonly SubmissionRecord[],
@@ -100,7 +116,8 @@ export function chainHead(
 }
 
 /**
- * Who may read a submission: everyone who may act on it, plus reviewers (not
+ * Who may read a submission: everyone who may act on it, plus payment
+ * operators (not the owner) on what they paid (ADR 0017), and reviewers (not
  * the owner) on what they decided (ADR 0006) and on every version of a chain
  * whose correction waits for review (ADR 0007).
  */
@@ -110,9 +127,9 @@ export function canView(
   s: SubmissionRecord,
 ): boolean {
   if (canAct(viewer, s)) return true;
-  if (!published(s) || own(viewer, s) || !has(viewer, "reviewer")) {
-    return false;
-  }
+  if (!published(s) || own(viewer, s)) return false;
+  if (has(viewer, "payments") && paidBy(s, viewer.address)) return true;
+  if (!has(viewer, "reviewer")) return false;
   if (decidedBy(s, viewer.address)) return true;
   const head = chainHead(records, s);
   return head.status === "ISSUED" && head.round > 1 && !own(viewer, head);
@@ -324,6 +341,7 @@ export function summary(
         }
       : null,
     closureReason: closureReasonOf(s),
+    paidAt: paidAtOf(s),
   };
 }
 
@@ -483,6 +501,13 @@ export function workspaceView(
       ? list(
           others
             .filter((s) => decidedBy(s, viewer.address))
+            .sort(byKey((s) => s.updatedAt, -1)),
+        )
+      : [],
+    paid: has(viewer, "payments")
+      ? list(
+          others
+            .filter((s) => paidBy(s, viewer.address))
             .sort(byKey((s) => s.updatedAt, -1)),
         )
       : [],

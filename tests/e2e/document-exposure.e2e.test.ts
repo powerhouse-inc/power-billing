@@ -1560,7 +1560,7 @@ describe.skipIf(!enabled)(
         }
       });
 
-      it("accept -> schedule -> record -> confirm: payer gains READ on ACCEPTED and loses READ on PAYMENTRECEIVED; non-deciding reviewer loses READ on ACCEPTED", async () => {
+      it("accept -> schedule -> record -> confirm: payer gains READ on ACCEPTED and keeps it on PAYMENTRECEIVED (ADR 0017); non-deciding reviewer loses READ on ACCEPTED", async () => {
         const accepted = await ok("rex", {
           type: "accept",
           submissionId: replacementSubId,
@@ -1618,15 +1618,16 @@ describe.skipIf(!enabled)(
         });
         expect(confirmed.submission!.status).toBe("PAYMENTRECEIVED");
 
-        // Once PAYMENTRECEIVED: Alice and deciding reviewer Rex keep READ;
-        // payer Pat loses READ on both /graphql/r and /attachments.
-        for (const allowed of ["alice", "rex"] as const) {
+        // Once PAYMENTRECEIVED: Alice, deciding reviewer Rex and Pat, who paid
+        // it (ADR 0017), keep READ; the others still have none on either
+        // /graphql/r or /attachments.
+        for (const allowed of ["alice", "rex", "pat"] as const) {
           expect(
             (await readDocRaw(allowed, replacementDocId)).body.errors,
             `${allowed} read PAYMENTRECEIVED doc`,
           ).toBeUndefined();
         }
-        for (const denied of ["pat", "rosa", "claire", "bob"] as const) {
+        for (const denied of ["rosa", "claire", "bob"] as const) {
           expectForbiddenGql(
             await readDocRaw(denied, replacementDocId),
             `${denied} read PAYMENTRECEIVED doc`,
