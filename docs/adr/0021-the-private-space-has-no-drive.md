@@ -12,10 +12,11 @@ The private documents must not move into the organization's Billing drive: that 
 
 ## Decision
 
-The private space on this device is a set of loose documents in Connect's local reactor: the `billing/private-index`, the `billing/contributor-profile` and the device-only drafts. Each is created with `write.create(document)` and no parent, so it belongs to no drive and has no incoming relationship. Billing never creates a drive for it.
+The private space on this device is a set of loose documents in Connect's local reactor: the `billing/private-index`, the `billing/contributor-profile` and the device-only drafts. Each is created with `write.create(document)` and no parent, so it belongs to no drive and has no incoming relationship. Billing never creates, detaches, adopts or deletes a drive.
 
-- **What lists them.** The trusted private index names its drafts and profiles (`draftIds`, `profileIds`, added to `billing/private-index` v1). Billing reads exactly those ids with `read.find({ type, ids })`. It never lists a private document by type alone, because that would also return organization documents, and it never opens a document the index does not name. A new draft's id is written to the index before the draft is stored, so a draft cannot exist on the device without the index naming it.
-- **Trust.** Unchanged from ADR 0012: browser storage keeps only the ids of the indexes this device created. New indexes are kept under `ph-billing:private-index:v2:<account>`; the old key `ph-billing:device-index:v1:<account>` is still read, so a browser tab still running the old code cannot overwrite the new ids.
+- **What lists them and who owns them.** The trusted private index names its drafts and profiles (`draftIds`, `profileIds`, added to `billing/private-index` v1), and Billing independently binds each created loose draft and profile to its creating account in browser storage (`ph-billing:private-docs:v1:<account>`). Billing reads only ids both named by the index and bound to the signed-in account, rejecting cross-account ownership conflicts before listing, prefill or mutation. A new draft is created empty, verified for isolation, and only then prefilled from the private profile through the guarded write path.
+- **Trust.** Unchanged from ADR 0012: browser storage keeps only the ids of the indexes this device created. New indexes are kept under `ph-billing:private-index:v2:<account>`; older `ph-billing:device-index:v1:<account>` anchors are still recognized so opening Billing on an old device drive refuses cleanly. Confirmed personal drive ids are remembered device-wide under `ph-billing:personal-drives:v1` (ids only, no owner details, kept through Reset) so another account opening that drive refuses instead of misclassifying it as an organization drive.
+- **Old device drives are not migrated.** Billing is deployed on new instances that never had device-only drives, so Billing has no fold-in, adoption, detachment or drive-deletion path. If a legacy device drive anchor is encountered, Billing leaves the drive and its documents untouched and directs the user to Reset in Settings to start a fresh loose space (while still refusing if Billing is opened directly on a legacy device drive or any account's confirmed personal drive).
 - **The personal Switchboard** keeps its drive: sync works per drive. Nothing about it changes.
 
 ## Why loose documents are at least as private as the device drive
@@ -24,28 +25,21 @@ The reactor syncs per drive: a remote syncs one drive's collection, and a docume
 
 ## Threat model
 
-- **Someone adds a private document to a drive** (Connect, a script, or an operation that arrives by sync naming its id). It then joins that drive's collection. Right before every write to a draft, the profile or the index, Billing reads the document's incoming relationships and refuses when there is any (any drive but the confirmed personal drive, for a personal draft). The space also reloads on the reactor's `parent_added` event and closes when a private document reports a sync status. Billing then writes nothing more to it and says which drive holds it; removing it from that drive in Connect ends the refusal. As before, this is detection: what the document already held can sync from that drive.
-- **A remote on a folded drive.** A deleted drive keeps the history of its former members in its collection. Billing keeps watching the ids of the drives it folded: a sync remote on one closes the space, as a remote on the device drive did.
-- **A planted index** is never read: trust comes from browser storage only.
+- **Someone adds a private document to a drive** (Connect, a script, or an operation that arrives by sync naming its id — including from a drive whose read policy hides it from the read client). Right before every write to a draft, the profile or the index (including toolbar Undo/Redo and file upload `send`), Billing runs both a complete-paged visible parent check and an authoritative unfiltered local check (raw `document-indexer` / `operationIndex` in browser mode, or existence-only SQL via `inspector.queryReactorDb` in worker mode; failing closed if completeness cannot be established), plus a sync-status check for loose documents and a live remote re-check. The space also reloads on the reactor's `child_added` event and closes when a loose document reports a sync status. On refusal, Billing explicitly warns **not** to delete the file or drive in Connect (which would delete the document), and instead directs the user to stop sync, make a backup and ask an operator to remove only the relationship link.
+- **Remaining concurrency window.** Powerhouse 6.3 executes jobs for different documents (a drive adding a relationship vs. a private document mutation) concurrently and provides no reactor-side atomic precondition on `document_collections` or `DocumentRelationship`. Billing closes the window as far as the platform allows by running the authoritative check immediately before submitting every `write.create` and `write.execute`, and by creating drafts empty before prefill, but a sub-millisecond TOCTOU window between the check and job commit remains. As before, this is detection rather than prevention for already-stored history.
+- **A planted index** is never read: trust comes from browser storage only. Another local reactor caller appending a foreign draft or profile id to an anchored index is rejected by the independent per-account ownership binding in browser storage; a malicious package with full browser `localStorage` access remains outside the browser-storage boundary.
+- **URL and session boundaries.** Private draft navigation uses an opaque session-local handle instead of the raw document id, Billing API and attachment requests set `referrerPolicy: "no-referrer"`, and sign-out unmount revokes the owning draft publication synchronously and aborts in-flight file transfers.
 
 ## What replaces "the drive" in earlier decisions
 
-- ADR 0005: "a device-only drive gaining a sync remote" becomes "a private document gaining a parent". Reset starts a new private index; drafts the old one named stay on the device, unlisted, until site data is cleared.
-- ADR 0012: the anchors no longer name a drive. The fold-in below still reads the drive ids of old anchors.
-- ADR 0016: the profile is a loose document named by the index, or a document in the personal drive.
-- ADR 0020: a device-only draft's files stay in IndexedDB as before. Their write check is the parent check above.
-
-## Folding in an old device drive
-
-On open, Billing folds each device drive this device created into the loose space, then removes the empty drive, so the second tile goes away. It folds a drive only when all of these hold; otherwise it leaves the drive alone and keeps the earlier refusal:
-
-1. the drive id is in this device's own anchors (active or retired), its anchored index is in it and belongs to the account, and it is not the drive Billing is open on or any organization drive this device remembers;
-2. it has no sync remote and no parent, and holds only file nodes of drafts, profiles and its own index, with no folders.
-
-Then, under the browser lock for the account: record the drafts and profiles in the index and read the index back; check the remotes again; remove the drive's `"child"` relationships (a deleted drive keeps its edges and its collection otherwise); `write.deleteDocument(driveId)` with the default `PropagationMode.None`, never `Cascade` and never `removeNode`; read every document again and check it has no parent. Each step can run again, so two tabs or a closed browser halfway through finish on the next open. Billing never deletes any other document. It never deletes a drive that syncs: deleting a remote drive in Connect can delete it on the Switchboard.
+- ADR 0005: "a device-only drive gaining a sync remote" becomes "a private document gaining a parent or sync status". Reset starts a new private index; drafts the old one named stay on the device, unlisted, until site data is cleared.
+- ADR 0012: the anchors no longer name a drive. Old v1 anchors and confirmed personal drive ids are still recognized so opening Billing on those drives refuses cleanly.
+- ADR 0016: the profile is a loose document named by the index and bound to the account, or a document in the personal drive.
+- ADR 0020: a device-only draft's files stay in IndexedDB as before. Both `reserve` and `send` re-run the draft's write check and cancel when access closes.
 
 ## Consequences
 
 - Connect shows the organization's Billing drive and its own default drive, and no Billing drive for the private space. A connected personal Switchboard still shows as its own drive.
+- No code path in Billing deletes, detaches or adopts any drive.
 - Clearing site data still loses device-only drafts. Download .phd is still the backup.
-- Opening Billing on an old device drive that could not be folded still refuses.
+- Opening Billing on a legacy device drive or any account's personal drive still refuses.

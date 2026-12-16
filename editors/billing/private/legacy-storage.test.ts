@@ -18,11 +18,7 @@ import {
   PERSONAL,
 } from "./test-reactor.js";
 import type { MemoryReactor } from "./test-reactor.js";
-import {
-  loadPrivateWorkspace,
-  MIGRATION_FAILED_REASON,
-  resetPrivateSpace,
-} from "./workspace.js";
+import { loadPrivateWorkspace, MIGRATION_FAILED_REASON } from "./workspace.js";
 
 const AT = "2026-12-15T12:00:00.000Z";
 const account = accountOf(ALICE);
@@ -118,10 +114,10 @@ describe("migrateLegacyStorage", () => {
     expect(reactor.writes).toEqual([]);
   });
 
-  it("moves settings and links into a loose device index once, folds the old device drive in, then clears the old keys (ADR 0021)", async () => {
+  it("moves settings and links into a loose device index once without adopting or deleting old device drives (ADR 0021)", async () => {
     const reactor = memoryReactor();
     const draftA = reactor.plantInvoice("old-local", "Old draft");
-    reactor.drives.set("personal-drive", { extra: [] });
+    reactor.drives.set("personal-drive", {});
     reactor.remotes.push({
       driveId: "personal-drive",
       url: PERSONAL.graphqlEndpoint,
@@ -147,28 +143,24 @@ describe("migrateLegacyStorage", () => {
       destination: "personal",
       personal: PERSONAL,
     });
-    expect(
-      view.drafts.map((d) => [d.document.header.id, d.location, d.driveId]),
-    ).toEqual([[draftA, "device", null]]);
+    expect(view.drafts).toEqual([]);
     expect(view.links).toEqual([
       { ...legacyLink("draft-a", 2), organizationDriveId: ORG_DRIVE },
     ]);
     expect([...storage.items.keys()]).toEqual(["unrelated-key"]);
     expect(reactor.writes).toEqual([
       "index:loose",
-      "index-ops:loose", // initialize, then anchor (with the adopted drive)
-      "index-ops:loose", // fold at once: the old drive's draft
-      "detach:old-local",
-      "delete-drive:old-local",
+      "index-ops:loose", // initialize, then anchor (no drive adopted)
       "index-ops:loose", // the old settings
       "index-ops:loose", // the link
     ]);
-    expect(reactor.drives.has("old-local")).toBe(false);
-    expect(await reactor.port.listParents(draftA)).toEqual([]);
+    // Old device drive and its documents are left completely untouched.
+    expect(reactor.drives.has("old-local")).toBe(true);
+    expect(await reactor.port.listParents(draftA)).toEqual(["old-local"]);
 
     // Once: the next load writes nothing.
     await load();
-    expect(reactor.writes).toHaveLength(7);
+    expect(reactor.writes).toHaveLength(4);
   });
 
   it("is idempotent when the old keys come back: the index wins, stored links are skipped, newer ones move", async () => {
@@ -323,74 +315,6 @@ describe("migrateLegacyStorage", () => {
     ]);
     expect(reactor.indexes.size).toBe(1);
     expect(storage.items.size).toBe(0);
-  });
-
-  it("refuses with the right recovery when the old device drive now syncs, and Reset drops the old keys (M-c)", async () => {
-    const reactor = memoryReactor();
-    reactor.plantInvoice("old-local", "Old draft");
-    reactor.remotes.push({
-      driveId: ORG_DRIVE,
-      url: "https://org.example/graphql",
-    });
-    reactor.remotes.push({
-      driveId: "old-local",
-      url: "https://alice.example/graphql",
-    });
-    const initial = {
-      [REGISTRY_KEY]: JSON.stringify({
-        version: 1,
-        localDriveId: "old-local",
-        destination: "device",
-        personal: null,
-      }),
-      [LINKS_KEY]: JSON.stringify([legacyLink("draft-a", 1)]),
-    };
-    const { storage, registry, load } = setup(initial, reactor);
-    expect(await load()).toMatchObject({ kind: "refused", recovery: "reset" });
-    const refused = await load();
-    expect(refused).toMatchObject({ kind: "refused", recovery: "reset" });
-    expect(reactor.writes).toEqual([]);
-    expect(Object.fromEntries(storage.items)).toEqual(initial);
-
-    await resetPrivateSpace({
-      account,
-      registry,
-      refusal: refused.kind === "refused" ? refused : null,
-      legacy: { storage, organizationDriveId: ORG_DRIVE, address: ALICE },
-    });
-    expect(storage.items.size).toBe(0);
-    const view = await load();
-    if (view.kind !== "ready") throw new Error(view.reason);
-    expect(view.drafts).toEqual([]);
-
-    // With the organization's host instead, only removing that sync helps.
-    const orgSynced = memoryReactor();
-    const draftA = orgSynced.plantInvoice("old-local", "Old draft");
-    orgSynced.remotes.push(
-      { driveId: ORG_DRIVE, url: "https://org.example/graphql" },
-      { driveId: "old-local", url: "https://org.example/graphql" },
-    );
-    const second = setup(initial, orgSynced);
-    const orgRefused = await second.load();
-    expect(orgRefused).toMatchObject({ kind: "refused", recovery: "connect" });
-    await expect(
-      resetPrivateSpace({
-        account,
-        registry: second.registry,
-        refusal: orgRefused.kind === "refused" ? orgRefused : null,
-        legacy: {
-          storage: second.storage,
-          organizationDriveId: ORG_DRIVE,
-          address: ALICE,
-        },
-      }),
-    ).rejects.toThrow(/organization's host/);
-    expect(Object.fromEntries(second.storage.items)).toEqual(initial);
-    orgSynced.dropRemotes("old-local");
-    const reopened = await second.load();
-    if (reopened.kind !== "ready") throw new Error(reopened.reason);
-    expect(reopened.drafts.map((d) => d.document.header.id)).toEqual([draftA]);
-    expect(orgSynced.drives.has("old-local")).toBe(false);
   });
 
   it("drops only this account's old keys on this app drive", () => {

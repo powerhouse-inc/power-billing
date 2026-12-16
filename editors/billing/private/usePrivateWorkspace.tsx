@@ -28,7 +28,7 @@ import {
   indexedDbFileBackend,
   withWriteCheck,
 } from "./draft-files.js";
-import { publishDraftIndex } from "./draft-index.js";
+import { publishDraftIndex, revokeDraftIndex } from "./draft-index.js";
 import type { DraftEntry } from "./draft-index.js";
 import { browserLegacyStorage } from "./legacy-storage.js";
 import {
@@ -143,10 +143,20 @@ export function usePrivateWorkspace({
   const userAddress = user?.address;
   const userChainId = user?.chainId;
   const identityKey = `${address}|${userAddress ?? ""}|${userChainId ?? ""}|${driveId}`;
+  const sessionOwner = useMemo(() => ({ identityKey }), [identityKey]);
   const latestIdentity = useRef(identityKey);
   useLayoutEffect(() => {
     latestIdentity.current = identityKey;
   }, [identityKey]);
+
+  // Revoke this session's published draft access immediately on sign-out
+  // unmount or account change without touching a newer mount's publication (M6).
+  useLayoutEffect(() => {
+    const owner = sessionOwner;
+    return () => {
+      revokeDraftIndex(owner);
+    };
+  }, [sessionOwner]);
 
   // One registry per app drive: it refuses that drive as an index target.
   const registry = useMemo(
@@ -259,51 +269,59 @@ export function usePrivateWorkspace({
     };
   }, [reactorReady, sync]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (view === null) {
-      publishDraftIndex(null);
+      publishDraftIndex(null, sessionOwner);
     } else if (view.kind === "refused") {
-      publishDraftIndex({ kind: "closed", reason: view.reason });
+      publishDraftIndex({ kind: "closed", reason: view.reason }, sessionOwner);
     } else {
-      publishDraftIndex({
-        kind: "open",
-        drafts: new Map(
-          view.drafts.map((draft): [string, DraftEntry] => [
-            draft.document.header.id,
-            { location: draft.location, driveId: draft.driveId },
-          ]),
-        ),
-        // Read right before each write of an open draft: the sync remotes
-        // and the draft's parents as they are then.
-        writeProblem: (id, entry) =>
-          draftWriteProblem({
-            ...entry,
-            port,
-            documentId: id,
-            what: "This draft",
-            record: view.record,
-            organizationDriveId: driveId,
-            remotes: port.listRemotes(),
-            known: registry.organizationHosts(),
-          }),
-        onWriteStopped: refresh,
-        // Files stay where the draft is: this browser, or the personal
-        // Switchboard named explicitly (never Connect's first backend).
-        attachmentsFor: (entry, checkWrite) => {
-          if (entry.location === "device") {
-            return deviceFiles ? withWriteCheck(deviceFiles, checkWrite) : null;
-          }
-          const personal = view.record.personal;
-          if (personal?.driveId !== entry.driveId) return null;
-          return createPersonalAttachmentService({
-            origin: personal.origin,
-            getToken: ambientRenownTokenProvider,
-            checkWrite,
-          });
+      publishDraftIndex(
+        {
+          kind: "open",
+          drafts: new Map(
+            view.drafts.map((draft): [string, DraftEntry] => [
+              draft.document.header.id,
+              { location: draft.location, driveId: draft.driveId },
+            ]),
+          ),
+          // Read right before each write of an open draft: ownership, live sync
+          // remotes and authoritative parent checks as they are then.
+          writeProblem: (id, entry) =>
+            draftWriteProblem({
+              ...entry,
+              port,
+              documentId: id,
+              what: "This draft",
+              record: view.record,
+              organizationDriveId: driveId,
+              remotes: port.listRemotes(),
+              known: registry.organizationHosts(),
+              verifyOwnership: () =>
+                registry.isOwnedDocument(view.account, id, "draft"),
+            }),
+          onWriteStopped: refresh,
+          // Files stay where the draft is: this browser, or the personal
+          // Switchboard named explicitly (never Connect's first backend).
+          attachmentsFor: (entry, checkWrite, signal) => {
+            if (entry.location === "device") {
+              return deviceFiles
+                ? withWriteCheck(deviceFiles, checkWrite, { signal })
+                : null;
+            }
+            const personal = view.record.personal;
+            if (personal?.driveId !== entry.driveId) return null;
+            return createPersonalAttachmentService({
+              origin: personal.origin,
+              getToken: ambientRenownTokenProvider,
+              checkWrite,
+              signal,
+            });
+          },
         },
-      });
+        sessionOwner,
+      );
     }
-  }, [view, driveId, port, registry, deviceFiles]);
+  }, [view, driveId, port, registry, deviceFiles, sessionOwner]);
 
   // Close the space, and any open draft, as soon as a private drive starts
   // syncing somewhere it must not; while a sync only Connect can remove keeps
@@ -328,10 +346,13 @@ export function usePrivateWorkspace({
       if (done) return;
       if (view.kind === "ready" && documentId && loose.has(documentId)) {
         done = true;
-        publishDraftIndex({
-          kind: "closed",
-          reason: LOOSE_DOCUMENT_SYNCING_REASON,
-        });
+        publishDraftIndex(
+          {
+            kind: "closed",
+            reason: LOOSE_DOCUMENT_SYNCING_REASON,
+          },
+          sessionOwner,
+        );
         refresh();
         return;
       }
@@ -350,7 +371,7 @@ export function usePrivateWorkspace({
       });
       if (problem === null) return;
       done = true;
-      publishDraftIndex({ kind: "closed", reason: problem });
+      publishDraftIndex({ kind: "closed", reason: problem }, sessionOwner);
       refresh();
     };
     const unsubscribe = local.sync.onSyncStatusChange((documentId) =>
@@ -363,7 +384,7 @@ export function usePrivateWorkspace({
       unsubscribe();
       clearInterval(timer);
     };
-  }, [view, driveId, port, registry, sync]);
+  }, [view, driveId, port, registry, sync, sessionOwner]);
 
   const create = useCallback(async () => {
     if (!view) throw new Error("Your private workspace is still loading.");

@@ -4,10 +4,10 @@
  *
  * The active client comes from documented `getFullReactorClient()`
  * (03-documents-and-drives/02-reactor-client-reference.md). To guarantee that
- * both the client and its sync manager come from the same on-device module at
- * the same moment, `getVerifiedLocalSync` reads Connect's `reactorClientModule`
- * and returns its sync manager only when `getFullReactorClient()` is that exact
- * module's client.
+ * the client, its sync manager and its unfiltered relationship/collection check
+ * all come from the same on-device module at the same moment, these helpers
+ * read Connect's `reactorClientModule` only when `getFullReactorClient()` is
+ * that exact module's client.
  *
  * Only Connect's in-process or worker mode qualifies. In router mode
  * (`?reactorClient=router` or host config), `getFullReactorClient()` is a
@@ -15,18 +15,58 @@
  * local module and sync manager exist alongside it. Remote-only Connect has no
  * local module at all.
  */
-import { getPHStore } from "@powerhousedao/reactor-browser";
+import { DriveCollectionId, getPHStore } from "@powerhousedao/reactor-browser";
 import type { useSync } from "@powerhousedao/reactor-browser";
 
 export type ConnectSyncManager = NonNullable<ReturnType<typeof useSync>>;
 
+/**
+ * Authoritative local check for whether `documentId` has ANY incoming
+ * relationship or active sync collection membership outside `allowedParent`,
+ * independent of read-gate visibility. Returns only a boolean so hidden parent
+ * identities or metadata are never disclosed.
+ */
+export type AuthoritativeParentCheck = (
+  documentId: string,
+  allowedParent: string | null,
+) => Promise<boolean>;
+
+interface IncomingEdgePage {
+  results: readonly { sourceId: string }[];
+  nextCursor?: string;
+  options?: { limit?: number };
+  next?: () => Promise<IncomingEdgePage>;
+}
+
+interface RawDocumentIndexer {
+  getIncoming(
+    documentId: string,
+    types?: string[],
+    paging?: { cursor?: string; limit?: number },
+  ): Promise<IncomingEdgePage>;
+}
+
+interface RawOperationIndex {
+  getCollectionsForDocuments(
+    documentIds: string[],
+  ): Promise<Record<string, readonly string[]>>;
+}
+
+interface WorkerInspector {
+  queryReactorDb?: (sql: string, params?: unknown[]) => Promise<unknown[]>;
+}
+
 export interface LocalClientStore<TSync = ConnectSyncManager> {
   reactorClientModule?: {
+    kind?: string;
     client?: unknown;
+    inspector?: WorkerInspector;
     reactorModule?: {
       syncModule?: {
         syncManager?: TSync;
       };
+      documentIndexer?: RawDocumentIndexer;
+      operationIndex?: RawOperationIndex;
     };
   };
 }
@@ -37,6 +77,8 @@ export type LocalReactor<TClient, TSync> =
 
 export const NO_LOCAL_REACTOR_REASON =
   "This Connect does not keep drives only on this device, so a private draft could be stored on a server. Private drafts need Connect's local storage (in-process or worker mode).";
+
+const MAX_RELATIONSHIP_PAGES = 10_000;
 
 /**
  * Undocumented Connect internal: `@powerhousedao/reactor-browser` documents
@@ -59,6 +101,108 @@ export function getVerifiedLocalSync<TSync = ConnectSyncManager>(
     return undefined;
   }
   return module.reactorModule?.syncModule?.syncManager;
+}
+
+/**
+ * Authoritative unfiltered incoming-relationship and collection-membership
+ * check bound to the exact verified local `reactorClientModule` for `client`.
+ *
+ * - In-process / browser mode: reads `documentIndexer.getIncoming` (the raw
+ *   `document-indexer` read model, bypassing the read gate) and
+ *   `operationIndex.getCollectionsForDocuments` (`document_collections`).
+ * - Connect worker mode: runs existence-only parameterized SQL via
+ *   `inspector.queryReactorDb` against `"DocumentRelationship"` and
+ *   `"document_collections"`.
+ * - Returns `undefined` when neither authoritative surface is available so
+ *   callers fail closed.
+ */
+export function getVerifiedAuthoritativeParentCheck(
+  client: unknown,
+  store: LocalClientStore | undefined = getPHStore(),
+): AuthoritativeParentCheck | undefined {
+  const module = store?.reactorClientModule;
+  if (module?.client === undefined || client !== module.client) {
+    return undefined;
+  }
+  const indexer = module.reactorModule?.documentIndexer;
+  const operationIndex = module.reactorModule?.operationIndex;
+  if (indexer && typeof indexer.getIncoming === "function") {
+    return async (documentId, allowedParent) => {
+      const seenCursors = new Set<string>();
+      let page = await indexer.getIncoming(documentId, undefined, {
+        limit: 100,
+      });
+      for (let count = 0; ; count += 1) {
+        for (const edge of page.results) {
+          if (edge.sourceId !== allowedParent) return true;
+        }
+        if (!page.nextCursor) break;
+        if (
+          seenCursors.has(page.nextCursor) ||
+          count >= MAX_RELATIONSHIP_PAGES
+        ) {
+          throw new Error(
+            "Billing could not read the complete relationship index for this document.",
+          );
+        }
+        seenCursors.add(page.nextCursor);
+        page =
+          typeof page.next === "function"
+            ? await page.next()
+            : await indexer.getIncoming(documentId, undefined, {
+                cursor: page.nextCursor,
+                limit: page.options?.limit ?? 100,
+              });
+      }
+      if (
+        operationIndex &&
+        typeof operationIndex.getCollectionsForDocuments === "function"
+      ) {
+        const memberships = await operationIndex.getCollectionsForDocuments([
+          documentId,
+        ]);
+        const allowedCollection =
+          allowedParent !== null
+            ? DriveCollectionId.forDrive(allowedParent).key
+            : null;
+        const collections = memberships[documentId] ?? [];
+        if (collections.some((c) => c !== allowedCollection)) return true;
+      }
+      return false;
+    };
+  }
+  const queryReactorDb = module.inspector?.queryReactorDb;
+  if (typeof queryReactorDb === "function") {
+    return async (documentId, allowedParent) => {
+      const relRows =
+        allowedParent === null
+          ? await queryReactorDb(
+              'SELECT 1 FROM "DocumentRelationship" WHERE "targetId" = $1 LIMIT 1',
+              [documentId],
+            )
+          : await queryReactorDb(
+              'SELECT 1 FROM "DocumentRelationship" WHERE "targetId" = $1 AND "sourceId" <> $2 LIMIT 1',
+              [documentId, allowedParent],
+            );
+      if (relRows.length > 0) return true;
+      const allowedCollection =
+        allowedParent !== null
+          ? DriveCollectionId.forDrive(allowedParent).key
+          : null;
+      const colRows =
+        allowedCollection === null
+          ? await queryReactorDb(
+              'SELECT 1 FROM "document_collections" WHERE "documentId" = $1 AND "leftOrdinal" IS NULL LIMIT 1',
+              [documentId],
+            )
+          : await queryReactorDb(
+              'SELECT 1 FROM "document_collections" WHERE "documentId" = $1 AND "leftOrdinal" IS NULL AND "collectionId" <> $2 LIMIT 1',
+              [documentId, allowedCollection],
+            );
+      return colRows.length > 0;
+    };
+  }
+  return undefined;
 }
 
 export function verifyLocalReactor<TClient, TSync>({

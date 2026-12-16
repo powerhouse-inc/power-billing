@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   createIndexRegistry,
   DEVICE_DRIVE_SYNCING_REASON,
-  DEVICE_INDEX_MISSING_REASON,
 } from "./registry.js";
 import {
   accountOf,
@@ -66,12 +65,13 @@ function ownDevice(
   return reactor.ownIndex(null, accountOf(ALICE), then);
 }
 
-/** A device-only draft Alice made earlier: loose, and named by her index. */
+/** A device-only draft Alice made earlier: loose, bound to Alice, and named by her index. */
 function ownDraft(reactor: MemoryReactor, indexId: string, name = "Draft") {
   const id = reactor.plantInvoice(null, name);
   const entry = reactor.indexes.get(indexId);
   if (!entry) throw new Error("no index");
   entry.doc = indexActionsApply(entry.doc, id);
+  reactor.anchors.bindDocument(accountOf(ALICE), id, "draft");
   return id;
 }
 
@@ -576,10 +576,12 @@ describe("loadPrivateWorkspace", () => {
     const { reactor, registry, account } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
     ownDevice(reactor);
-    // An old device drive Billing folded in earlier: still recognised.
+    // A retired old device drive: still recognised as a device drive.
     reactor.storage.setItem(
       `ph-billing:device-index:v1:${account}`,
-      JSON.stringify([{ documentId: "old-index", driveId: "local-1" }]),
+      JSON.stringify([
+        { documentId: "old-index", driveId: "local-1", retired: true },
+      ]),
     );
     await expect(
       connectPersonalDrive({
@@ -650,10 +652,12 @@ describe("loadPrivateWorkspace", () => {
     expect(read.kind === "ok" && read.record.personal).toBeNull();
 
     const own = aliceSetup();
-    // An old device drive this device folded in earlier.
+    // A retired old device drive: still recognised as a device drive.
     own.reactor.storage.setItem(
       `ph-billing:device-index:v1:${account}`,
-      JSON.stringify([{ documentId: "old-index", driveId: "local-1" }]),
+      JSON.stringify([
+        { documentId: "old-index", driveId: "local-1", retired: true },
+      ]),
     );
     ownDevice(own.reactor, [
       indexActions.connectPersonalDrive({ ...PERSONAL, driveId: "local-1" }),
@@ -804,7 +808,6 @@ describe("review proofs (ticket 10), as regression tests", () => {
     expect(read).toMatchObject({
       kind: "ok",
       record: { personal: null },
-      foldedDriveIds: [],
     });
     await connect();
     expect(reactor.remotes).toEqual([
@@ -865,7 +868,6 @@ describe("review proofs (ticket 10), as regression tests", () => {
     const after = await registry.read(account);
     expect(after).toEqual({
       kind: "empty",
-      foldedDriveIds: [],
       retiredDriveIds: [],
     });
     // Nothing is deleted: the draft stays on the device, unlisted.
@@ -884,7 +886,7 @@ describe("review proofs (ticket 10), as regression tests", () => {
     );
     expect(await load()).toMatchObject({
       kind: "refused",
-      reason: DEVICE_INDEX_MISSING_REASON,
+      recovery: "reset",
     });
     await resetPrivateSpace({ account, registry });
     expect((await load()).kind).toBe("ready");
@@ -1008,21 +1010,14 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
     expect((await load()).kind).toBe("refused");
 
     reactor.dropRemotes(old.driveId);
-    const reopened = await load();
-    if (reopened.kind !== "ready") throw new Error(reopened.reason);
-    expect(reopened.drafts.map((d) => d.document.header.id)).toEqual(
-      old.draftIds,
-    );
+    // Old device drives are not migrated; removing the org sync leaves only the resettable refusal.
+    expect(await load()).toMatchObject({ kind: "refused", recovery: "reset" });
   });
 
   it("P3: a drive retired by Reset that later syncs with the organization's host closes the space again", async () => {
     const { reactor, registry, account, load } = aliceSetup();
     reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
     const old = reactor.oldDeviceDrive(account);
-    // A folder Billing did not put there: the drive cannot be folded.
-    reactor.drives
-      .get(old.driveId)
-      ?.extra.push({ id: "f", kind: "folder", documentType: null });
     expect(await load()).toMatchObject({ kind: "refused", recovery: "reset" });
     await resetPrivateSpace({ account, registry });
     const fresh = await load();
@@ -1188,13 +1183,14 @@ describe("an open draft stops writing when it is no longer private (M-a, ADR 002
     );
   });
 
-  it("closes the open space when a folded drive's id or the personal drive gains a remote it must not have", async () => {
-    const { reactor, account, load } = aliceSetup();
+  it("closes the open space when a retired drive or the personal drive gains a remote it must not have", async () => {
+    const { reactor, registry, account, load } = aliceSetup();
     reactor.remotes.push(org);
     const old = reactor.oldDeviceDrive(account);
+    await resetPrivateSpace({ account, registry });
     const view = await load();
     if (view.kind !== "ready") throw new Error(view.reason);
-    expect(view.foldedDriveIds).toEqual([old.driveId]);
+    expect(view.retiredDriveIds).toEqual([old.driveId]);
     const problem = () =>
       privateSpaceProblem({
         view,
@@ -1204,7 +1200,7 @@ describe("an open draft stops writing when it is no longer private (M-a, ADR 002
       });
     expect(problem()).toBeNull();
     reactor.remotes.push({ driveId: old.driveId, url: ORG_URL });
-    expect(problem()).toMatch(/folded/);
+    expect(problem()).toMatch(/reset earlier/);
     reactor.dropRemotes(old.driveId);
     expect(problem()).toBeNull();
     reactor.port.listRemotes = () => null;
@@ -1349,12 +1345,11 @@ describe("a personal Switchboard is never a host of any organization this device
 
   it("never remembers one of the account's own private drives as an organization drive", async () => {
     const reactor = memoryReactor();
-    // This device's settings, in the index of an old device drive.
-    reactor.oldDeviceDrive(accountOf(ALICE), {
-      driveId: "local-1",
-      then: [indexActions.connectPersonalDrive(PERSONAL)],
-    });
-    reactor.drives.set(PERSONAL.driveId, { extra: [] });
+    reactor.ownIndex(null, accountOf(ALICE), [
+      indexActions.connectPersonalDrive(PERSONAL),
+    ]);
+    reactor.oldDeviceDrive(accountOf(ALICE), { driveId: "local-1" });
+    reactor.drives.set(PERSONAL.driveId, {});
     reactor.remotes.push({
       driveId: PERSONAL.driveId,
       url: PERSONAL.graphqlEndpoint,
@@ -1378,6 +1373,139 @@ describe("a personal Switchboard is never a host of any organization this device
       driveIds: [],
       origins: [],
     });
+  });
+
+  it("refuses another account opening Alice's confirmed personal drive without misclassifying it as an organization drive (M4)", async () => {
+    const reactor = memoryReactor();
+    const ctx = (org = ORG_DRIVE, address = ALICE) => ({
+      shellAddress: address,
+      user: { address, chainId: 1 },
+      organizationDriveId: org,
+      port: reactor.port,
+      registry: createIndexRegistry({
+        port: reactor.port,
+        anchors: reactor.anchors,
+        organizationDriveId: org,
+      }),
+    });
+    reactor.plantInvoice(PERSONAL.driveId);
+    await connectPersonalDrive({
+      ...ctx(),
+      account: accountOf(ALICE),
+      verified: PERSONAL,
+      now: new Date(AT),
+    });
+    expect((await loadPrivateWorkspace(ctx())).kind).toBe("ready");
+    expect((await loadPrivateWorkspace(ctx(PERSONAL.driveId))).kind).toBe(
+      "refused",
+    );
+
+    const bobsView = await loadPrivateWorkspace(ctx(PERSONAL.driveId, BOB));
+    expect(bobsView).toMatchObject({
+      kind: "refused",
+      recovery: "none",
+    });
+    expect(bobsView.kind === "refused" && bobsView.reason).not.toContain(ALICE);
+    expect(reactor.anchors.organizationHosts().driveIds).not.toContain(
+      PERSONAL.driveId,
+    );
+
+    // Alice's normal load still works, and the personal drive stays recognized even after Reset.
+    expect((await loadPrivateWorkspace(ctx())).kind).toBe("ready");
+    await resetPrivateSpace({
+      account: accountOf(ALICE),
+      registry: ctx().registry,
+    });
+    expect((await loadPrivateWorkspace(ctx(PERSONAL.driveId, BOB))).kind).toBe(
+      "refused",
+    );
+  });
+
+  it("repairs a personal drive that was previously misclassified as an organization drive using verified provenance (M4)", async () => {
+    const reactor = memoryReactor();
+    const account = accountOf(ALICE);
+    reactor.drives.set(PERSONAL.driveId, {});
+    reactor.remotes.push(
+      { driveId: ORG_DRIVE, url: ORG_URL },
+      { driveId: PERSONAL.driveId, url: PERSONAL.graphqlEndpoint },
+    );
+    reactor.ownIndex(null, account, [
+      indexActions.connectPersonalDrive(PERSONAL),
+    ]);
+    // Simulate a legacy misclassified entry before this fix.
+    reactor.anchors.rememberOrganizationDrive({
+      driveId: PERSONAL.driveId,
+      origins: [PERSONAL.origin],
+    });
+    expect(reactor.anchors.organizationHosts().driveIds).toContain(
+      PERSONAL.driveId,
+    );
+
+    const view = await loadPrivateWorkspace({
+      shellAddress: ALICE,
+      user: { address: ALICE, chainId: 1 },
+      organizationDriveId: ORG_DRIVE,
+      registry: registryFor(reactor),
+      port: reactor.port,
+    });
+    expect(view.kind).toBe("ready");
+    expect(reactor.anchors.organizationHosts().driveIds).not.toContain(
+      PERSONAL.driveId,
+    );
+    expect(reactor.anchors.organizationHosts().origins).not.toContain(
+      PERSONAL.origin,
+    );
+    expect(reactor.anchors.isPersonalDrive(PERSONAL.driveId)).toBe(true);
+  });
+
+  it("reports missing browser storage before classifying the open drive as private (L1)", async () => {
+    const reactor = memoryReactor();
+    const registry = createIndexRegistry({
+      port: reactor.port,
+      anchors: null,
+      organizationDriveId: ORG_DRIVE,
+    });
+    const view = await loadPrivateWorkspace({
+      shellAddress: ALICE,
+      user: { address: ALICE, chainId: 1 },
+      organizationDriveId: ORG_DRIVE,
+      registry,
+      port: reactor.port,
+    });
+    expect(view).toMatchObject({
+      kind: "refused",
+      recovery: "none",
+      reason: expect.stringMatching(/browser storage/i) as unknown,
+    });
+    expect(view.kind === "refused" && view.reason).not.toMatch(
+      /holds private drafts/,
+    );
+  });
+
+  it("creates an empty draft before applying profile prefill so a failed isolation check stores no profile data (H4)", async () => {
+    const { reactor, registry, account, load } = aliceSetup();
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: { name: "Private issuer", currency: "EUR" },
+      now: AT,
+    });
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+    const realListParents = reactor.port.listParents.bind(reactor.port);
+    reactor.port.listParents = async (id) => {
+      if (reactor.invoices.has(id)) throw new Error("offline");
+      return realListParents(id);
+    };
+    await expect(view.create()).rejects.toThrow("offline");
+    for (const entry of reactor.invoices.values()) {
+      expect(JSON.stringify(entry.doc.state.global.issuer)).not.toContain(
+        "Private issuer",
+      );
+      expect(entry.doc.state.global.currency).not.toBe("EUR");
+    }
   });
 });
 
@@ -1472,7 +1600,7 @@ describe("private profile (ADR 0016)", () => {
     expect(draftState?.currency).toBe("EUR");
     const issuer = draftState?.issuer;
     expect(issuer).toEqual({
-      id: { taxId: "NL123", corpRegId: "KVK456" },
+      id: { taxId: null, corpRegId: "NL123" },
       name: "Alice Consulting",
       address: {
         streetAddress: "Keizersgracht 1",
@@ -1529,7 +1657,10 @@ describe("private profile (ADR 0016)", () => {
         },
       },
     });
-    expect(reactor.writes.at(-1)).toBe("invoice:loose");
+    expect(reactor.writes.slice(-2)).toEqual([
+      "invoice:loose",
+      "invoice-ops:loose",
+    ]);
   });
 
   it("prefills the default currency into new drafts only", async () => {

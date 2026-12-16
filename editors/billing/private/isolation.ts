@@ -7,19 +7,10 @@
  * loose document: no drive holds it and nothing links to it. The reactor syncs
  * per drive, and a document joins a drive's sync collection only when that
  * drive adds a relationship to it. So the rule is simple: a loose private
- * document must have no incoming relationship at all. A document in the
- * personal drive may have that drive as its only parent.
- *
- * A device drive Billing folded in (before ADR 0021 the private space was a
- * drive) is deleted, but the reactor keeps the history of its former members
- * in its collection. A sync remote on one of those drive ids would carry that
- * history, so any remote on one closes the space.
+ * document must have no incoming relationship at all, no sync collection
+ * membership, and no sync status. A document in the personal drive may have
+ * that drive as its only parent.
  */
-import type { RemoteRegistration } from "./personal-endpoint.js";
-
-function lower(text: string): string {
-  return text.charAt(0).toLowerCase() + text.slice(1);
-}
 
 /** What a refusal can be ended by; the same values as `RefusalRecovery`. */
 export interface IsolationProblem {
@@ -32,19 +23,39 @@ export function documentInDriveReason(
   what: string,
   parentIds: readonly string[],
 ): string {
-  return `${what} has been added to another drive or document (${parentIds.join(", ")}), so it could sync from there. Billing stopped writing to it. Remove it from there in Connect; Billing checks again when it is gone.`;
+  return `${what} has been added to another drive or document (${parentIds.join(", ")}), so it could sync from there. Billing stopped writing to it. Do not delete the file or drive in Connect — that deletes the document. Stop sync on that drive, download a .phd backup if you can, and ask your operator to remove only the relationship link. Billing checks again when the link is gone.`;
 }
 
-export const FOLDED_DRIVE_SYNCING_REASON =
-  "A drive Billing folded into your private space on this device has a sync remote again. The drafts it held could reach that host. Billing stopped. Remove that sync in Connect's settings; Billing checks again when it is gone.";
+/** A private document linked from a drive or collection hidden by read policies. */
+export function hiddenParentReason(what: string): string {
+  return `${what} is linked to another drive or sync collection that Billing cannot read, so it could sync from there. Billing stopped writing to it. Do not delete the file or drive in Connect — that deletes the document. Stop sync, make a backup, and ask your operator to inspect and remove only the relationship link.`;
+}
+
+/** A loose private document that already reports sync status on this device. */
+export function syncingLooseDocumentReason(what: string): string {
+  return `${what} has a sync status on this device, so it may have been linked to a syncing drive. Billing stopped writing to it. Do not delete the file or drive in Connect — that deletes the document. Stop sync, make a backup, and ask your operator to check its relationships.`;
+}
+
+/** How screens name an old device drive: the name of its tile in Connect. */
+export const OLD_DEVICE_DRIVE =
+  'The old "Billing · private drafts (this device)" drive';
 
 /**
- * Why `documentId` is no longer isolated, or null. Reads its incoming
- * relationships now; call it right before each write. `allowedParent` is the
- * personal drive for a document there, or null for a loose document.
+ * Why `documentId` is no longer isolated, or null. Reads both visible incoming
+ * relationships and an authoritative unfiltered check (independent of read
+ * policies) plus sync status for loose documents. Call it right before each
+ * write. `allowedParent` is the personal drive for a document there, or null
+ * for a loose document.
  */
 export async function isolationProblem(
-  port: { listParents(documentId: string): Promise<string[]> },
+  port: {
+    listParents(documentId: string): Promise<string[]>;
+    hasUnexpectedParent(
+      documentId: string,
+      allowedParent: string | null,
+    ): Promise<boolean>;
+    hasSyncStatus(documentId: string): boolean;
+  },
   {
     documentId,
     what,
@@ -54,78 +65,17 @@ export async function isolationProblem(
   const parents = (await port.listParents(documentId)).filter(
     (parent) => parent !== allowedParent,
   );
-  return parents.length > 0
-    ? { reason: documentInDriveReason(what, parents), recovery: "connect" }
-    : null;
-}
-
-/** Why the space must close because a folded drive id syncs again, or null. */
-export function foldedDriveSyncProblem({
-  remotes,
-  foldedDriveIds,
-}: {
-  remotes: readonly RemoteRegistration[];
-  foldedDriveIds: readonly string[];
-}): IsolationProblem | null {
-  return remotes.some((remote) => foldedDriveIds.includes(remote.driveId))
-    ? { reason: FOLDED_DRIVE_SYNCING_REASON, recovery: "connect" }
-    : null;
-}
-
-/** How screens name an old device drive: the name of its tile in Connect. */
-export const OLD_DEVICE_DRIVE =
-  'The old "Billing · private drafts (this device)" drive';
-
-/** The document types an old device drive may hold to be folded in. */
-export const FOLDABLE_TYPES = {
-  invoice: "powerhouse/invoice",
-  profile: "billing/contributor-profile",
-  index: "billing/private-index",
-} as const;
-
-export const FOLD_UNEXPECTED_CONTENT_REASON = `${OLD_DEVICE_DRIVE} holds something Billing did not put there, so Billing leaves it as it is. Reset this device's private space in Settings to start a new one; that drive and its drafts stay in Connect.`;
-
-export const FOLD_PENDING_REASON = `Billing has not finished moving your drafts out of ${lower(OLD_DEVICE_DRIVE)}. Reload Billing to finish; no draft is deleted.`;
-
-export const FOLD_FAILED_REASON = `Billing could not finish moving your drafts out of ${lower(OLD_DEVICE_DRIVE)}. No draft was deleted. Reload Billing to try again.`;
-
-/** A node of an old device drive, as `listDriveNodes` reads it. */
-export interface FoldNode {
-  id: string;
-  kind: string;
-  documentType: string | null;
-}
-
-/**
- * Why an old device drive's content is not exactly what Billing put there,
- * or null: only file nodes of drafts, profiles and its own index, no folder,
- * and no relationship to anything that is not one of those nodes.
- */
-export function foldContentProblem({
-  nodes,
-  children,
-  indexId,
-}: {
-  nodes: readonly FoldNode[];
-  children: readonly string[];
-  indexId: string;
-}): string | null {
-  const ids = new Set<string>();
-  for (const node of nodes) {
-    ids.add(node.id);
-    if (node.kind !== "file") return FOLD_UNEXPECTED_CONTENT_REASON;
-    if (
-      node.documentType === FOLDABLE_TYPES.invoice ||
-      node.documentType === FOLDABLE_TYPES.profile
-    ) {
-      continue;
-    }
-    if (node.documentType === FOLDABLE_TYPES.index && node.id === indexId) {
-      continue;
-    }
-    return FOLD_UNEXPECTED_CONTENT_REASON;
+  if (parents.length > 0) {
+    return {
+      reason: documentInDriveReason(what, parents),
+      recovery: "connect",
+    };
   }
-  return children.every((child) => ids.has(child))
-    ? null
-    : FOLD_UNEXPECTED_CONTENT_REASON;
+  if (await port.hasUnexpectedParent(documentId, allowedParent)) {
+    return { reason: hiddenParentReason(what), recovery: "connect" };
+  }
+  if (allowedParent === null && port.hasSyncStatus(documentId)) {
+    return { reason: syncingLooseDocumentReason(what), recovery: "connect" };
+  }
+  return null;
 }

@@ -5,6 +5,12 @@
  * never opens an organization document, and asks it before every write. The
  * answer reads the draft's parents from the reactor (ADR 0021), so it is a
  * promise.
+ *
+ * Each published workspace session carries an owner token and generation
+ * counter, plus an AbortController for in-flight attachment transfers. On
+ * sign-out unmount or account switch, revoking the owning publication closes
+ * access immediately, cancels in-flight transfers and invalidates pending
+ * checks without disturbing a newer mount's publication.
  */
 import { useSyncExternalStore } from "react";
 import type { AttachmentService } from "./attachments.js";
@@ -32,11 +38,12 @@ export type DraftIndex =
       onWriteStopped: () => void;
       /**
        * The private store for this entry's files (ADR 0020), or null when it
-       * has none. Gets the draft's own write check, to run before each call.
+       * has none. Gets the draft's own write check and session abort signal.
        */
       attachmentsFor?: (
         entry: DraftEntry,
         checkWrite: WriteCheck,
+        signal?: AbortSignal,
       ) => AttachmentService | null;
     }
   /** The private space is closed: no draft may be opened or written. */
@@ -57,36 +64,80 @@ export type DraftAccess =
   | { kind: "missing" };
 
 const MISSING: DraftAccess = { kind: "missing" };
+const SESSION_ENDED_REASON =
+  "Your private workspace session ended. Sign in again to edit drafts.";
 
 let current: DraftIndex | null = null;
+let currentOwner: object | null = null;
+let generation = 0;
+let sessionAbort: AbortController | null = null;
 /** Cached per id, so `useSyncExternalStore` sees a stable snapshot. */
 let accessCache = new Map<string, DraftAccess>();
 const listeners = new Set<() => void>();
+
+function abortSession(reason: string): void {
+  const controller = sessionAbort;
+  sessionAbort = null;
+  if (controller && !controller.signal.aborted) {
+    controller.abort(new Error(reason));
+  }
+}
 
 function notify(): void {
   accessCache = new Map();
   for (const listener of listeners) listener();
 }
 
-export function publishDraftIndex(next: DraftIndex | null): void {
-  if (next === current) return;
+export function publishDraftIndex(
+  next: DraftIndex | null,
+  owner?: object,
+): void {
+  const nextOwner = owner ?? null;
+  if (next === current && nextOwner === currentOwner) return;
+  abortSession("Private draft access changed.");
+  generation += 1;
   current = next;
+  currentOwner = next === null ? null : nextOwner;
+  sessionAbort = next?.kind === "open" ? new AbortController() : null;
+  notify();
+}
+
+/**
+ * Revokes the published index only if `owner` still owns it, so unmount
+ * cleanup from an older account or mount cannot clear a newer publication.
+ */
+export function revokeDraftIndex(owner: object): void {
+  if (currentOwner !== owner) return;
+  abortSession(SESSION_ENDED_REASON);
+  generation += 1;
+  current = null;
+  currentOwner = null;
   notify();
 }
 
 /** Closes the space at once, before it reloads (a write was just stopped). */
 function closeNow(reason: string): void {
+  abortSession(reason);
+  generation += 1;
   current = { kind: "closed", reason };
   notify();
 }
 
 /** Why the draft may not be written now, from the latest published index. */
-async function writeProblemOf(id: string): Promise<string | null> {
+async function writeProblemOf(
+  id: string,
+  boundOwner: object | null,
+): Promise<string | null> {
+  if (boundOwner !== null && currentOwner !== boundOwner) {
+    return SESSION_ENDED_REASON;
+  }
   const index = current;
   if (index === null) return "Your private workspace is still loading.";
   if (index.kind === "closed") return index.reason;
   const entry = index.drafts.get(id);
   if (!entry) return "This draft is no longer in your private workspace.";
+  const ownerAtStart = currentOwner;
+  const genAtStart = generation;
   let problem: string | null;
   try {
     problem = await index.writeProblem(id, entry);
@@ -97,8 +148,16 @@ async function writeProblemOf(id: string): Promise<string | null> {
         ? `Billing could not check this draft before saving: ${error.message}`
         : "Billing could not check this draft before saving.";
   }
-  // The space closed or reloaded while the check ran: ask the new one.
-  if (current !== index) return writeProblemOf(id);
+  // Session revoked or replaced by another account while the check ran.
+  if (boundOwner !== null && currentOwner !== boundOwner) {
+    return SESSION_ENDED_REASON;
+  }
+  if (current === null) return "Your private workspace is closed.";
+  if (current.kind === "closed") return current.reason;
+  if (generation !== genAtStart || current !== index) {
+    if (currentOwner !== ownerAtStart) return SESSION_ENDED_REASON;
+    return writeProblemOf(id, boundOwner);
+  }
   if (problem !== null) {
     closeNow(problem);
     index.onWriteStopped();
@@ -116,12 +175,15 @@ export function draftAccessOf(id: string): DraftAccess {
   } else if (current?.kind === "open") {
     const entry = current.drafts.get(id);
     if (entry) {
-      const checkWrite = () => writeProblemOf(id);
+      const boundOwner = currentOwner;
+      const checkWrite = () => writeProblemOf(id, boundOwner);
       access = {
         kind: "open",
         location: entry.location,
         checkWrite,
-        attachments: current.attachmentsFor?.(entry, checkWrite) ?? null,
+        attachments:
+          current.attachmentsFor?.(entry, checkWrite, sessionAbort?.signal) ??
+          null,
       };
     }
   }

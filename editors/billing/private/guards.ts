@@ -81,21 +81,43 @@ export class DraftWriteStoppedError extends Error {
   }
 }
 
+export interface GuardedDraftQueue<TAction extends Action> {
+  /** Guarded dispatch for editor actions, serialized through the write queue. */
+  dispatch: DocumentDispatch<TAction>;
+  /**
+   * Runs a guarded write (such as version-aware undo or redo) inside the same
+   * serialized edit queue so every write waits its turn and passes `checkWrite`
+   * immediately before executing.
+   */
+  run: (
+    execute: () => void | Promise<void>,
+    onError?: (error: Error) => void,
+  ) => void;
+}
+
 /**
- * Wraps a draft's dispatch. A batch with any refused action is refused whole,
- * so the draft never ends up half-applied. `checkWrite` runs right before
- * each write that passes, against the sync remotes and the draft's parents as
- * they are at that moment; when it names a problem, or cannot answer, nothing
- * is written. Writes leave in the order they were dispatched, each after its
- * own check, so an undo never overtakes the edit it undoes.
+ * Creates a serialized edit queue for a private draft: both editor dispatches
+ * and toolbar history actions (undo/redo) share the same queue and each runs
+ * `checkWrite` right before writing.
  */
-export function guardDraftDispatch<TAction extends Action>(
+export function createGuardedDraftQueue<TAction extends Action>(
   dispatch: DocumentDispatch<TAction>,
   checkWrite: () => string | null | Promise<string | null> = () => null,
-): DocumentDispatch<TAction> {
+): GuardedDraftQueue<TAction> {
   let queue: Promise<void> = Promise.resolve();
   let waiting = 0;
-  return (actionOrActions, onErrors, onSuccess) => {
+
+  const unchecked = (error: unknown) =>
+    `Billing could not check this draft before saving: ${
+      error instanceof Error ? error.message : String(error)
+    }`;
+  const check = async (): Promise<string | null> => checkWrite();
+
+  const guardedDispatch: DocumentDispatch<TAction> = (
+    actionOrActions,
+    onErrors,
+    onSuccess,
+  ) => {
     if (actionOrActions === undefined) return;
     const blocked = typesOf(actionOrActions).filter(
       (type) => !DRAFT_ACTIONS.has(type),
@@ -111,12 +133,6 @@ export function guardDraftDispatch<TAction extends Action>(
       }
       dispatch(actionOrActions, onErrors, onSuccess);
     };
-    const unchecked = (error: unknown) =>
-      `Billing could not check this draft before saving: ${
-        error instanceof Error ? error.message : String(error)
-      }`;
-    // An async wrapper turns a thrown check into a rejected one.
-    const check = async (): Promise<string | null> => checkWrite();
     let first: Promise<string | null> | null = null;
     if (waiting === 0) {
       // Nothing queued: check now, and write at once on a synchronous answer.
@@ -143,6 +159,49 @@ export function guardDraftDispatch<TAction extends Action>(
         waiting -= 1;
       });
   };
+
+  const run: GuardedDraftQueue<TAction>["run"] = (execute, onError) => {
+    waiting += 1;
+    queue = queue
+      .then(async () => {
+        let problem: string | null;
+        try {
+          problem = await check();
+        } catch (error) {
+          onError?.(new DraftWriteStoppedError(unchecked(error)));
+          return;
+        }
+        if (problem !== null) {
+          onError?.(new DraftWriteStoppedError(problem));
+          return;
+        }
+        try {
+          await execute();
+        } catch (error) {
+          onError?.(error instanceof Error ? error : new Error(String(error)));
+        }
+      })
+      .finally(() => {
+        waiting -= 1;
+      });
+  };
+
+  return { dispatch: guardedDispatch, run };
+}
+
+/**
+ * Wraps a draft's dispatch. A batch with any refused action is refused whole,
+ * so the draft never ends up half-applied. `checkWrite` runs right before
+ * each write that passes, against the sync remotes and the draft's parents as
+ * they are at that moment; when it names a problem, or cannot answer, nothing
+ * is written. Writes leave in the order they were dispatched, each after its
+ * own check, so an undo never overtakes the edit it undoes.
+ */
+export function guardDraftDispatch<TAction extends Action>(
+  dispatch: DocumentDispatch<TAction>,
+  checkWrite: () => string | null | Promise<string | null> = () => null,
+): DocumentDispatch<TAction> {
+  return createGuardedDraftQueue(dispatch, checkWrite).dispatch;
 }
 
 /** Dispatch for a published snapshot: it accepts nothing. */

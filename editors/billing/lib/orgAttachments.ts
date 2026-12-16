@@ -326,6 +326,7 @@ export function createOrgAttachmentService(
       method: params.method,
       headers: params.headers,
       body: params.body,
+      referrerPolicy: "no-referrer",
       redirect: params.isSwitchboard ? "error" : "follow",
       signal: params.signal,
     });
@@ -364,6 +365,7 @@ export function createOrgAttachmentService(
           "Content-Type": "application/json",
         },
         body: JSON.stringify(payload),
+        referrerPolicy: "no-referrer",
         redirect: "error",
       });
 
@@ -467,7 +469,9 @@ export function createOrgAttachmentService(
         expiresAtUtc,
         ...(presignedTarget ? { uploadTarget: presignedTarget } : {}),
         async send(data, sendOptions) {
+          sendOptions?.signal?.throwIfAborted();
           const body = await toBlobBody(data);
+          sendOptions?.signal?.throwIfAborted();
 
           if (presignedTarget) {
             if (!clientHash || !ref) {
@@ -512,6 +516,7 @@ export function createOrgAttachmentService(
 
           const uploadUrl = `${baseUrl}/attachments/reservations/${encodeURIComponent(reservationId)}`;
           const uploadAuth = await authHeaders();
+          sendOptions?.signal?.throwIfAborted();
           const res = await runUploadRequest({
             url: uploadUrl,
             method: "PUT",
@@ -604,6 +609,7 @@ export function createOrgAttachmentService(
       const response = await fetchImpl(url, {
         method: "HEAD",
         headers,
+        referrerPolicy: "no-referrer",
         redirect: "error",
       });
 
@@ -674,6 +680,7 @@ export function createOrgAttachmentService(
       const response = await fetchImpl(url, {
         method: "GET",
         headers,
+        referrerPolicy: "no-referrer",
         redirect: "error",
         signal: targetOptions.signal,
       });
@@ -761,6 +768,7 @@ export function createOrgAttachmentService(
           ...target.headers,
           ...extraAuth,
         },
+        referrerPolicy: "no-referrer",
         redirect: isPresigned ? "follow" : "error",
         signal,
       });

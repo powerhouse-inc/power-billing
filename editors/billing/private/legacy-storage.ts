@@ -172,10 +172,8 @@ async function migrate({
     throw new PrivateSpaceRefusal(current.reason, current.recovery);
   }
   if (current.kind === "empty" && (record !== null || links.length > 0)) {
-    // A loose index (ADR 0021); the old drive it names is folded in next.
-    await registry.ensureIndex(account, {
-      adoptDriveId: record?.localDriveId ?? null,
-    });
+    // A loose index (ADR 0021); old device drives are not adopted or migrated.
+    await registry.ensureIndex(account);
   }
 
   const settingsUnset =
