@@ -1,64 +1,53 @@
 import { readFileSync } from "node:fs";
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { BILLING_PROTOCOL_VERSION } from "../../../billing/protocol.js";
+import { describe, expect, it, vi } from "vitest";
 import type { Role, Workspace } from "../../../billing/protocol.js";
 import { SettingsView } from "./SettingsView.js";
-import { mountReact } from "./testDom.js";
-import type { MountedTree } from "./testDom.js";
+import {
+  BOB,
+  ORG_ENDPOINT,
+  findButton,
+  makeWorkspace,
+  mount,
+} from "./test-fixtures.js";
 
-const ME = "0x2222222222222222222222222222222222222222";
+const ME = BOB;
 
 function workspace(roles: Role[]): Workspace {
-  return {
-    protocol: BILLING_PROTOCOL_VERSION,
-    driveId: "drive-org-1",
-    phase: "active",
+  return makeWorkspace({
     me: { address: ME, name: "Bob", roles, canBootstrap: false },
-    organization: { name: "Powerhouse", active: true },
-    mine: [],
-    review: [],
-    payments: [],
     serverTime: "2026-12-16T10:00:00.000Z",
-    directory: null,
     can: [],
-  };
+  });
 }
 
-describe("SettingsView (ticket 22)", () => {
-  let mounted: MountedTree | null = null;
-  afterEach(() => {
-    mounted?.unmount();
-    mounted = null;
-  });
+function mountSettings(
+  ws: Workspace | null,
+  privateSettings = <div data-testid="private" />,
+) {
+  return mount(
+    <SettingsView
+      workspace={ws}
+      address={ME}
+      displayName="Bob"
+      endpointUrl={ORG_ENDPOINT}
+      privateSettings={privateSettings}
+      onCommitDirectory={vi.fn(() => Promise.resolve())}
+      onRefresh={vi.fn()}
+    />,
+  );
+}
 
-  function mount(
-    ws: Workspace | null,
-    privateSettings = <div data-testid="private" />,
-  ) {
-    mounted = mountReact(
-      <SettingsView
-        workspace={ws}
-        address={ME}
-        displayName="Bob"
-        endpointUrl="https://org.example/graphql/billing-api"
-        privateSettings={privateSettings}
-        onCommitDirectory={vi.fn(() => Promise.resolve())}
-        onRefresh={vi.fn()}
-      />,
-    );
-    return mounted;
-  }
-
-  it("opens finance users without the contributor role on Organization (D19)", () => {
-    const tree = mount(workspace(["reviewer", "payments"]));
+describe("SettingsView", () => {
+  it("opens finance users without the contributor role on Organization", () => {
+    const tree = mountSettings(workspace(["reviewer", "payments"]));
     const text = tree.container.textContent;
     expect(text).toContain("Assigned roles");
     expect(text).not.toContain("Choose where new drafts are saved");
   });
 
-  it("opens contributors on Private workspace, with ADR 0005 copy and one callout (A7, D9)", () => {
-    const tree = mount(workspace(["contributor"]));
+  it("opens contributors on Private workspace, with ADR 0005 copy and one callout", () => {
+    const tree = mountSettings(workspace(["contributor"]));
     const text = tree.container.textContent;
     expect(text).toContain("Existing drafts stay where they were created");
     expect(text).toContain(".phd");
@@ -66,8 +55,8 @@ describe("SettingsView (ticket 22)", () => {
     expect(text).not.toContain("explicitly approve");
   });
 
-  it("shows role labels, not raw keys, in Organization (C19, D14)", () => {
-    const tree = mount(workspace(["payments", "reviewer"]));
+  it("shows role labels, not raw keys, in Organization", () => {
+    const tree = mountSettings(workspace(["payments", "reviewer"]));
     const text = tree.container.textContent;
     expect(text).toContain("Payment operator, Reviewer");
     expect(text).not.toContain("payments, reviewer");
@@ -75,30 +64,26 @@ describe("SettingsView (ticket 22)", () => {
 
   it("lets a former member open Private workspace and My profile", () => {
     const base = workspace([]);
-    const tree = mount(
+    const tree = mountSettings(
       { ...base, organization: null, me: { ...base.me, former: true } },
       <div>My profile form</div>,
     );
     expect(tree.container.textContent).not.toContain("My profile form");
-    const tab = tree.container.findOne(
-      (el) =>
-        el.tagName === "BUTTON" &&
-        el.textContent.trim() === "Private workspace",
-    );
+    const tab = findButton(tree, "Private workspace", true);
     expect(tab).not.toBeNull();
     act(() => tab?.click());
     expect(tree.container.textContent).toContain("My profile form");
   });
 
   it("keeps My profile in Private workspace for people without organization access (privateOnly)", () => {
-    const tree = mount(null, <div>My profile form</div>);
+    const tree = mountSettings(null, <div>My profile form</div>);
     expect(tree.container.textContent).toContain("My profile form");
     expect(tree.container.textContent).not.toContain("People and access");
     expect(tree.container.textContent).not.toContain("Organization workspace");
   });
 });
 
-describe("design tokens in private.css and billing.css (D15)", () => {
+describe("design tokens in private.css and billing.css", () => {
   const privateCss = readFileSync("design-system/private.css", "utf8");
   const billingCss = readFileSync("design-system/billing.css", "utf8");
 
@@ -116,8 +101,7 @@ describe("design tokens in private.css and billing.css (D15)", () => {
     );
   });
 
-  it("keeps a locked on policy switch full contrast with muted tokens instead of disabled opacity (15b)", () => {
-    const billingCss = readFileSync("design-system/billing.css", "utf8");
+  it("keeps a locked on policy switch full contrast with muted tokens instead of disabled opacity", () => {
     const disabledOn = billingCss.match(
       /button\.bm-switch\[role="switch"\][^{]*:disabled\[aria-checked="true"\]\s*\{([^}]*)\}/,
     );

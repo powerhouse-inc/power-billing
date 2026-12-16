@@ -1,13 +1,18 @@
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   UseAttachmentPreviewInput,
   UseAttachmentPreviewReturn,
 } from "@powerhousedao/reactor-browser";
 import type { SubmissionDetail } from "../../../billing/protocol.js";
 import type { OrgAttachmentClient } from "../lib/orgAttachments.js";
-import { mountReact } from "./testDom.js";
-import type { MountedTree } from "./testDom.js";
+import {
+  HASH_A,
+  REF_A,
+  findButton,
+  makeDetail,
+  mount,
+} from "./test-fixtures.js";
 
 const mockSaveAttachment = vi.fn();
 let mockAttachmentsClient: OrgAttachmentClient | undefined;
@@ -24,87 +29,17 @@ vi.mock("@powerhousedao/reactor-browser", () => ({
 
 import { EvidenceSection } from "./EvidenceSection.js";
 
-const HASH_A = "a".repeat(64);
-const REF_A = `attachment://v1:${HASH_A}`;
-
 function makeSubmissionDetail(
   overrides?: Partial<SubmissionDetail>,
 ): SubmissionDetail {
-  return {
-    id: "sub-1",
+  return makeDetail({
     documentId: "inv-doc-42",
-    contributor: {
-      address: "0x1111111111111111111111111111111111111111",
-      name: "Alice",
-    },
-    invoiceNo: "INV-008",
-    issuerName: "Alice Consulting",
-    currency: "USD",
-    total: 3250,
-    status: "ISSUED",
-    submittedAt: "2026-12-15T10:00:00.000Z",
-    updatedAt: "2026-12-15T10:00:00.000Z",
-    payAfter: null,
-    rejection: null,
-    replaces: null,
-    replacedBy: null,
-    can: ["accept", "reject"],
-    invoice: {
-      invoiceNo: "INV-008",
-      dateIssued: "2026-12-15",
-      issuer: {
-        id: null,
-        name: "Alice Consulting",
-        address: null,
-        contactInfo: null,
-        paymentRouting: null,
-        country: null,
-      },
-      payer: {
-        id: null,
-        name: "Powerhouse",
-        address: null,
-        contactInfo: null,
-        paymentRouting: null,
-        country: null,
-      },
-      currency: "USD",
-      lineItems: [
-        {
-          id: "line-1",
-          description: "Design review",
-          quantity: 5,
-          currency: "USD",
-          taxPercent: 0,
-          unitPriceTaxExcl: 650,
-          unitPriceTaxIncl: 650,
-          totalPriceTaxExcl: 3250,
-          totalPriceTaxIncl: 3250,
-          lineItemTag: [],
-          receipts: [],
-        },
-      ],
-      totalPriceTaxExcl: 3250,
-      totalPriceTaxIncl: 3250,
-      baseInvoice: REF_A,
-      timeTrackingReport: null,
-    },
-    evidence: [
-      {
-        ref: REF_A,
-        kind: "baseInvoice",
-        label: "Invoice-008.pdf",
-      },
-    ],
-    payments: [],
-    history: [],
+    evidence: [{ ref: REF_A, kind: "baseInvoice", label: "Invoice-008.pdf" }],
     ...overrides,
-  };
+  });
 }
 
 describe("EvidenceSection (submission detail download & preview)", () => {
-  let mounted: MountedTree | null = null;
-
   beforeEach(() => {
     mockSaveAttachment.mockReset();
     mockSaveAttachment.mockResolvedValue(undefined);
@@ -141,17 +76,10 @@ describe("EvidenceSection (submission detail download & preview)", () => {
     };
   });
 
-  afterEach(() => {
-    mounted?.unmount();
-    mounted = null;
-  });
-
   it("downloads via useAttachments().saveAttachment with detail.documentId and ev.label", async () => {
-    mounted = mountReact(<EvidenceSection detail={makeSubmissionDetail()} />);
+    const mounted = mount(<EvidenceSection detail={makeSubmissionDetail()} />);
 
-    const downloadBtn = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent.includes("Download"),
-    );
+    const downloadBtn = findButton(mounted, "Download");
     expect(downloadBtn).not.toBeNull();
     expect(downloadBtn?.disabled).toBe(false);
 
@@ -168,14 +96,12 @@ describe("EvidenceSection (submission detail download & preview)", () => {
   });
 
   it("opens inline PDF preview lazily via useAttachmentPreview with documentId", () => {
-    mounted = mountReact(<EvidenceSection detail={makeSubmissionDetail()} />);
+    const mounted = mount(<EvidenceSection detail={makeSubmissionDetail()} />);
 
     // Does not eagerly download previews before user asks
     expect(mockPreviewCalls).toHaveLength(0);
 
-    const previewBtn = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent.includes("Preview"),
-    );
+    const previewBtn = findButton(mounted, "Preview");
     expect(previewBtn).not.toBeNull();
 
     act(() => {
@@ -210,12 +136,10 @@ describe("EvidenceSection (submission detail download & preview)", () => {
       stage: "error",
     };
 
-    mounted = mountReact(<EvidenceSection detail={makeSubmissionDetail()} />);
+    const mounted = mount(<EvidenceSection detail={makeSubmissionDetail()} />);
 
     // Download refusal
-    const downloadBtn = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent.includes("Download"),
-    );
+    const downloadBtn = findButton(mounted, "Download");
     await act(async () => {
       downloadBtn?.click();
       await Promise.resolve();
@@ -232,9 +156,7 @@ describe("EvidenceSection (submission detail download & preview)", () => {
     );
 
     // Preview refusal
-    const previewBtn = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent.includes("Preview"),
-    );
+    const previewBtn = findButton(mounted, "Preview");
     act(() => {
       previewBtn?.click();
     });
@@ -250,7 +172,7 @@ describe("EvidenceSection (submission detail download & preview)", () => {
   });
 
   it("disables download and preview cleanly when detail.documentId is null", () => {
-    mounted = mountReact(
+    const mounted = mount(
       <EvidenceSection detail={makeSubmissionDetail({ documentId: null })} />,
     );
 

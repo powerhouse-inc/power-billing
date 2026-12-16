@@ -1,43 +1,24 @@
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SubmissionDetail } from "../../../billing/protocol.js";
 import { CorrectionComparison } from "./CorrectionComparison.js";
-import { mountReact } from "./testDom.js";
-import type { MountedTree } from "./testDom.js";
+import { findButton, makeDetail, mount } from "./test-fixtures.js";
 
+/** A second-round correction with every kind of change: fields, lines, total, files. */
 function makeCorrectionDetail(
   overrides?: Partial<SubmissionDetail>,
 ): SubmissionDetail {
-  return {
+  return makeDetail({
     id: "sub-round-2",
-    documentId: "inv-doc-2",
-    contributor: {
-      address: "0x1111111111111111111111111111111111111111",
-      name: "Alice",
-    },
     invoiceNo: "INV-042",
-    issuerName: "Alice Consulting",
-    currency: "USD",
     total: 1100,
-    status: "ISSUED",
-    submittedAt: "2026-12-16T10:00:00.000Z",
-    updatedAt: "2026-12-16T10:00:00.000Z",
-    payAfter: null,
-    rejection: null,
     replaces: "sub-round-1",
-    replacedBy: null,
     can: ["accept", "reject"],
     round: 2,
     changeNote: "Corrected hours from 10 to 8 and attached revised timesheet",
     chainStartedAt: "2026-12-14T09:00:00.000Z",
-    returned: {
-      reason: "Hours should match the 8h timesheet.",
-      byYou: true,
-    },
-    previous: {
-      submissionId: "sub-round-1",
-      documentId: "inv-doc-1",
-    },
+    returned: { reason: "Hours should match the 8h timesheet.", byYou: true },
+    previous: { submissionId: "sub-round-1", documentId: "inv-doc-1" },
     changes: {
       fields: [
         {
@@ -74,11 +55,7 @@ function makeCorrectionDetail(
           },
         ],
       },
-      total: {
-        before: 1000,
-        after: 1100,
-        currency: "USD",
-      },
+      total: { before: 1000, after: 1100, currency: "USD" },
       evidence: {
         added: [
           {
@@ -96,50 +73,15 @@ function makeCorrectionDetail(
         ],
       },
     },
-    invoice: {
-      invoiceNo: "INV-042",
-      dateIssued: "2026-12-16",
-      issuer: {
-        id: null,
-        name: "Alice Consulting",
-        address: null,
-        contactInfo: null,
-        paymentRouting: null,
-        country: null,
-      },
-      payer: {
-        id: null,
-        name: "Powerhouse",
-        address: null,
-        contactInfo: null,
-        paymentRouting: null,
-        country: null,
-      },
-      currency: "USD",
-      lineItems: [],
-      totalPriceTaxExcl: 1100,
-      totalPriceTaxIncl: 1100,
-      baseInvoice: null,
-      timeTrackingReport: null,
-    },
     evidence: [],
-    payments: [],
-    history: [],
     ...overrides,
-  };
+  });
 }
 
 describe("CorrectionComparison", () => {
-  let mounted: MountedTree | null = null;
-
-  afterEach(() => {
-    mounted?.unmount();
-    mounted = null;
-  });
-
   it("renders return reason, change note, total diff, fields, line items, evidence with ARIA table roles, and opens previous version", () => {
     const onOpenPrevious = vi.fn();
-    mounted = mountReact(
+    const mounted = mount(
       <CorrectionComparison
         detail={makeCorrectionDetail()}
         onOpenPrevious={onOpenPrevious}
@@ -169,11 +111,7 @@ describe("CorrectionComparison", () => {
     );
     expect(tables.length).toBeGreaterThanOrEqual(2);
 
-    const openPrevBtn = mounted.container.findOne(
-      (el) =>
-        el.tagName === "BUTTON" &&
-        el.textContent.includes("Open previous version"),
-    );
+    const openPrevBtn = findButton(mounted, "Open previous version");
     expect(openPrevBtn).not.toBeNull();
     act(() => {
       openPrevBtn?.click();
@@ -182,7 +120,7 @@ describe("CorrectionComparison", () => {
   });
 
   it("renders nothing for a round-1 first version with no correction metadata", () => {
-    mounted = mountReact(
+    const mounted = mount(
       <CorrectionComparison
         detail={makeCorrectionDetail({
           round: 1,
@@ -198,7 +136,7 @@ describe("CorrectionComparison", () => {
   });
 
   it("shows only a compact Change note (no empty diff card) when caller cannot read previous version (M1)", () => {
-    mounted = mountReact(
+    const mounted = mount(
       <CorrectionComparison
         detail={makeCorrectionDetail({
           round: 2,
@@ -236,7 +174,7 @@ describe("CorrectionComparison", () => {
 
   it("renders distinct evidence rows when the same attachment ref is attached to two line items (L4)", () => {
     const sharedRef = "attachment://v1:" + "c".repeat(64);
-    mounted = mountReact(
+    const mounted = mount(
       <CorrectionComparison
         detail={makeCorrectionDetail({
           changes: {

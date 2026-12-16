@@ -1,5 +1,6 @@
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ComponentProps } from "react";
+import { describe, expect, it, vi } from "vitest";
 import { createInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import type { SubmissionSummary } from "../../../billing/protocol.js";
 import {
@@ -8,92 +9,103 @@ import {
 } from "../lib/roleViewModel.js";
 import { getStageMeta } from "../vocabulary.js";
 import { InvoiceRegister } from "./InvoiceRegister.js";
-import { mountReact } from "./testDom.js";
-import type { MountedTree } from "./testDom.js";
+import {
+  ALICE,
+  findButton,
+  findByLabel,
+  makeSummary,
+  mount,
+} from "./test-fixtures.js";
 
-const ALICE = "0x1111111111111111111111111111111111111111";
+type Entry = ComponentProps<typeof InvoiceRegister>["pageEntries"][number];
+type Scope = Parameters<typeof submissionToBillingEntry>[0]["scope"];
 
-function makeSummary(overrides: Partial<SubmissionSummary>): SubmissionSummary {
-  return {
-    id: "sub-1",
-    contributor: { address: ALICE, name: "Alice" },
-    invoiceNo: "INV-101",
-    issuerName: "Alice Consulting",
-    currency: "USD",
-    total: 1200,
-    status: "ISSUED",
-    submittedAt: "2026-12-15T10:00:00.000Z",
-    updatedAt: "2026-12-15T10:00:00.000Z",
-    payAfter: null,
-    rejection: null,
-    replaces: null,
-    replacedBy: null,
-    can: [],
-    ...overrides,
-  };
+/** A row of a queue or list, from a submission summary. */
+function row(
+  scope: Scope,
+  overrides: Partial<SubmissionSummary>,
+  organizationName = "Powerhouse",
+): ReturnType<typeof submissionToBillingEntry> {
+  return submissionToBillingEntry({
+    submission: makeSummary(overrides),
+    organizationName,
+    scope,
+  });
+}
+
+/** A private draft, optionally linked to a submission. */
+function draft(invoiceNo: string, linked: SubmissionSummary | null = null) {
+  return draftToBillingEntry({
+    doc: createInvoiceDocument({ global: { invoiceNo } }),
+    address: ALICE,
+    displayName: "Alice",
+    sourceLabel: "This device",
+    linkedSubmissionId: linked?.id ?? null,
+    mine: linked ? [linked] : [],
+  });
+}
+
+/** `entries` fills both the summary and the page; other props override. */
+function register(
+  props: Partial<ComponentProps<typeof InvoiceRegister>> & {
+    entries?: Entry[];
+  },
+) {
+  const { entries = [], ...rest } = props;
+  return (
+    <InvoiceRegister
+      page="Review"
+      headerNote="Powerhouse"
+      summaryEntries={entries}
+      pageEntries={entries}
+      isFinancePage={false}
+      showSummary={false}
+      notice=""
+      canCreateDraft={false}
+      onOpen={vi.fn()}
+      onCreateDraft={vi.fn()}
+      {...rest}
+    />
+  );
 }
 
 describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former member)", () => {
-  let mounted: MountedTree | null = null;
-
-  afterEach(() => {
-    mounted?.unmount();
-    mounted = null;
-  });
-
   it("shows Correction · round N, Returned by you, return reason, and change note in Review and switches to Decided by you", () => {
-    const correctionEntry = submissionToBillingEntry({
-      submission: makeSummary({
-        id: "sub-corr-2",
-        invoiceNo: "INV-010",
-        status: "ISSUED",
-        submittedAt: "2026-12-16T10:00:00.000Z",
-        chainStartedAt: "2026-12-10T09:00:00.000Z",
-        round: 2,
-        changeNote: "Adjusted hours from 10 to 8",
-        returned: { reason: "Hours did not match timesheet", byYou: true },
-      }),
-      organizationName: "Powerhouse",
-      scope: "review",
+    const correction = row("review", {
+      id: "sub-corr-2",
+      invoiceNo: "INV-010",
+      submittedAt: "2026-12-16T10:00:00.000Z",
+      chainStartedAt: "2026-12-10T09:00:00.000Z",
+      round: 2,
+      changeNote: "Adjusted hours from 10 to 8",
+      returned: { reason: "Hours did not match timesheet", byYou: true },
     });
-
-    const newerFirstEntry = submissionToBillingEntry({
-      submission: makeSummary({
-        id: "sub-new-1",
-        invoiceNo: "INV-011",
-        status: "ISSUED",
-        submittedAt: "2026-12-12T09:00:00.000Z",
-        chainStartedAt: "2026-12-12T09:00:00.000Z",
-        round: 1,
-      }),
-      organizationName: "Powerhouse",
-      scope: "review",
+    const newerFirst = row("review", {
+      id: "sub-new-1",
+      invoiceNo: "INV-011",
+      submittedAt: "2026-12-12T09:00:00.000Z",
+      chainStartedAt: "2026-12-12T09:00:00.000Z",
+      round: 1,
     });
-
-    const decidedEntry = submissionToBillingEntry({
-      submission: makeSummary({
-        id: "sub-decided-1",
-        invoiceNo: "INV-007",
-        status: "ACCEPTED",
-      }),
-      organizationName: "Powerhouse",
-      scope: "review",
+    const decided = row("review", {
+      id: "sub-decided-1",
+      invoiceNo: "INV-007",
+      status: "ACCEPTED",
     });
-
-    mounted = mountReact(
-      <InvoiceRegister
-        page="Review"
-        headerNote="Powerhouse"
-        summaryEntries={[correctionEntry, newerFirstEntry]}
-        pageEntries={[correctionEntry, newerFirstEntry]}
-        decidedEntries={[decidedEntry]}
-        isFinancePage={true}
-        showSummary={true}
-        notice=""
-        canCreateDraft={false}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
+    const decidedOlder = row("review", {
+      id: "sub-decided-0",
+      invoiceNo: "INV-006",
+      status: "ACCEPTED",
+      submittedAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:00:00.000Z",
+    });
+    const mounted = mount(
+      register({
+        entries: [correction, newerFirst],
+        decidedEntries: [decidedOlder, decided],
+        isFinancePage: true,
+        showSummary: true,
+      }),
     );
 
     const text = mounted.container.textContent;
@@ -101,137 +113,86 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
     expect(text).toContain("Returned by you");
     expect(text).toContain("Hours did not match timesheet");
     expect(text).toContain("Adjusted hours from 10 to 8");
-    // Queue order preserved: correction (chainStartedAt Dec 10) stays before INV-011 (Dec 12)
+    // Queue order preserved: the correction (chain started Dec 10) stays before INV-011 (Dec 12).
     expect(text.indexOf("INV-010")).toBeLessThan(text.indexOf("INV-011"));
 
-    // Switch to Decided by you
-    const decidedTab = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent === "Decided by you",
-    );
-    expect(decidedTab).not.toBeNull();
-    act(() => {
-      decidedTab?.click();
-    });
-
+    act(() => findButton(mounted, "Decided by you", true)?.click());
     const decidedText = mounted.container.textContent;
     expect(decidedText).toContain("INV-007");
     expect(decidedText).not.toContain("INV-010");
-
-    // L7: Decided by you is not a queue, so "Queue order" is not offered
-    const sortSelect = mounted.container.findOne(
-      (el) =>
-        el.tagName === "SELECT" &&
-        el.getAttribute("aria-label") === "Sort invoices",
+    // Decided by you opens newest first, not in queue order.
+    expect(decidedText.indexOf("INV-007")).toBeLessThan(
+      decidedText.indexOf("INV-006"),
     );
+
+    // Decided by you is not a queue, so "Queue order" is not offered.
+    const sortSelect = findByLabel(mounted, "Sort invoices");
+    expect(sortSelect?.tagName).toBe("SELECT");
     const optionTexts = sortSelect?.options.map((o) => o.textContent) ?? [];
     expect(optionTexts).not.toContain("Queue order");
   });
 
-  it("sorts the Review queue by chainStartedAt (the date displayed) when Oldest or Newest is selected (L7)", () => {
-    const olderChain = submissionToBillingEntry({
-      submission: makeSummary({
-        id: "sub-older-chain",
-        invoiceNo: "INV-OLDER-CHAIN",
-        status: "ISSUED",
-        submittedAt: "2026-12-16T10:00:00.000Z",
-        chainStartedAt: "2026-12-01T09:00:00.000Z",
-        round: 2,
-      }),
-      organizationName: "Powerhouse",
-      scope: "review",
+  it("sorts the Review queue by chainStartedAt (the date displayed) when Newest is selected", () => {
+    const olderChain = row("review", {
+      id: "sub-older-chain",
+      invoiceNo: "INV-OLDER-CHAIN",
+      submittedAt: "2026-12-16T10:00:00.000Z",
+      chainStartedAt: "2026-12-01T09:00:00.000Z",
+      round: 2,
     });
-    const newerChain = submissionToBillingEntry({
-      submission: makeSummary({
-        id: "sub-newer-chain",
-        invoiceNo: "INV-NEWER-CHAIN",
-        status: "ISSUED",
-        submittedAt: "2026-12-12T09:00:00.000Z",
-        chainStartedAt: "2026-12-12T09:00:00.000Z",
-        round: 1,
-      }),
-      organizationName: "Powerhouse",
-      scope: "review",
+    const newerChain = row("review", {
+      id: "sub-newer-chain",
+      invoiceNo: "INV-NEWER-CHAIN",
+      submittedAt: "2026-12-12T09:00:00.000Z",
+      chainStartedAt: "2026-12-12T09:00:00.000Z",
+      round: 1,
     });
-
-    mounted = mountReact(
-      <InvoiceRegister
-        page="Review"
-        headerNote="Powerhouse"
-        summaryEntries={[olderChain, newerChain]}
-        pageEntries={[olderChain, newerChain]}
-        isFinancePage={true}
-        showSummary={true}
-        notice=""
-        canCreateDraft={false}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
+    const mounted = mount(
+      register({
+        entries: [olderChain, newerChain],
+        isFinancePage: true,
+        showSummary: true,
+      }),
     );
 
-    const sortSelect = mounted.container.findOne(
-      (el) =>
-        el.tagName === "SELECT" &&
-        el.getAttribute("aria-label") === "Sort invoices",
-    );
-    act(() => {
-      sortSelect?.setInputValue("Newest");
-    });
+    act(() => findByLabel(mounted, "Sort invoices")?.setInputValue("Newest"));
 
     const text = mounted.container.textContent;
-    // By chainStartedAt: Dec 12 (INV-NEWER-CHAIN) comes before Dec 01 (INV-OLDER-CHAIN)
+    // By chainStartedAt: Dec 12 (INV-NEWER-CHAIN) comes before Dec 01 (INV-OLDER-CHAIN).
     expect(text.indexOf("INV-NEWER-CHAIN")).toBeLessThan(
       text.indexOf("INV-OLDER-CHAIN"),
     );
   });
 
-  it("shows a Closed list in Payments with closureReason directly on each row (07k §4b)", () => {
-    const activePayment = submissionToBillingEntry({
-      submission: makeSummary({
-        id: "sub-pay-1",
-        invoiceNo: "INV-201",
-        status: "PAYMENTISSUE",
-      }),
-      organizationName: "Powerhouse",
-      scope: "payments",
+  it("shows a Closed list in Payments with the closure reason directly on each row", () => {
+    const active = row("payments", {
+      id: "sub-pay-1",
+      invoiceNo: "INV-201",
+      status: "PAYMENTISSUE",
     });
-    const closedPayment = submissionToBillingEntry({
-      submission: makeSummary({
-        id: "sub-closed-1",
-        invoiceNo: "INV-199",
-        status: "PAYMENTCLOSED",
-        closureReason: "UNDERPAID",
-      }),
-      organizationName: "Powerhouse",
-      scope: "payments",
+    const closed = row("payments", {
+      id: "sub-closed-1",
+      invoiceNo: "INV-199",
+      status: "PAYMENTCLOSED",
+      closureReason: "UNDERPAID",
     });
-
-    mounted = mountReact(
-      <InvoiceRegister
-        page="Payments"
-        headerNote="Powerhouse"
-        summaryEntries={[activePayment]}
-        pageEntries={[activePayment]}
-        closedPaymentEntries={[closedPayment]}
-        isFinancePage={true}
-        showSummary={true}
-        notice=""
-        canCreateDraft={false}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
+    const mounted = mount(
+      register({
+        page: "Payments",
+        entries: [active],
+        closedPaymentEntries: [closed],
+        isFinancePage: true,
+        showSummary: true,
+      }),
     );
 
     expect(mounted.container.textContent).toContain("INV-201");
     expect(mounted.container.textContent).toContain("Payment problem");
     expect(mounted.container.textContent).not.toContain("INV-199");
 
-    const closedTab = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent === "Closed",
-    );
+    const closedTab = findButton(mounted, "Closed", true);
     expect(closedTab).not.toBeNull();
-    act(() => {
-      closedTab?.click();
-    });
+    act(() => closedTab?.click());
 
     const closedText = mounted.container.textContent;
     expect(closedText).toContain("INV-199");
@@ -249,52 +210,36 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
       12,
     ).toISOString();
     const earlier = new Date(now.getFullYear() - 1, 2, 10, 12);
-    const queued = submissionToBillingEntry({
-      submission: makeSummary({
-        id: "sub-queued",
-        invoiceNo: "INV-QUEUED",
-        status: "ACCEPTED",
-      }),
-      organizationName: "Powerhouse",
-      scope: "payments",
+    const queued = row("payments", {
+      id: "sub-queued",
+      invoiceNo: "INV-QUEUED",
+      status: "ACCEPTED",
     });
     const paid = (id: string, total: number, currency: string, at: string) =>
-      submissionToBillingEntry({
-        submission: makeSummary({
-          id,
-          invoiceNo: id.toUpperCase(),
-          status: "PAYMENTRECEIVED",
-          total,
-          currency,
-          paidAt: at,
-          updatedAt: at,
-        }),
-        organizationName: "Powerhouse",
-        scope: "payments",
+      row("payments", {
+        id,
+        invoiceNo: id.toUpperCase(),
+        status: "PAYMENTRECEIVED",
+        total,
+        currency,
+        paidAt: at,
+        updatedAt: at,
       });
-    const paidEntries = [
-      paid("inv-p1", 1200, "USD", thisMonth),
-      paid("inv-p2", 300, "USD", thisMonth),
-      paid("inv-p3", 80, "EUR", thisMonth),
-      paid("inv-p4", 500, "USD", earlier.toISOString()),
-    ];
     const onTab = vi.fn();
-    mounted = mountReact(
-      <InvoiceRegister
-        page="Payments"
-        headerNote="Powerhouse"
-        summaryEntries={[queued]}
-        pageEntries={[queued]}
-        paidEntries={paidEntries}
-        onPaymentsTabChange={onTab}
-        paymentsTab="Paid"
-        isFinancePage={true}
-        showSummary={false}
-        notice=""
-        canCreateDraft={false}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
+    const mounted = mount(
+      register({
+        page: "Payments",
+        entries: [queued],
+        paidEntries: [
+          paid("inv-p1", 1200, "USD", thisMonth),
+          paid("inv-p2", 300, "USD", thisMonth),
+          paid("inv-p3", 80, "EUR", thisMonth),
+          paid("inv-p4", 500, "USD", earlier.toISOString()),
+        ],
+        onPaymentsTabChange: onTab,
+        paymentsTab: "Paid",
+        isFinancePage: true,
+      }),
     );
     const text = mounted.container.textContent;
     expect(text).toContain("INV-P1");
@@ -323,31 +268,18 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
     );
 
     // The Paid tab is one of the Payments lists, and switching reports it.
-    const queueTab = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent === "Payment queue",
-    );
-    act(() => {
-      queueTab?.click();
-    });
+    act(() => findButton(mounted, "Payment queue", true)?.click());
     expect(onTab).toHaveBeenCalledWith("Payment queue");
   });
 
   it("shows an empty Paid tab with no totals for months that have none", () => {
-    mounted = mountReact(
-      <InvoiceRegister
-        page="Payments"
-        headerNote="Powerhouse"
-        summaryEntries={[]}
-        pageEntries={[]}
-        paidEntries={[]}
-        paymentsTab="Paid"
-        isFinancePage={true}
-        showSummary={false}
-        notice=""
-        canCreateDraft={false}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
+    const mounted = mount(
+      register({
+        page: "Payments",
+        paidEntries: [],
+        paymentsTab: "Paid",
+        isFinancePage: true,
+      }),
     );
     const text = mounted.container.textContent;
     expect(text).toContain("No paid invoices yet");
@@ -355,32 +287,23 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
     expect(text).toContain("Nothing paid yet");
   });
 
-  it("shows Issuer column for former members when organization name is absent (L8) and hides New invoice", () => {
-    const ownSent = submissionToBillingEntry({
-      submission: makeSummary({
+  it("shows Issuer column for former members when organization name is absent and hides New invoice", () => {
+    const ownSent = row(
+      "contributor",
+      {
         id: "sub-former-1",
         invoiceNo: "INV-301",
-        issuerName: "Alice Consulting",
         status: "PAYMENTSENT",
+      },
+      "",
+    );
+    const mounted = mount(
+      register({
+        page: "My invoices",
+        headerNote: "Alice · Former member",
+        entries: [ownSent],
+        isFormerMember: true,
       }),
-      organizationName: "",
-      scope: "contributor",
-    });
-
-    mounted = mountReact(
-      <InvoiceRegister
-        page="My invoices"
-        headerNote="Alice · Former member"
-        summaryEntries={[ownSent]}
-        pageEntries={[ownSent]}
-        isFinancePage={false}
-        isFormerMember={true}
-        showSummary={false}
-        notice=""
-        canCreateDraft={false}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
     );
 
     const text = mounted.container.textContent;
@@ -393,31 +316,22 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
   });
 
   it("gives the empty-state New invoice button a pending Creating state while a draft is created", () => {
-    mounted = mountReact(
-      <InvoiceRegister
-        page="Drafts"
-        headerNote="Alice · This device"
-        summaryEntries={[]}
-        pageEntries={[]}
-        isFinancePage={false}
-        showSummary={false}
-        notice=""
-        canCreateDraft={true}
-        creatingDraft={true}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
+    const mounted = mount(
+      register({
+        page: "Drafts",
+        headerNote: "Alice · This device",
+        canCreateDraft: true,
+        creatingDraft: true,
+      }),
     );
 
-    const createBtn = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent.includes("Creating"),
-    );
+    const createBtn = findButton(mounted, "Creating");
     expect(createBtn).not.toBeNull();
     expect(createBtn?.disabled).toBe(true);
     expect(createBtn?.getAttribute("aria-busy")).toBe("true");
   });
 
-  it("labels finally rejected invoices 'Rejected for good' (never Returned), separates them in the status filter, and agrees on Drafts summary totals (issues 4 & 7)", () => {
+  it("labels finally rejected invoices 'Rejected for good' (never Returned), separates them in the status filter, and agrees on Drafts summary totals", () => {
     const privateDraft = draftToBillingEntry({
       doc: createInvoiceDocument({
         global: {
@@ -431,83 +345,65 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
       sourceLabel: "This device",
       linkedSubmissionId: null,
     });
-    const returnedEntry = submissionToBillingEntry({
-      submission: makeSummary({
+    const returned = row(
+      "contributor",
+      {
         id: "sub-ret-1",
         invoiceNo: "ALI-2026-002",
         status: "REJECTED",
         total: 4500,
         rejection: { reason: "Missing hours", final: false },
-      }),
-      organizationName: "Acme Operations",
-      scope: "contributor",
-    });
-    const finalRejectedEntry = submissionToBillingEntry({
-      submission: makeSummary({
+      },
+      "Acme Operations",
+    );
+    const finalRejected = row(
+      "contributor",
+      {
         id: "sub-final-1",
         invoiceNo: "ALI-2026-007",
         status: "REJECTED",
         total: 4200,
         rejection: { reason: "Duplicate invoice", final: true },
+      },
+      "Acme Operations",
+    );
+    const entries = [privateDraft, returned, finalRejected];
+    const mounted = mount(
+      register({
+        page: "My invoices",
+        headerNote: "Alice · This device",
+        entries,
+        showSummary: true,
+        canCreateDraft: true,
       }),
-      organizationName: "Acme Operations",
-      scope: "contributor",
-    });
-
-    const entries = [privateDraft, returnedEntry, finalRejectedEntry];
-
-    mounted = mountReact(
-      <InvoiceRegister
-        page="My invoices"
-        headerNote="Alice · This device"
-        summaryEntries={entries}
-        pageEntries={entries}
-        isFinancePage={false}
-        showSummary={true}
-        notice=""
-        canCreateDraft={true}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
     );
 
     const text = mounted.container.textContent;
     expect(text).toContain("Rejected for good");
     expect(text).toContain("Returned");
-    // Summary card counts only the 1 private draft ($500.00), matching counts.Drafts.
+    // The summary card counts only the one private draft ($500.00).
     expect(text).toContain("$500.00");
     expect(text).toContain("1 invoice");
 
-    // Status filter separates "Rejected for good" from "Returned".
-    const statusSelect = mounted.container.findOne(
-      (el) =>
-        el.tagName === "SELECT" &&
-        el.getAttribute("aria-label") === "Filter by status",
-    );
+    // The status filter separates "Rejected for good" from "Returned".
+    const statusSelect = findByLabel(mounted, "Filter by status");
     const filterLabels = statusSelect?.options.map((o) => o.textContent) ?? [];
     expect(filterLabels).toContain("Returned");
     expect(filterLabels).toContain("Rejected for good");
 
-    act(() => {
-      statusSelect?.setInputValue("REJECTED_FINAL");
-    });
+    act(() => statusSelect?.setInputValue("REJECTED_FINAL"));
     expect(mounted.container.textContent).toContain("ALI-2026-007");
     expect(mounted.container.textContent).not.toContain("ALI-2026-002");
 
-    // Drafts page uses "Private drafts" subtitle (never "Private drafts & returns").
+    // The Drafts page says "Private drafts", never "Private drafts & returns".
     mounted.rerender(
-      <InvoiceRegister
-        page="Drafts"
-        headerNote="Alice · This device"
-        summaryEntries={entries}
-        pageEntries={[privateDraft]}
-        isFinancePage={false}
-        showSummary={false}
-        notice=""
-        canCreateDraft={true}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
+      register({
+        page: "Drafts",
+        headerNote: "Alice · This device",
+        summaryEntries: entries,
+        pageEntries: [privateDraft],
+        canCreateDraft: true,
+      }),
     );
     expect(mounted.container.textContent).toContain("To submit");
     expect(mounted.container.textContent).not.toContain(
@@ -517,77 +413,56 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
 });
 
 describe("InvoiceRegister Drafts groups", () => {
-  let mounted: MountedTree | null = null;
-  afterEach(() => {
-    mounted?.unmount();
-    mounted = null;
-  });
+  const drafts = (entries: Entry[], props = {}) =>
+    register({
+      page: "Drafts",
+      headerNote: "Alice",
+      entries,
+      canCreateDraft: true,
+      ...props,
+    });
 
   it("lists To submit and Submitted groups and opens the submission", () => {
-    const mkDraft = (no: string, linked: SubmissionSummary | null) =>
-      draftToBillingEntry({
-        doc: createInvoiceDocument({
-          global: { invoiceNo: no, currency: "USD" },
-        }),
-        address: ALICE,
-        displayName: "Alice",
-        sourceLabel: "This device",
-        linkedSubmissionId: linked?.id ?? null,
-        mine: linked ? [linked] : [],
-      });
-    const live = makeSummary({ id: "sub-live", status: "ISSUED" });
-    const fresh = mkDraft("INV-NEW", null);
-    const sent = mkDraft("INV-SENT", live);
+    const fresh = draft("INV-NEW");
+    const sent = draft("INV-SENT", makeSummary({ id: "sub-live" }));
     const onOpenSubmission = vi.fn();
-
-    mounted = mountReact(
-      <InvoiceRegister
-        page="Drafts"
-        headerNote="Alice"
-        summaryEntries={[fresh, sent]}
-        pageEntries={[fresh, sent]}
-        isFinancePage={false}
-        showSummary={false}
-        notice=""
-        canCreateDraft={true}
-        onOpen={vi.fn()}
-        onOpenSubmission={onOpenSubmission}
-        onCreateDraft={vi.fn()}
-      />,
-    );
+    const mounted = mount(drafts([fresh, sent], { onOpenSubmission }));
 
     const text = mounted.container.textContent;
     expect(text).toContain("To submit 1");
     expect(text).toContain("Submitted 1");
     expect(text).toContain("INV-SENT");
     expect(text).toContain(getStageMeta("ISSUED", false)[0]);
-    const view = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent === "View submission",
-    );
+    const view = findButton(mounted, "View submission", true);
     expect(view).not.toBeNull();
-    act(() => {
-      view?.click();
-    });
+    act(() => view?.click());
     expect(onOpenSubmission).toHaveBeenCalledWith("sub-live");
   });
 
-  it("opens the private draft from the Submitted group and shows a returned draft as Returned (D11, ticket 21)", () => {
-    const mkDraft = (no: string, linked: SubmissionSummary | null) =>
-      draftToBillingEntry({
-        doc: createInvoiceDocument({
-          global: { invoiceNo: no, currency: "USD" },
-        }),
-        address: ALICE,
-        displayName: "Alice",
-        sourceLabel: "This device",
-        linkedSubmissionId: linked?.id ?? null,
-        mine: linked ? [linked] : [],
-      });
-    const sent = mkDraft(
-      "INV-SENT",
-      makeSummary({ id: "sub-live", status: "ISSUED" }),
+  it("marks both Drafts group headings with bl-group-heading, and offers no View submission when the page cannot open submissions", () => {
+    const mounted = mount(
+      drafts([
+        draft("INV-NEW"),
+        draft("INV-SENT", makeSummary({ id: "sub-live" })),
+      ]),
     );
-    const returned = mkDraft(
+
+    const toSubmitHeading = mounted.container.findOne(
+      (el) => el.tagName === "H3" && el.textContent.includes("To submit"),
+    );
+    const submittedHeading = mounted.container.findOne(
+      (el) => el.tagName === "H3" && el.id === "bl-submitted-title",
+    );
+    expect(toSubmitHeading?.className.split(" ")).toContain("bl-group-heading");
+    expect(submittedHeading?.className.split(" ")).toContain(
+      "bl-group-heading",
+    );
+    expect(findButton(mounted, "View submission", true)).toBeNull();
+  });
+
+  it("opens the private draft from the Submitted group and shows a returned draft as Returned", () => {
+    const sent = draft("INV-SENT", makeSummary({ id: "sub-live" }));
+    const returned = draft(
       "INV-RET",
       makeSummary({
         id: "sub-ret",
@@ -597,32 +472,13 @@ describe("InvoiceRegister Drafts groups", () => {
       }),
     );
     const onOpen = vi.fn();
-
-    mounted = mountReact(
-      <InvoiceRegister
-        page="Drafts"
-        headerNote="Alice"
-        summaryEntries={[sent, returned]}
-        pageEntries={[sent, returned]}
-        isFinancePage={false}
-        showSummary={false}
-        notice=""
-        canCreateDraft={true}
-        onOpen={onOpen}
-        onOpenSubmission={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
+    const mounted = mount(
+      drafts([sent, returned], { onOpen, onOpenSubmission: vi.fn() }),
     );
 
-    const openDraft = mounted.container.findOne(
-      (el) =>
-        el.tagName === "BUTTON" &&
-        el.getAttribute("aria-label") === "Open draft INV-SENT",
-    );
+    const openDraft = findByLabel(mounted, "Open draft INV-SENT");
     expect(openDraft?.textContent).toBe("Open draft");
-    act(() => {
-      openDraft?.click();
-    });
+    act(() => openDraft?.click());
     expect(onOpen).toHaveBeenCalledWith(sent);
 
     const returnedRow = mounted.container.findOne(
@@ -636,72 +492,8 @@ describe("InvoiceRegister Drafts groups", () => {
     );
   });
 
-  it("marks both Drafts group headings with bl-group-heading when the Submitted group is shown", () => {
-    const fresh = draftToBillingEntry({
-      doc: createInvoiceDocument({ global: { invoiceNo: "INV-NEW" } }),
-      address: ALICE,
-      displayName: "Alice",
-      sourceLabel: "This device",
-      linkedSubmissionId: null,
-    });
-    const sent = draftToBillingEntry({
-      doc: createInvoiceDocument({ global: { invoiceNo: "INV-SENT" } }),
-      address: ALICE,
-      displayName: "Alice",
-      sourceLabel: "This device",
-      linkedSubmissionId: "sub-live",
-      mine: [makeSummary({ id: "sub-live", status: "ISSUED" })],
-    });
-
-    mounted = mountReact(
-      <InvoiceRegister
-        page="Drafts"
-        headerNote="Alice"
-        summaryEntries={[fresh, sent]}
-        pageEntries={[fresh, sent]}
-        isFinancePage={false}
-        showSummary={false}
-        notice=""
-        canCreateDraft={true}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
-    );
-
-    const toSubmitHeading = mounted.container.findOne(
-      (el) => el.tagName === "H3" && el.textContent.includes("To submit"),
-    );
-    const submittedHeading = mounted.container.findOne(
-      (el) => el.tagName === "H3" && el.id === "bl-submitted-title",
-    );
-    expect(toSubmitHeading?.className.split(" ")).toContain("bl-group-heading");
-    expect(submittedHeading?.className.split(" ")).toContain(
-      "bl-group-heading",
-    );
-  });
-
   it("hides the Submitted group when empty", () => {
-    const fresh = draftToBillingEntry({
-      doc: createInvoiceDocument({ global: { invoiceNo: "INV-NEW" } }),
-      address: ALICE,
-      displayName: "Alice",
-      sourceLabel: "This device",
-      linkedSubmissionId: null,
-    });
-    mounted = mountReact(
-      <InvoiceRegister
-        page="Drafts"
-        headerNote="Alice"
-        summaryEntries={[fresh]}
-        pageEntries={[fresh]}
-        isFinancePage={false}
-        showSummary={false}
-        notice=""
-        canCreateDraft={true}
-        onOpen={vi.fn()}
-        onCreateDraft={vi.fn()}
-      />,
-    );
+    const mounted = mount(drafts([draft("INV-NEW")]));
     expect(mounted.container.textContent).not.toContain("Submitted");
   });
 });
