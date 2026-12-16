@@ -24,17 +24,20 @@ import {
 } from "./factory.js";
 import { down } from "./migrations.js";
 import { BillingIndex, type WorkspaceCandidate } from "./processor.js";
+import type { DB } from "./schema.js";
 import { makeSigner, signFor, signLegacy } from "./test-signers.js";
 
 const ADMIN = "0xadba000000000000000000000000000000000001";
 
 let K: RenownCryptoSigner; // the billing signing key
 let OLD_K: RenownCryptoSigner; // a rotated-out billing key
+let NEW_K: RenownCryptoSigner; // the key after K, in a second rotation
 let HOST: RenownCryptoSigner; // the Switchboard key: signs every generic write
 let ATTACKER: RenownCryptoSigner; // a member's own key
 
 beforeAll(async () => {
-  [K, OLD_K, HOST, ATTACKER] = await Promise.all([
+  [K, OLD_K, NEW_K, HOST, ATTACKER] = await Promise.all([
+    makeSigner("billing-api"),
     makeSigner("billing-api"),
     makeSigner("billing-api"),
     makeSigner("switchboard"),
@@ -161,6 +164,35 @@ async function retire(
     signer,
   );
   return delivered(documentId, action, { index, ordinal });
+}
+
+/** A REANCHOR_WORKSPACE for `documentId` (ADR 0019), signed for that document. */
+async function reanchor(
+  documentId: string,
+  options: {
+    signer?: RenownCryptoSigner;
+    appDriveId?: string;
+    ledgerDriveId?: string;
+    index?: number;
+    error?: string;
+    ordinal?: number;
+  } = {},
+) {
+  const action = await signFor(
+    BillingWorkspaceV1.actions.reanchorWorkspace({
+      appDriveId: options.appDriveId ?? "app-1",
+      ledgerDriveId: options.ledgerDriveId ?? `ledger-of-${documentId}`,
+      actor: ADMIN,
+      at: "2026-12-16T10:00:00.000Z",
+    }),
+    documentId,
+    options.signer ?? K,
+  );
+  return delivered(documentId, action, {
+    index: options.index ?? 1,
+    ordinal: options.ordinal,
+    error: options.error,
+  });
 }
 
 function deletion(
@@ -375,14 +407,18 @@ describe("BillingIndex trust rule (design 07 A12)", () => {
     });
   });
 
-  it("indexes a did from BILLING_SIGNER_PREVIOUS_DIDS (rotation)", async () => {
-    const { processor, lookup } = await createIndex({
-      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+  it("keeps counting what a did from BILLING_SIGNER_PREVIOUS_DIDS anchored before the rotation", async () => {
+    const before = await createIndex({
+      trusted: () => Promise.resolve([OLD_K.app.key]),
     });
-    await processor.onOperations([
+    await before.processor.onOperations([
       await bootstrap("ws-old", { signer: OLD_K }),
     ]);
-    expect(await lookup("app-1")).toEqual(found(candidate("ws-old")));
+    const rotated = await createIndex({
+      database: db,
+      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+    });
+    expect(await rotated.lookup("app-1")).toEqual(found(candidate("ws-old")));
   });
 
   it("stops answering rows of a did that is no longer trusted", async () => {
@@ -432,6 +468,238 @@ describe("BillingIndex trust rule (design 07 A12)", () => {
   });
 });
 
+describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
+  const trust =
+    (...signers: RenownCryptoSigner[]): LoadTrustedDids =>
+    () =>
+      Promise.resolve(signers.map((s) => s.app.key));
+  /** Restarts the index on the same database with a new trust set. */
+  const restart = (...signers: RenownCryptoSigner[]) =>
+    createIndex({ database: db, trusted: trust(...signers) });
+  const lookupAs = (
+    expected: RenownCryptoSigner[],
+    appDriveId = "app-1",
+    options?: { includeRotated?: boolean },
+  ) =>
+    BillingIndex.findWorkspaceCandidates(
+      db!,
+      appDriveId,
+      expected.map((s) => s.app.key),
+      options,
+    );
+
+  /** OLD_K bootstraps ws-old at ordinal 1, then OLD_K is rotated out for K. */
+  async function rotatedOrganization() {
+    const before = await createIndex({ trusted: trust(OLD_K) });
+    await before.processor.onOperations([
+      await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+    ]);
+    return restart(K, OLD_K);
+  }
+
+  it("never counts a BOOTSTRAP a previous key signs after the rotation, for any app drive", async () => {
+    const { processor, lookup } = await rotatedOrganization();
+    await processor.onOperations([
+      await bootstrap("ws-late", { signer: OLD_K, ordinal: 2 }),
+      await bootstrap("ws-new-org", {
+        signer: OLD_K,
+        appDriveId: "app-2",
+        ordinal: 3,
+      }),
+    ]);
+    expect(await lookup("app-1")).toEqual(found(candidate("ws-old")));
+    expect(await lookup("app-2")).toEqual(found());
+    // The current key still bootstraps new organizations.
+    await processor.onOperations([
+      await bootstrap("ws-k", { appDriveId: "app-2", ordinal: 4 }),
+    ]);
+    expect(await lookup("app-2")).toEqual(
+      found(candidate("ws-k", { ordinal: 4 })),
+    );
+  });
+
+  it("anchors nothing new with a did listed as previous from the start", async () => {
+    const { processor, lookup } = await createIndex({
+      trusted: trust(K, OLD_K),
+    });
+    await processor.onOperations([
+      await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+    ]);
+    expect(await lookup("app-1")).toEqual(found());
+  });
+
+  it("records the cutoff of a key that leaves without being listed, so listing it later reopens nothing", async () => {
+    const before = await createIndex({ trusted: trust(OLD_K) });
+    await before.processor.onOperations([
+      await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+    ]);
+    const dropped = await restart(K);
+    // While nobody trusts it, the leaked key signs another BOOTSTRAP.
+    await dropped.processor.onOperations([
+      await bootstrap("ws-late", { signer: OLD_K, ordinal: 2 }),
+    ]);
+    const listed = await restart(K, OLD_K);
+    expect(await listed.lookup("app-1")).toEqual(found(candidate("ws-old")));
+  });
+
+  it("keeps the rotation cutoff through clear() and a replay", async () => {
+    const { processor, lookup } = await rotatedOrganization();
+    const history = [
+      await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+      await bootstrap("ws-late", { signer: OLD_K, ordinal: 2 }),
+    ];
+    await processor.onOperations(history.slice(1));
+    const before = await lookup("app-1");
+    expect(before).toEqual(found(candidate("ws-old")));
+    await processor.clear();
+    await processor.onOperations(history);
+    expect(await lookup("app-1")).toEqual(before);
+  });
+
+  it("fails closed when the read model is rebuilt from nothing: a previous key's BOOTSTRAP counts only for a re-anchor lookup", async () => {
+    const { processor } = await createIndex({ trusted: trust(K, OLD_K) });
+    await processor.onOperations([
+      await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+      await bootstrap("ws-ignored", { signer: ATTACKER, ordinal: 2 }),
+    ]);
+    expect(await lookupAs([K, OLD_K])).toEqual(found());
+    expect(
+      await lookupAs([K, OLD_K], "app-1", { includeRotated: true }),
+    ).toEqual(found(candidate("ws-old")));
+    // Only trusted dids, even then.
+    await restart(K);
+    expect(await lookupAs([K], "app-1", { includeRotated: true })).toEqual(
+      found(),
+    );
+  });
+
+  it("counts a re-anchor signed by the current key: the workspace keeps its place after the previous key is dropped", async () => {
+    const { processor, lookup } = await rotatedOrganization();
+    await processor.onOperations([
+      await bootstrap("ws-k", { ordinal: 2 }),
+      await reanchor("ws-old", { ordinal: 3 }),
+    ]);
+    // The BOOTSTRAP's ordinal still orders it: the earliest workspace wins.
+    const expected = found(
+      candidate("ws-old"),
+      candidate("ws-k", { ordinal: 2 }),
+    );
+    expect(await lookup("app-1")).toEqual(expected);
+    const dropped = await restart(K);
+    expect(await dropped.lookup("app-1")).toEqual(expected);
+  });
+
+  it("ignores a re-anchor signed by anything but the current key", async () => {
+    const { processor } = await rotatedOrganization();
+    await processor.onOperations([
+      // The rotated-out key, after the rotation.
+      await reanchor("ws-old", { signer: OLD_K, ordinal: 2 }),
+      await reanchor("ws-old", { signer: HOST, ordinal: 3 }),
+      await reanchor("ws-old", { signer: ATTACKER, ordinal: 4 }),
+    ]);
+    // K's did with a forged signature.
+    const forged = await reanchor("ws-old", { signer: ATTACKER, ordinal: 5 });
+    const signer = forged.operation.action.context!.signer!;
+    signer.app.key = K.app.key;
+    signer.signatures[0][1] = K.app.key;
+    // A K-signed re-anchor of another document, copied onto ws-old.
+    const other = await reanchor("ws-other");
+    await processor.onOperations([
+      forged,
+      delivered("ws-old", other.operation.action, { ordinal: 6 }),
+      // A live re-anchor the reducer refused.
+      await reanchor("ws-old", { ordinal: 7, error: "INVALID_STATE: retired" }),
+      // While still listed, the rotated-out key bootstraps and re-anchors a
+      // new workspace after its cutoff.
+      await bootstrap("ws-late", { signer: OLD_K, ordinal: 8 }),
+      await reanchor("ws-late", { signer: OLD_K, ordinal: 9 }),
+    ]);
+    expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
+    const dropped = await restart(K);
+    expect(await dropped.lookup("app-1")).toEqual(found());
+    expect(await BillingIndex.anchoredBy(db!, "ws-old", K.app.key)).toBe(false);
+  });
+
+  it("ignores a K-signed re-anchor that names another app drive or ledger, even replayed without its error", async () => {
+    const { processor } = await rotatedOrganization();
+    await processor.onOperations([
+      await reanchor("ws-old", { appDriveId: "app-2", ordinal: 2 }),
+      await reanchor("ws-old", { ledgerDriveId: "ledger-x", ordinal: 3 }),
+    ]);
+    const dropped = await restart(K);
+    expect(await dropped.lookup("app-1")).toEqual(found());
+    expect(await dropped.lookup("app-2")).toEqual(found());
+    expect(await BillingIndex.anchoredBy(db!, "ws-old", K.app.key)).toBe(false);
+  });
+
+  it("is unchanged by a re-anchor delivered again or replayed later", async () => {
+    const { processor } = await rotatedOrganization();
+    const op = await reanchor("ws-old", { ordinal: 2 });
+    await processor.onOperations([op, op]);
+    await processor.onOperations([
+      delivered("ws-old", op.operation.action, { ordinal: 9 }),
+    ]);
+    const rows = await BillingIndex.query("BillingIndex", db!)
+      .selectFrom("billing_reanchors")
+      .selectAll()
+      .execute();
+    expect(rows.map((row) => Number(row.ordinal))).toEqual([2]);
+  });
+
+  it("keeps a re-anchor made under a key that is later rotated out itself (OLD_K, then K, then NEW_K)", async () => {
+    const { processor } = await rotatedOrganization();
+    await processor.onOperations([await reanchor("ws-old", { ordinal: 2 })]);
+    const second = await restart(NEW_K, K);
+    await second.processor.onOperations([
+      // K, now previous, re-anchors after its own rotation: ignored.
+      await bootstrap("ws-late", { signer: K, ordinal: 3 }),
+      await reanchor("ws-late", { signer: K, ordinal: 4 }),
+    ]);
+    expect(await second.lookup("app-1")).toEqual(found(candidate("ws-old")));
+  });
+
+  it("anchors without limit again for a key that becomes current again", async () => {
+    const { processor } = await rotatedOrganization();
+    await processor.onOperations([
+      await bootstrap("ws-late", { signer: OLD_K, ordinal: 2 }),
+    ]);
+    const back = await restart(OLD_K, K);
+    expect(await back.lookup("app-1")).toEqual(
+      found(candidate("ws-old"), candidate("ws-late", { ordinal: 2 })),
+    );
+  });
+
+  it("refuses on a replica that agrees on the dids but not on which one is current", async () => {
+    await rotatedOrganization();
+    expect(await lookupAs([OLD_K, K])).toEqual({
+      available: false,
+      reason: "SIGNER_MISSING",
+    });
+    expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
+  });
+
+  it("forgets a deleted workspace's re-anchor", async () => {
+    const { processor } = await rotatedOrganization();
+    await processor.onOperations([await reanchor("ws-old", { ordinal: 2 })]);
+    expect(await BillingIndex.anchoredBy(db!, "ws-old", K.app.key)).toBe(true);
+    await processor.onOperations([deletion("DELETE_DOCUMENT", "ws-old")]);
+    expect(await BillingIndex.anchoredBy(db!, "ws-old", K.app.key)).toBe(false);
+  });
+
+  it("says whether a workspace is anchored to a key, by BOOTSTRAP or re-anchor", async () => {
+    const { processor } = await rotatedOrganization();
+    await processor.onOperations([await bootstrap("ws-k", { ordinal: 2 })]);
+    expect(await BillingIndex.anchoredBy(db!, "ws-k", K.app.key)).toBe(true);
+    expect(await BillingIndex.anchoredBy(db!, "ws-old", K.app.key)).toBe(false);
+    expect(await BillingIndex.anchoredBy(db!, "ws-old", OLD_K.app.key)).toBe(
+      true,
+    );
+    expect(await BillingIndex.anchoredBy(db!, "ws-none", K.app.key)).toBe(
+      false,
+    );
+  });
+});
+
 describe("BillingIndex delivery", () => {
   it("is unchanged by a repeated delivery", async () => {
     const { processor, lookup } = await createIndex();
@@ -470,14 +738,12 @@ describe("BillingIndex delivery", () => {
   });
 
   it("orders by the server-assigned ordinal, never by the signed `at` (07c SM1)", async () => {
-    // A leaked old key signs a BOOTSTRAP dated 1970; it is stored later.
-    const { processor, lookup } = await createIndex({
-      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
-    });
+    // A leaked key signs a BOOTSTRAP dated 1970 before it is rotated out;
+    // it is stored later.
+    const { processor, lookup } = await createIndex();
     await processor.onOperations([
       await bootstrap("ws-real", { ordinal: 10 }),
       await bootstrap("ws-leaked", {
-        signer: OLD_K,
         at: "1970-01-01T00:00:00.000Z",
         ordinal: 11,
       }),
@@ -608,14 +874,31 @@ describe("BillingIndex host key and housekeeping", () => {
     expect(await lookup("app-1")).toEqual(found());
   });
 
-  it("answers one candidate when two trusted keys bootstrapped the same document", async () => {
+  it("trusts nothing when the loader lists the host did as the current key, so no earlier key becomes current (ADR 0019)", async () => {
     const { processor, lookup } = await createIndex({
-      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+      trusted: () => Promise.resolve([HOST.app.key, OLD_K.app.key]),
     });
     await processor.onOperations([
-      await bootstrap("ws-1", { signer: OLD_K, ordinal: 2 }),
-      await bootstrap("ws-1", { ordinal: 5 }),
+      await bootstrap("ws-old", { signer: OLD_K }),
     ]);
+    expect(await lookup("app-1")).toEqual({
+      available: false,
+      reason: "SIGNER_MISSING",
+    });
+  });
+
+  it("answers one candidate when two trusted keys bootstrapped the same document", async () => {
+    const before = await createIndex({
+      trusted: () => Promise.resolve([OLD_K.app.key]),
+    });
+    await before.processor.onOperations([
+      await bootstrap("ws-1", { signer: OLD_K, ordinal: 2 }),
+    ]);
+    const { processor, lookup } = await createIndex({
+      database: db,
+      trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
+    });
+    await processor.onOperations([await bootstrap("ws-1", { ordinal: 5 })]);
     expect(await lookup("app-1")).toEqual(
       found(candidate("ws-1", { ordinal: 2 })),
     );
@@ -626,11 +909,13 @@ describe("BillingIndex host key and housekeeping", () => {
       trusted: () => Promise.resolve([K.app.key, OLD_K.app.key]),
     });
     await processor.onOperations([
-      await bootstrap("ws-1", { signer: OLD_K }),
+      await bootstrap("ws-1"),
       await retire("ws-1", ATTACKER, 1, 2),
     ]);
     expect(await lookup("app-1")).toEqual(found(candidate("ws-1")));
-    await processor.onOperations([await retire("ws-1", K, 2, 3)]);
+    // A previous key's retirement still counts: it can only hide a
+    // workspace, and billing-api reads `retired` on the document too.
+    await processor.onOperations([await retire("ws-1", OLD_K, 2, 3)]);
     expect(await lookup("app-1")).toEqual(
       found(candidate("ws-1", { retired: true })),
     );
@@ -691,6 +976,30 @@ describe("BillingIndex host key and housekeeping", () => {
     await expect(BillingIndex.hostKeyDid(failing)).rejects.toThrow(
       "connection lost",
     );
+    await expect(
+      BillingIndex.anchoredBy(failing, "ws-1", K.app.key),
+    ).rejects.toThrow("connection lost");
+  });
+
+  it("answers not anchored before the index is set up", async () => {
+    db = createTestRelationalDb();
+    expect(await BillingIndex.anchoredBy(db, "ws-1", K.app.key)).toBe(false);
+  });
+
+  it("clears a namespace whose tables are already gone, and passes on another error while reading its cutoffs", async () => {
+    const { processor, lookup } = await createIndex();
+    await processor.onOperations([await bootstrap("ws-1")]);
+    const store = await db!.createNamespace(BillingIndex.getNamespace("x"));
+    await down(store);
+    await processor.clear();
+    expect(await lookup("app-1")).toEqual(found());
+
+    const failing = new BillingIndex("BillingIndex", {}, {
+      selectFrom: () => {
+        throw Object.assign(new Error("connection lost"), { code: "08006" });
+      },
+    } as unknown as IRelationalDb<DB>);
+    await expect(failing.clear()).rejects.toThrow("connection lost");
   });
 
   it("disconnects without work, and its down migration drops every table", async () => {

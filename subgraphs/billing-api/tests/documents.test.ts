@@ -894,7 +894,7 @@ describe("billing API: directory serialization and protocol fields", () => {
 });
 
 describe("billing API: security review fixes (07c SM1, SM2, SL1, SL2, SL6)", () => {
-  it("SM1: a leaked old key's BOOTSTRAP dated 1970 loses to the earlier-stored real workspace", async () => {
+  it("SM1, ADR 0019: a leaked old key's BOOTSTRAP dated 1970, signed after the rotation, is no candidate at all", async () => {
     const t = setup();
     const oldK = await makeSigner("billing-api");
     await t.documents.setTrustedDids([(await K()).did, oldK.app.key]);
@@ -917,8 +917,7 @@ describe("billing API: security review fixes (07c SM1, SM2, SL1, SL2, SL6)", () 
     expect(lookup).toMatchObject({ available: true });
     expect(
       lookup.available && lookup.candidates.map((c) => c.workspaceDocumentId),
-    ).toHaveLength(2);
-    // Earliest by the reactor's ordinal, not by the signed `at`.
+    ).not.toContain(forged.workspaceId);
     expect(ok(await setup(t.db).workspace(ADMIN)).directory?.name).toBe("Acme");
     const inspect = t.documents.inspectWorkspace.bind(t.documents);
     t.documents.inspectWorkspace = (ref) =>

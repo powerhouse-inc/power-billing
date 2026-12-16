@@ -29,6 +29,7 @@ import { BillingWorkspace } from "../../../document-models/billing-workspace/ind
 import { Invoice } from "../../../document-models/invoice/index.js";
 import {
   BillingIndex,
+  type CandidateOptions,
   type WorkspaceCandidates,
 } from "../../../processors/billing-index/index.js";
 import type { DB } from "../../../processors/billing-index/schema.js";
@@ -474,7 +475,11 @@ export function createFakeBillingDocuments(
     return outcomes;
   }
 
-  async function findWorkspace(appDriveId: string) {
+  async function findWorkspace(
+    appDriveId: string,
+    _expectedSigners?: readonly string[],
+    options?: CandidateOptions,
+  ) {
     if (!fake.indexReady) {
       return {
         kind: "unavailable",
@@ -484,7 +489,12 @@ export function createFakeBillingDocuments(
     await index();
     return selectWorkspace(
       appDriveId,
-      await BillingIndex.findWorkspaceCandidates(relationalDb, appDriveId),
+      await BillingIndex.findWorkspaceCandidates(
+        relationalDb,
+        appDriveId,
+        undefined,
+        options,
+      ),
       (candidate) =>
         fake.inspectWorkspace({
           workspaceId: candidate.workspaceDocumentId,
@@ -614,6 +624,10 @@ export function createFakeBillingDocuments(
     },
 
     findWorkspace,
+    async anchoredBy(workspaceId, did) {
+      await index();
+      return BillingIndex.anchoredBy(relationalDb, workspaceId, did);
+    },
     inspectWorkspace({ workspaceId: id, ledgerDriveId }) {
       const record = hosts.get(id);
       const ledger = hosts.get(ledgerDriveId);

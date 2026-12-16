@@ -10,6 +10,17 @@ export interface BillingIndexSignerTable {
   did: string;
 }
 
+/**
+ * ADR 0019: a did that stopped being the current billing key, with the last
+ * ordinal it anchored by then. Its BOOTSTRAP and REANCHOR_WORKSPACE rows
+ * above that ordinal anchor nothing. Kept after the did is dropped, so
+ * listing it again reopens nothing; removed when it becomes current again.
+ */
+export interface BillingIndexSignerCutoffTable {
+  did: string;
+  cutoff_ordinal: ColumnType<string | number | bigint, number, number>;
+}
+
 /** The Switchboard host key's did, as the processor host reports it. */
 export interface BillingIndexHostKeyTable {
   did: string;
@@ -41,9 +52,25 @@ export interface BillingRetirementsTable {
   workspace_document_id: string;
 }
 
+/**
+ * One row per validly v2-signed REANCHOR_WORKSPACE, by any signer (ADR
+ * 0019). It vouches for its document's BOOTSTRAP row when it names the same
+ * app drive and ledger and its signer anchors it.
+ */
+export interface BillingReanchorsTable {
+  app_drive_id: string;
+  ledger_drive_id: string;
+  /** The reactor-assigned ordinal of the REANCHOR_WORKSPACE. */
+  ordinal: ColumnType<string | number | bigint, number, number>;
+  signer_did: string;
+  workspace_document_id: string;
+}
+
 export interface DB {
   billing_candidates: BillingCandidatesTable;
   billing_index_host_key: BillingIndexHostKeyTable;
   billing_index_signer: BillingIndexSignerTable;
+  billing_index_signer_cutoff: BillingIndexSignerCutoffTable;
+  billing_reanchors: BillingReanchorsTable;
   billing_retirements: BillingRetirementsTable;
 }

@@ -31,6 +31,7 @@ import {
 } from "./readers.js";
 import {
   BillingIndex,
+  type CandidateOptions,
   type WorkspaceCandidate,
   type WorkspaceCandidates,
 } from "../../processors/billing-index/index.js";
@@ -140,14 +141,21 @@ export type InvoiceJobStatus = "queued" | "stored" | "failed";
 /**
  * Port over the Billing Workspace documents and their ledger drives.
  * Writes run as the host signer after `api.ts` has verified the caller;
- * `api.ts` pre-signs BOOTSTRAP and RETIRE_WORKSPACE with K.
+ * `api.ts` pre-signs BOOTSTRAP, RETIRE_WORKSPACE and REANCHOR_WORKSPACE with K.
  */
 export interface BillingDocuments {
-  /** The trusted workspace of a canonical app drive id (design 07 A12). */
+  /**
+   * The trusted workspace of a canonical app drive id (design 07 A12).
+   * `expectedSigners`: the trusted dids, current billing key first.
+   * `includeRotated` is for the operator's re-anchor only (ADR 0019).
+   */
   findWorkspace(
     appDriveId: string,
     expectedSigners?: readonly string[],
+    options?: CandidateOptions,
   ): Promise<WorkspaceLookup>;
+  /** Whether `did` anchors the workspace, by BOOTSTRAP or re-anchor (ADR 0019). */
+  anchoredBy(workspaceId: string, did: string): Promise<boolean>;
   /** Check even a locally bootstrapped workspace while the index catches up. */
   inspectWorkspace(ref: WorkspaceRef): Promise<CandidateEvidence>;
 
@@ -724,12 +732,13 @@ export function createSwitchboardDocuments(
   }
 
   return {
-    async findWorkspace(appDriveId, expectedSigners) {
+    async findWorkspace(appDriveId, expectedSigners, options) {
       permissionsOrThrow();
       const lookup = await BillingIndex.findWorkspaceCandidates(
         deps.relationalDb,
         appDriveId,
         expectedSigners,
+        options,
       );
       return selectWorkspace(appDriveId, lookup, (candidate) =>
         this.inspectWorkspace({
@@ -737,6 +746,10 @@ export function createSwitchboardDocuments(
           ledgerDriveId: candidate.ledgerDriveId,
         }),
       );
+    },
+
+    anchoredBy(workspaceId, did) {
+      return BillingIndex.anchoredBy(deps.relationalDb, workspaceId, did);
     },
 
     async inspectWorkspace({ workspaceId: id, ledgerDriveId: ledgerId }) {

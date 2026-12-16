@@ -94,7 +94,7 @@ Local testing may use one identity for both host operator and Billing administra
 
 ## Create and store the billing key
 
-`billing-api` signs each organization's `BOOTSTRAP` and `RETIRE_WORKSPACE` operations with a dedicated P-256 `did:key` key pair, the **billing key** (ADR 0011). The `BillingIndex` processor counts only `BOOTSTRAP` and `RETIRE_WORKSPACE` operations with a valid v2 signature from the billing key or from a did listed in `BILLING_SIGNER_PREVIOUS_DIDS`. Before trusting a candidate workspace, `billing-api` checks the document itself:
+`billing-api` signs each organization's `BOOTSTRAP`, `RETIRE_WORKSPACE` and `REANCHOR_WORKSPACE` operations with a dedicated P-256 `did:key` key pair, the **billing key** (ADR 0011, ADR 0019). The `BillingIndex` processor counts only operations with a valid v2 signature from the billing key or from a did listed in `BILLING_SIGNER_PREVIOUS_DIDS`. A listed earlier key counts only for what it signed before it stopped being current, so it never sets up a new organization (see [Rotate the billing key](#rotate-the-billing-key)). Before trusting a candidate workspace, `billing-api` checks the document itself:
 
 - Document type is `billing/workspace`, `organization` is set, `appDriveId` matches the requested drive, `ledgerDriveId` matches the index row, and `retired` is false.
 - Both the Billing workspace and the ledger drive are protected (`protected === true`), have no owner (`ownerAddress === null`), and have zero document or operation grants.
@@ -120,7 +120,7 @@ Provide the key to the Switchboard process through one of these variables:
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `BILLING_SIGNER_PRIVATE_KEY`   | JSON key pair from your secret store. Wins over the key file.                                                                                                        |
 | `BILLING_SIGNER_KEYPAIR`       | Path to a key file, relative to the working directory. Default `.billing/signer-keypair.json`. On Unix it must be mode `600`, and the path must stay outside `.ph/`. |
-| `BILLING_SIGNER_PREVIOUS_DIDS` | Comma-separated dids of earlier billing keys. Leave empty unless you rotated keys.                                                                                   |
+| `BILLING_SIGNER_PREVIOUS_DIDS` | Comma-separated dids of earlier billing keys. Leave empty unless you rotated keys. They vouch only for workspaces they anchored before the rotation.                 |
 
 At load time, Switchboard checks that the key signs and verifies a probe action and that its did differs from the Switchboard host key did recorded by `BillingIndex`. Loader failures report a code (`SIGNER_MISSING`, `SIGNER_INVALID`, `SIGNER_IS_HOST_KEY`, `SIGNER_PATH_UNSAFE`, or `SIGNER_FILE_MODE`) and never print key material. If Switchboard reports no host key (`module.host?.key` is undefined), `BillingIndex` does not load the billing key, trusts no keys, and logs `SIGNER_MISSING (HOST_KEY_UNKNOWN)`.
 
@@ -134,14 +134,16 @@ Set the billing key (or restore the host key) and restart Switchboard. `BillingI
 
 Back up the billing key pair in your secret store and record its did alongside the backup. Losing the billing key takes every organization on the Switchboard down (`UNAVAILABLE`) and stops new bootstraps. `BillingIndex` loads the current billing key before reading `BILLING_SIGNER_PREVIOUS_DIDS`, so without a usable current key it trusts no keys and `billing-api` answers `UNAVAILABLE` for every organization.
 
-Existing organizations come back only after you generate and install a new billing key, add the lost key's did to `BILLING_SIGNER_PREVIOUS_DIDS`, and restart Switchboard.
+Existing organizations come back only after you generate and install a new billing key, add the lost key's did to `BILLING_SIGNER_PREVIOUS_DIDS`, and restart Switchboard. Then [re-anchor every organization](#re-anchor-an-organization) so you can drop the lost did.
 
 ### Rotate the billing key
 
 1. Record the current key's did. If `.env` holds the key, `node scripts/billing-signer-key.mjs` prints its did without changing the file.
 2. Generate a new key pair and set it in `BILLING_SIGNER_PRIVATE_KEY` (or your key file). If you use `node scripts/billing-signer-key.mjs` with `.env`, clear `BILLING_SIGNER_PRIVATE_KEY` (empty its value or remove the line) before rerunning the script, because it refuses to overwrite an existing value.
 3. Add the old did to `BILLING_SIGNER_PREVIOUS_DIDS`.
-4. Restart Switchboard. New organizations bootstrap with the new key, and the reader sweep moves billing-managed `READ` rows from the old did to the new did.
+4. Restart Switchboard. New organizations bootstrap with the new key, and the reader sweep moves billing-managed `READ` rows from the old did to the new did. From this restart the old key never sets up a new organization: `BillingIndex` records the last operation it anchored (its cutoff) and ignores any later `BOOTSTRAP` or re-anchor it signs (ADR 0019).
+5. [Re-anchor every organization](#re-anchor-an-organization) to the new key.
+6. Remove the old did from `BILLING_SIGNER_PREVIOUS_DIDS` once both checks below pass, and restart every replica.
 
 **Restart every replica together.** If several Switchboard replicas share the read-model store, stop them all, give each the same `BILLING_SIGNER_PRIVATE_KEY` (or key file) and the same `BILLING_SIGNER_PREVIOUS_DIDS`, then start them. Do not roll the change one replica at a time. `BillingIndex` keeps one trusted-signer table in the shared store, written by whichever replica started last. A replica whose own trusted set differs from that table refuses every organization with `UNAVAILABLE` ("Billing needs its signing key on this Switchboard. Ask the operator.") until all replicas run the same key configuration.
 
@@ -164,15 +166,45 @@ Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
 
   Compare `grantedBy` with the old did in lowercase. If rows remain, keep the did listed, let more sweeps run, and recheck.
 
-- **Workspace trust.** Keep the old did listed for as long as any organization bootstrapped with that key stays in use. Removing it hides those organizations (Billing answers `unconfigured`), because Billing cannot yet re-anchor an existing Billing workspace on a new key.
+- **Workspace trust.** Keep the old did listed until you have re-anchored every organization that key set up. Removing it hides any organization you have not re-anchored (Billing answers `unconfigured`). An organization that is never re-anchored keeps working while the old did stays listed. To bring a hidden one back, list the did again, restart, and re-anchor it.
+
+#### Re-anchor an organization
+
+As a host operator listed in `ADMINS`, call this mutation on `/graphql/billing-api` (or `/graphql`) for each organization's app drive. `name` is the organization's name exactly as Billing shows it, as a confirmation:
+
+```graphql
+mutation Reanchor($driveId: String!) {
+  billingReanchorWorkspace(driveId: $driveId, input: { name: "Acme" }) {
+    workspace {
+      phase
+    }
+  }
+}
+```
+
+`billing-api` signs a `REANCHOR_WORKSPACE` with the current billing key on the workspace it already trusts for that drive. It never takes a workspace id from you. Running it again on an organization the current key already anchors changes nothing, so you can rerun it for every drive. It answers `FORBIDDEN` to anyone not listed in `ADMINS`, `INVALID_INPUT` on `name` for a name that does not match, and `INVALID_STATE` for a drive with no organization.
+
+Check the result in the read-model database before you drop the old did. Every organization's workspace should have a row for the new did:
+
+```sql
+select workspace_document_id, app_drive_id, ordinal
+from "BillingIndex".billing_reanchors
+where signer_did = '<new did>'
+order by ordinal;
+```
+
+A workspace the new key bootstrapped needs no re-anchor and has no row here.
+
+**Never bootstrap a drive that had an organization.** If Billing shows **Bootstrap** for a drive whose organization was set up with an earlier key, re-anchor it instead. This happens after the read-model store is rebuilt from nothing (the cutoffs are lost), or for an organization set up just before the rotation that the index had not processed yet. When Billing trusts no workspace for the drive, the mutation also looks at workspaces an earlier listed key anchored, whatever their cutoff, and still checks the document and the name.
 
 ### Respond to a billing key leak
 
 1. Rotate the billing key at once and destroy every copy of the leaked key.
 2. Assess exposure while the leaked did stays in `BILLING_SIGNER_PREVIOUS_DIDS`:
    - A holder of the leaked key **cannot** take over an organization that already has a Billing workspace. The earliest workspace wins by the reactor-assigned `ordinal`, not by any timestamp in the signed input, so a forgery always sorts later. They also cannot retire, edit, or read the real workspace, because that requires write access on an ownerless protected document and v2 signatures bind the document id.
-   - A holder of the leaked key **can** sign a `BOOTSTRAP` for an app drive that has no workspace yet. `billing-api` still refuses the candidate unless it is a protected, ownerless `billing/workspace` with zero grants whose only parent is a protected, ownerless, ungranted ledger drive with no parent. Treat any unexpected candidate as hostile.
-3. Inspect candidates signed by the leaked did in the read-model database (schema `BillingIndex`):
+   - Once rotated out, the leaked key **cannot** set up a new organization either: `BillingIndex` ignores every `BOOTSTRAP` and re-anchor it signs after its cutoff (ADR 0019).
+   - Before the rotation, a holder of the leaked key **could** sign a `BOOTSTRAP` for an app drive that had no workspace yet. `billing-api` still refuses the candidate unless it is a protected, ownerless `billing/workspace` with zero grants whose only parent is a protected, ownerless, ungranted ledger drive with no parent. Treat any unexpected candidate as hostile.
+3. Inspect candidates signed by the leaked did in the read-model database (schema `BillingIndex`). Rows with an `ordinal` above the did's cutoff (`select cutoff_ordinal from "BillingIndex".billing_index_signer_cutoff where did = '<leaked did>'`) count for nothing:
 
    ```sql
    select workspace_document_id, app_drive_id, ordinal
@@ -182,7 +214,8 @@ Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
    ```
 
 4. Compare the rows with the organizations you bootstrapped. Delete any hostile workspace document as a host operator. Its rows leave `BillingIndex` when the deletion operation arrives.
-5. Remove the leaked did from `BILLING_SIGNER_PREVIOUS_DIDS` once no organization you run depends on it.
+5. [Re-anchor every organization](#re-anchor-an-organization) you run to the new key.
+6. Remove the leaked did from `BILLING_SIGNER_PREVIOUS_DIDS` and restart every replica. From then on the leaked key counts for nothing.
 
 ### Rebuild the billing index
 
@@ -214,6 +247,8 @@ Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
      inspectionRerunProcessor(processorId: $id, clear: true, fromOrdinal: 0)
    }
    ```
+
+   `clear: true` keeps each earlier billing key's cutoff (ADR 0019), so the rebuilt index trusts what it trusted before. Dropping the read-model tables or deleting the read-model store loses the cutoffs: earlier keys then vouch for nothing until you [re-anchor](#re-anchor-an-organization) their organizations.
 
 4. Query `inspection { processors { processorId status lastOrdinal lastError } }` to confirm catch-up. If any other `BillingIndex` processor sharing the `BillingIndex` namespace entered an error state, call `inspectionRetryProcessor(processorId: $id)` on `/graphql/inspection-admin`.
 5. Set both `INSPECTION_ENABLED=false` and `INSPECTION_ADMIN_ENABLED=false` (or unset `INSPECTION_ADMIN_ENABLED`) and restart Switchboard.
@@ -303,7 +338,7 @@ Administrators see a read-only **Changes** list (**directory history**) built by
 | Switchboard host identity and keys                                                                               | `.ph/`           | `PH_USER_DATA_DIR` moves the `.ph` root               | Dedicated service identity (`PH_RENOWN_PRIVATE_KEY` or persistent `.ph/`)         |
 
 - **Back up the reactor store.** All primary Billing state lives in documents inside the reactor store, along with Switchboard's document permission and protection tables.
-- **Read-model resets do not lose billing state.** Clearing the read-model store (for example deleting `.ph/read-storage` or dropping read-model tables and rebuilding `BillingIndex`) does not lose the directory, policies, or published invoices. `BillingIndex` rebuilds from the reactor store, and `billing-api` reconciles app-drive and invoice `READ` grants on setup and during the reader sweep.
+- **Read-model resets do not lose billing state.** Clearing the read-model store (for example deleting `.ph/read-storage` or dropping read-model tables and rebuilding `BillingIndex`) does not lose the directory, policies, or published invoices. `BillingIndex` rebuilds from the reactor store, and `billing-api` reconciles app-drive and invoice `READ` grants on setup and during the reader sweep. After a key rotation it also loses the earlier keys' cutoffs, so [re-anchor](#re-anchor-an-organization) every organization an earlier key set up (ADR 0019).
 - **Do not run `ph run switchboard reset` on a PGlite host with real data.** That command deletes both local PGlite folders, including `.ph/reactor-storage`. It refuses Postgres stores.
 - **Set both Postgres URLs together.** `DATABASE_URL` moves only the read-model store, leaving documents in `.ph/reactor-storage`. Set `PH_REACTOR_DATABASE_URL` alongside `DATABASE_URL`, or set `PH_SWITCHBOARD_DATABASE_URL` for both.
 

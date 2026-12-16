@@ -1,8 +1,9 @@
 /**
  * The billing signing key K (design 07 A12): a Renown did:key keypair that
  * only billing-api signs with, separate from the Switchboard host key.
- * billing-api signs BOOTSTRAP and RETIRE_WORKSPACE with it; BillingIndex
- * trusts only operations signed by it.
+ * billing-api signs BOOTSTRAP, RETIRE_WORKSPACE and REANCHOR_WORKSPACE with
+ * it; BillingIndex trusts only operations signed by it, and by earlier keys
+ * up to their cutoff (ADR 0019).
  *
  * Server only. Never import this file from Connect, editors or a browser
  * bundle: it reads the key from the environment or the file system.
@@ -30,7 +31,10 @@ import path from "node:path";
 export const BILLING_SIGNER_ENV = "BILLING_SIGNER_PRIVATE_KEY";
 /** Key file path, relative to the working directory. */
 export const BILLING_SIGNER_PATH_ENV = "BILLING_SIGNER_KEYPAIR";
-/** Comma-separated dids of earlier billing keys, still trusted by the index. */
+/**
+ * Comma-separated dids of earlier billing keys. The index trusts them only
+ * for what they anchored before they stopped being current (ADR 0019).
+ */
 export const BILLING_SIGNER_PREVIOUS_ENV = "BILLING_SIGNER_PREVIOUS_DIDS";
 export const DEFAULT_BILLING_SIGNER_PATH = ".billing/signer-keypair.json";
 const HOST_KEY_ENV = "PH_RENOWN_PRIVATE_KEY";

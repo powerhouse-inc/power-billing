@@ -1,6 +1,7 @@
 /**
- * Setup: bootstrap the organization once, and retire the loser of a
- * duplicate bootstrap race (design 07 D2).
+ * Setup: bootstrap the organization once, retire the loser of a duplicate
+ * bootstrap race (design 07 D2), and re-anchor the workspace to the current
+ * billing key (ADR 0019).
  */
 import { ph } from "document-model";
 import { billingWorkspaceModel } from "../definition.js";
@@ -41,8 +42,24 @@ export const RetireWorkspaceInput = ph.input({
   },
 });
 
+/**
+ * ADR 0019. billing-api signs it with the current billing key, so the
+ * BillingIndex trusts the workspace once an earlier key is dropped. It names
+ * the workspace's own app drive and ledger, which the index records.
+ */
+export const ReanchorWorkspaceInput = ph.input({
+  fields: {
+    appDriveId: ph.PHID({ required: true }),
+    ledgerDriveId: ph.PHID({ required: true }),
+    /** The listed host operator who ran it (billing-api checks that). */
+    actor: ph.EthereumAddress({ required: true }),
+    at: ph.DateTime({ required: true }),
+  },
+});
+
 export const billingWorkspaceSetup = billingWorkspaceModel.module("setup", {
-  description: "Bootstrap the organization once; retire a duplicate.",
+  description:
+    "Bootstrap the organization once; retire a duplicate; re-anchor to the current billing key.",
   operations: ({ global }) => ({
     bootstrap: global({
       description:
@@ -108,6 +125,33 @@ export const billingWorkspaceSetup = billingWorkspaceModel.module("setup", {
         organization.retired = true;
         organization.retiredAt = input.at;
         organization.retiredReason = input.reason;
+      },
+    }),
+
+    reanchorWorkspace: global({
+      description:
+        "Anchor a live workspace to the current billing key; its state does not change.",
+      input: ReanchorWorkspaceInput,
+      errors: errorsOf("InvalidState", "InvalidInput"),
+      reduce(state, input, { errors }) {
+        const organization = assertLive(
+          state.organization,
+          errors.InvalidState,
+        );
+        if (input.appDriveId !== organization.appDriveId) {
+          fail(
+            errors.InvalidInput,
+            "This workspace belongs to another app drive.",
+            "appDriveId",
+          );
+        }
+        if (input.ledgerDriveId !== organization.ledgerDriveId) {
+          fail(
+            errors.InvalidInput,
+            "This workspace belongs to another ledger.",
+            "ledgerDriveId",
+          );
+        }
       },
     }),
   }),

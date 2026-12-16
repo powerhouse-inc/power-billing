@@ -424,6 +424,12 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
       kind: "found",
       workspace: { workspaceId: "ws-1", ledgerDriveId: "ledger-1" },
     });
+    // ADR 0019: the re-anchor lookup and check read the same index.
+    expect(
+      await port.findWorkspace(APP_DRIVE, [k.did], { includeRotated: true }),
+    ).toMatchObject({ kind: "found" });
+    expect(await port.anchoredBy("ws-1", k.did)).toBe(true);
+    expect(await port.anchoredBy("ws-1", "did:key:previous")).toBe(false);
     expect(calls).toEqual(
       expect.arrayContaining([
         "host.get(ws-1)",

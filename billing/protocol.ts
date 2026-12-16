@@ -228,6 +228,7 @@ export const COMMAND_TYPES = Object.keys({
   requestPolicyOff: true,
   confirmPolicyOff: true,
   cancelPolicyOff: true,
+  reanchorWorkspace: true,
 } satisfies Record<CommandType, true>) as CommandType[];
 
 export type BillingRequestBody = {
@@ -357,6 +358,7 @@ export const COMMAND_INPUT_SHAPES: Record<CommandType, InputShape> = {
   },
   confirmPolicyOff: { requestId: true },
   cancelPolicyOff: { requestId: true },
+  reanchorWorkspace: { name: true },
 };
 
 /** `value` with only the fields `shape` declares (lists item by item). */
@@ -1065,6 +1067,16 @@ export type Command =
    * (`NOT_FOUND` otherwise). Does not move `directory.revision`.
    */
   | { type: "cancelPolicyOff"; requestId: string }
+  /**
+   * Added 2026-12-16 (ADR 0019). Listed host operator only. Anchors the
+   * drive's organization to the current billing key with a re-anchor signed
+   * by that key, so an earlier key can be dropped from
+   * `BILLING_SIGNER_PREVIOUS_DIDS`. `name` must be the organization's name,
+   * as a confirmation (`INVALID_INPUT` on `name` otherwise). Changes nothing
+   * when the workspace is already anchored to the current key.
+   * `INVALID_STATE` when the drive has no organization.
+   */
+  | { type: "reanchorWorkspace"; name: string }
   /**
    * Added 2026-12-16 (07i, A11). Administrator only: the directory's change
    * history, newest first, `limit` entries (default 50, 1–200) older than

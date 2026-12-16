@@ -35,6 +35,7 @@ import {
   type BillingDocuments,
   type BillingRequest,
   type WorkspaceAction,
+  type WorkspaceLookup,
   type WorkspaceRef,
   type WorkspaceState,
 } from "./documents.js";
@@ -734,9 +735,10 @@ export function createBillingApi(
   }
 
   /**
-   * `action` signed with K for `documentId` (design 07 A12). Only BOOTSTRAP
-   * and RETIRE_WORKSPACE, and only for a workspace this process created or
-   * the lookup accepted; never for an id taken from input.
+   * `action` signed with K for `documentId` (design 07 A12). Only BOOTSTRAP,
+   * RETIRE_WORKSPACE and REANCHOR_WORKSPACE (ADR 0019), and only for a
+   * workspace this process created or the lookup accepted; never for an id
+   * taken from input.
    */
   async function signWithK<A extends WorkspaceAction>(
     action: A,
@@ -842,26 +844,34 @@ export function createBillingApi(
         knownWorkspaces.delete(appDriveId);
         return null;
       case "unavailable": {
-        if (lookup.reason === "SIGNER_MISSING") {
-          fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
-        }
-        if (lookup.reason === "WORKSPACE_UNSAFE") {
-          options.onUnexpected?.(
-            new Error(
-              `WORKSPACE_UNSAFE: workspace ${lookup.workspaceId} of drive ${appDriveId}: ${lookup.detail}.`,
-            ),
-          );
-          fail("UNAVAILABLE", workspaceUnsafe(lookup.detail));
-        }
-        if (lookup.reason === "INDEX_CATCHING_UP") {
-          fail(
-            "UNAVAILABLE",
-            "The billing workspace index is catching up. Try again shortly.",
-          );
-        }
+        failUnlessNotReady(lookup, appDriveId);
         if (cached && lagging) return { ref: cached.ref, fromCache: true };
         fail("UNAVAILABLE", INDEX_NOT_READY);
       }
+    }
+  }
+
+  /** Fails for every unavailable lookup but INDEX_NOT_READY, which callers decide. */
+  function failUnlessNotReady(
+    lookup: Extract<WorkspaceLookup, { kind: "unavailable" }>,
+    appDriveId: string,
+  ): void {
+    if (lookup.reason === "SIGNER_MISSING") {
+      fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
+    }
+    if (lookup.reason === "WORKSPACE_UNSAFE") {
+      options.onUnexpected?.(
+        new Error(
+          `WORKSPACE_UNSAFE: workspace ${lookup.workspaceId} of drive ${appDriveId}: ${lookup.detail}.`,
+        ),
+      );
+      fail("UNAVAILABLE", workspaceUnsafe(lookup.detail));
+    }
+    if (lookup.reason === "INDEX_CATCHING_UP") {
+      fail(
+        "UNAVAILABLE",
+        "The billing workspace index is catching up. Try again shortly.",
+      );
     }
   }
 
@@ -971,6 +981,8 @@ export function createBillingApi(
     switch (command.type) {
       case "bootstrap":
         return bootstrap(caller, command, request);
+      case "reanchorWorkspace":
+        return reanchorWorkspace(caller, command, request);
       case "saveDirectory":
         return withDriveLock(caller.driveId, () =>
           saveDirectory(caller, command.directory, request),
@@ -1251,6 +1263,77 @@ export function createBillingApi(
           caller.driveId,
           loaded.state,
           viewerOf(caller, loaded.state),
+          caller.hostAdmin,
+        ),
+      };
+    });
+  }
+
+  /**
+   * ADR 0019: anchors the drive's organization to the current billing key K
+   * with a K-signed REANCHOR_WORKSPACE, so an earlier key can be dropped.
+   * Listed host operators only. The workspace is the one the lookup trusts,
+   * never an id from input. Only when none is trusted does it look among an
+   * earlier key's workspaces whatever their cutoff, for a cutoff that was
+   * lost; the document check still applies, and the operator names the
+   * organization to confirm.
+   */
+  async function reanchorWorkspace(
+    caller: Caller,
+    command: Extract<Command, { type: "reanchorWorkspace" }>,
+    request: BillingRequest,
+  ): Promise<CommandOutput> {
+    if (!caller.hostAdmin) {
+      fail(
+        "FORBIDDEN",
+        "Only a listed Switchboard operator can re-anchor an organization.",
+      );
+    }
+    return withDriveLock(caller.driveId, async () => {
+      const { marker, managed } = await granter();
+      let lookup = await documents.findWorkspace(caller.driveId, managed);
+      if (lookup.kind === "none") {
+        lookup = await documents.findWorkspace(caller.driveId, managed, {
+          includeRotated: true,
+        });
+      }
+      if (lookup.kind === "unavailable") {
+        failUnlessNotReady(lookup, caller.driveId);
+        fail("UNAVAILABLE", INDEX_NOT_READY);
+      }
+      if (lookup.kind === "none") {
+        fail("INVALID_STATE", "Billing is not set up for this drive yet.");
+      }
+      const ref = lookup.workspace;
+      const state = await documents.readWorkspace(ref.workspaceId, request);
+      // The lookup checked the document: live, this drive's, this ledger's.
+      if (state.organization?.name !== command.name) {
+        fail(
+          "INVALID_INPUT",
+          "Enter the organization's name exactly as Billing shows it.",
+          "name",
+        );
+      }
+      if (!(await documents.anchoredBy(ref.workspaceId, marker))) {
+        const action = await signWithK(
+          BillingWorkspace.actions.reanchorWorkspace({
+            appDriveId: caller.driveId,
+            ledgerDriveId: ref.ledgerDriveId,
+            actor: caller.address,
+            at: now().toISOString(),
+          }),
+          ref.workspaceId,
+        );
+        assertActionsApplied(
+          await documents.dispatchWorkspace(ref.workspaceId, [action], request),
+          1,
+        );
+      }
+      return {
+        workspace: workspaceView(
+          caller.driveId,
+          state,
+          viewerOf(caller, state),
           caller.hostAdmin,
         ),
       };
