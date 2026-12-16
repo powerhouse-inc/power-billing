@@ -13,10 +13,12 @@ import {
   type EvidenceKind,
   type InvoiceSnapshot,
   type Member,
+  type OrganizationBillingDetails,
   type Policies,
   type Role,
   type ClosureReason,
 } from "../../billing/protocol.js";
+import { validateOrganizationBillingDetails } from "../../billing/organizationBillingDetails.js";
 import {
   HISTORY_LIMIT_DEFAULT,
   HISTORY_LIMIT_MAX,
@@ -538,6 +540,7 @@ const TYPES = [
   "payAgain",
   "closePayment",
   "setPolicies",
+  "setBillingDetails",
   "directoryHistory",
   "requestPolicyOff",
   "confirmPolicyOff",
@@ -565,6 +568,64 @@ export function policies(value: unknown, field = "policies"): Policies {
       `${field}.adminRoleChangesNeedAnotherAdmin`,
     ),
   };
+}
+
+function optionalRawString(
+  value: unknown,
+  field: string,
+): string | null | undefined {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== "string") invalid(field, `${field} must be text.`);
+  return value;
+}
+
+/** Shared organization billing details (ADR 0022). */
+export function organizationBillingDetails(
+  value: unknown,
+  field = "billingDetails",
+): OrganizationBillingDetails {
+  const input = record(value, field);
+  const rawAddress =
+    input.address === undefined || input.address === null
+      ? null
+      : (() => {
+          const addr = record(input.address, `${field}.address`);
+          return {
+            streetAddress: optionalRawString(
+              addr.streetAddress,
+              `${field}.address.streetAddress`,
+            ),
+            extendedAddress: optionalRawString(
+              addr.extendedAddress,
+              `${field}.address.extendedAddress`,
+            ),
+            city: optionalRawString(addr.city, `${field}.address.city`),
+            stateProvince: optionalRawString(
+              addr.stateProvince,
+              `${field}.address.stateProvince`,
+            ),
+            postalCode: optionalRawString(
+              addr.postalCode,
+              `${field}.address.postalCode`,
+            ),
+            country: optionalRawString(
+              addr.country,
+              `${field}.address.country`,
+            ),
+          };
+        })();
+  const checked = validateOrganizationBillingDetails({
+    legalName: optionalRawString(input.legalName, `${field}.legalName`),
+    taxId: optionalRawString(input.taxId, `${field}.taxId`),
+    corpRegId: optionalRawString(input.corpRegId, `${field}.corpRegId`),
+    address: rawAddress,
+    email: optionalRawString(input.email, `${field}.email`),
+    tel: optionalRawString(input.tel, `${field}.tel`),
+  });
+  if (!checked.ok) {
+    invalid(`${field}.${checked.issue.field}`, checked.issue.message);
+  }
+  return checked.value;
 }
 
 /** A directory history page request (07i): an entry id, and 1–200 entries. */
@@ -728,6 +789,15 @@ export function parseCommand(value: unknown): Command {
         type,
         revision: input.revision as number,
         policies: policies(input.policies),
+      };
+    case "setBillingDetails":
+      if (!Number.isInteger(input.revision) || (input.revision as number) < 0) {
+        invalid("revision", "revision must be a whole number.");
+      }
+      return {
+        type,
+        revision: input.revision as number,
+        billingDetails: organizationBillingDetails(input.billingDetails),
       };
     case "directoryHistory":
       return { type, ...historyPaging(input) };

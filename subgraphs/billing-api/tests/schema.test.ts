@@ -305,6 +305,7 @@ describe("billing-api schema", () => {
         "BillingApiDirectory.revision",
         "BillingApiDirectoryHistoryInput.limit",
         "BillingApiDirectoryInput.revision",
+        "BillingApiSetBillingDetailsInput.revision",
         "BillingApiSetPoliciesInput.revision",
         "BillingApiSubmissionDetail.round",
         "BillingApiSubmissionSummary.round",

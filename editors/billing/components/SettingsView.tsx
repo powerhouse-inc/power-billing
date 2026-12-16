@@ -4,6 +4,7 @@ import { Building2, Clock3, RefreshCw, ShieldCheck } from "lucide-react";
 import type {
   Directory,
   DirectoryHistoryPage,
+  OrganizationBillingDetails,
   Policies,
   PolicyTurnOff,
   Workspace,
@@ -18,6 +19,7 @@ import {
 import { shortAddress } from "../vocabulary.js";
 import { AccessView } from "./AccessView.js";
 import type { AccessTab } from "./AccessView.js";
+import { OrganizationBillingDetailsPanel } from "./OrganizationBillingDetailsPanel.js";
 import { ReadOnlyPoliciesPanel } from "./PoliciesPanel.js";
 import { Button, Segment } from "./Primitives.js";
 
@@ -35,6 +37,7 @@ export function SettingsView({
   privateSettings,
   onCommitDirectory,
   onSetPolicies,
+  onSetBillingDetails,
   onRequestPolicyOff,
   onConfirmPolicyOff,
   onCancelPolicyOff,
@@ -52,6 +55,10 @@ export function SettingsView({
   privateSettings: ReactNode;
   onCommitDirectory: (next: Directory) => Promise<void>;
   onSetPolicies?: (revision: number, next: Policies) => Promise<void>;
+  onSetBillingDetails?: (
+    revision: number,
+    next: OrganizationBillingDetails,
+  ) => Promise<void>;
   onRequestPolicyOff?: (turnOff: PolicyTurnOff) => Promise<void>;
   onConfirmPolicyOff?: (requestId: string) => Promise<void>;
   onCancelPolicyOff?: (requestId: string) => Promise<void>;
@@ -71,6 +78,17 @@ export function SettingsView({
 }) {
   const hasDirectory = Boolean(workspace?.directory);
   const isFormerMember = Boolean(workspace?.me.former);
+  const isMember = Boolean(
+    workspace && workspace.organization && workspace.me.roles.length > 0,
+  );
+  const isAdminWithoutContributor = Boolean(
+    workspace?.me.roles.includes("admin") &&
+    !workspace.me.roles.includes("contributor"),
+  );
+  const canEditBillingDetails =
+    hasDirectory &&
+    hasWorkspaceAbility(workspace, "setBillingDetails") &&
+    Boolean(onSetBillingDetails);
   const policyRequest = workspace?.policyRequest ?? null;
   const policyRequestWaitingForMe = hasPendingPolicyRequestForAdmin(workspace);
   const canManagePolicies =
@@ -207,6 +225,11 @@ export function SettingsView({
               Choose where new drafts are saved. Existing drafts stay where they
               were created. Download any draft as a .phd file to keep a backup.
             </p>
+            {isAdminWithoutContributor ? (
+              <p className="bl-callout" data-tone="slate" role="note">
+                Add yourself as a Contributor to create your own invoices.
+              </p>
+            ) : null}
             <div>{privateSettings}</div>
           </section>
         </div>
@@ -275,6 +298,15 @@ export function SettingsView({
               drive. Roles are enforced on the server for every request.
             </div>
           </section>
+
+          {isMember ? (
+            <OrganizationBillingDetailsPanel
+              billingDetails={workspace?.billingDetails ?? null}
+              revision={workspace?.directory?.revision ?? null}
+              canEdit={canEditBillingDetails}
+              onSave={onSetBillingDetails}
+            />
+          ) : null}
 
           {workspace?.policies ? (
             <ReadOnlyPoliciesPanel

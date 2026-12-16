@@ -125,6 +125,37 @@ export const PolicyRequest = ph.object("PolicyRequest", {
   },
 });
 
+export const OrganizationBillingAddress = ph.object(
+  "OrganizationBillingAddress",
+  {
+    fields: {
+      streetAddress: ph.String(),
+      extendedAddress: ph.String(),
+      city: ph.String(),
+      stateProvince: ph.String(),
+      postalCode: ph.String(),
+      country: ph.String(),
+    },
+  },
+);
+
+/** ADR 0022: the organization's shared billing details for invoice prefill. */
+export const OrganizationBillingDetails = ph.object(
+  "OrganizationBillingDetails",
+  {
+    fields: {
+      legalName: ph.String({ required: true }),
+      taxId: ph.String(),
+      corpRegId: ph.String(),
+      address: ph.ref(OrganizationBillingAddress),
+      email: ph.String(),
+      tel: ph.String(),
+      updatedAt: ph.DateTime(),
+      updatedBy: ph.EthereumAddress(),
+    },
+  },
+);
+
 export const SubmissionSummary = ph.object("SubmissionSummary", {
   fields: {
     invoiceNo: ph.String({ required: true }),
@@ -259,6 +290,8 @@ export const billingWorkspaceModel = defineDocumentModel({
           policies: ph.ref(Policies, { required: true }),
           /** ADR 0013: the open request to turn policies off, if any. */
           policyRequest: ph.ref(PolicyRequest),
+          /** ADR 0022: the organization's shared billing details (bill-to party). */
+          billingDetails: ph.ref(OrganizationBillingDetails),
           submissions: ph.list(ph.ref(SubmissionRecord, { required: true }), {
             required: true,
           }),
@@ -275,6 +308,7 @@ export const billingWorkspaceModel = defineDocumentModel({
           updatedBy: null,
         },
         policyRequest: null,
+        billingDetails: null,
         submissions: [],
       },
     },

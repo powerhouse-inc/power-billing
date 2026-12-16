@@ -81,6 +81,193 @@ describe("SettingsView", () => {
     expect(tree.container.textContent).not.toContain("People and access");
     expect(tree.container.textContent).not.toContain("Organization workspace");
   });
+
+  it("shows the admin-not-contributor note on Private workspace only for an administrator without Contributor", () => {
+    const adminOnly: Workspace = makeWorkspace({
+      me: { address: ME, name: "Ada", roles: ["admin"], canBootstrap: false },
+      directory: {
+        name: "Acme",
+        members: [{ address: ME, name: "Ada", roles: ["admin"] }],
+        active: true,
+        revision: 2,
+      },
+      can: [
+        "saveDirectory",
+        "setPolicies",
+        "setBillingDetails",
+        "directoryHistory",
+      ],
+    });
+    const adminTree = mountSettings(adminOnly);
+    const privateTab = findButton(adminTree, "Private workspace", true);
+    expect(privateTab).not.toBeNull();
+    act(() => privateTab?.click());
+    expect(adminTree.container.textContent).toContain(
+      "Add yourself as a Contributor to create your own invoices.",
+    );
+    adminTree.unmount();
+
+    const adminAndContributor: Workspace = makeWorkspace({
+      me: {
+        address: ME,
+        name: "Ada",
+        roles: ["admin", "contributor"],
+        canBootstrap: false,
+      },
+      directory: {
+        name: "Acme",
+        members: [
+          { address: ME, name: "Ada", roles: ["admin", "contributor"] },
+        ],
+        active: true,
+        revision: 2,
+      },
+      can: [
+        "saveDirectory",
+        "setPolicies",
+        "setBillingDetails",
+        "directoryHistory",
+      ],
+    });
+    const bothTree = mountSettings(adminAndContributor);
+    const bothPrivateTab = findButton(bothTree, "Private workspace", true);
+    act(() => bothPrivateTab?.click());
+    expect(bothTree.container.textContent).not.toContain(
+      "Add yourself as a Contributor to create your own invoices.",
+    );
+    bothTree.unmount();
+
+    const contributorTree = mountSettings(workspace(["contributor"]));
+    expect(contributorTree.container.textContent).not.toContain(
+      "Add yourself as a Contributor to create your own invoices.",
+    );
+  });
+
+  it("shows organization billing details read-only to non-admin members and hides them from former members", () => {
+    const details = {
+      legalName: "Acme Foundation AG",
+      taxId: "CHE-123.456.789",
+      corpRegId: "CH-020.3.123.456-7",
+      address: {
+        streetAddress: "Bahnhofstrasse 10",
+        extendedAddress: "Floor 3",
+        city: "Zurich",
+        stateProvince: "ZH",
+        postalCode: "8001",
+        country: "CH",
+      },
+      email: "billing@acme.example",
+      tel: "+41 44 555 0100",
+    };
+
+    const reviewerTree = mountSettings({
+      ...workspace(["reviewer"]),
+      billingDetails: details,
+    });
+    const reviewerText = reviewerTree.container.textContent;
+    expect(reviewerText).toContain("Billing details");
+    expect(reviewerText).toContain("Acme Foundation AG");
+    expect(reviewerText).toContain("CHE-123.456.789");
+    expect(reviewerText).toContain("CH-020.3.123.456-7");
+    expect(reviewerText).toContain("Bahnhofstrasse 10");
+    expect(reviewerText).toContain("billing@acme.example");
+    expect(reviewerText).toContain("+41 44 555 0100");
+    expect(
+      reviewerTree.container.findOne((el) => el.tagName === "INPUT"),
+    ).toBeNull();
+    expect(findButton(reviewerTree, "Save billing details")).toBeNull();
+    reviewerTree.unmount();
+
+    const formerBase = workspace([]);
+    const formerTree = mountSettings({
+      ...formerBase,
+      organization: null,
+      billingDetails: null,
+      me: { ...formerBase.me, former: true },
+    });
+    expect(formerTree.container.textContent).not.toContain("Billing details");
+  });
+
+  it("lets an administrator edit and save organization billing details under Settings -> Organization", async () => {
+    const onSetBillingDetails = vi.fn(() => Promise.resolve());
+    const adminWs: Workspace = makeWorkspace({
+      me: { address: ME, name: "Ada", roles: ["admin"], canBootstrap: false },
+      directory: {
+        name: "Acme",
+        members: [{ address: ME, name: "Ada", roles: ["admin"] }],
+        active: true,
+        revision: 4,
+      },
+      billingDetails: null,
+      can: [
+        "saveDirectory",
+        "setPolicies",
+        "setBillingDetails",
+        "directoryHistory",
+      ],
+    });
+    const tree = mount(
+      <SettingsView
+        workspace={adminWs}
+        address={ME}
+        displayName="Ada"
+        endpointUrl={ORG_ENDPOINT}
+        privateSettings={<div data-testid="private" />}
+        onCommitDirectory={vi.fn(() => Promise.resolve())}
+        onSetBillingDetails={onSetBillingDetails}
+        onRefresh={vi.fn()}
+      />,
+    );
+    const orgTab = findButton(tree, "Organization", true);
+    expect(orgTab).not.toBeNull();
+    act(() => orgTab?.click());
+
+    const legalNameInput = tree.container.findOne(
+      (el) => el.tagName === "INPUT" && el.id.endsWith("-legalName"),
+    );
+    const taxIdInput = tree.container.findOne(
+      (el) => el.tagName === "INPUT" && el.id.endsWith("-taxId"),
+    );
+    const emailInput = tree.container.findOne(
+      (el) => el.tagName === "INPUT" && el.id.endsWith("-email"),
+    );
+    expect(legalNameInput).not.toBeNull();
+    expect(taxIdInput).not.toBeNull();
+    expect(emailInput).not.toBeNull();
+
+    const saveBtn = findButton(tree, "Save billing details");
+    expect(saveBtn).not.toBeNull();
+    // Blank legal name shows inline validation error and does not call onSetBillingDetails.
+    await act(async () => {
+      saveBtn?.click();
+      await Promise.resolve();
+    });
+    expect(onSetBillingDetails).not.toHaveBeenCalled();
+    expect(tree.container.textContent).toContain(
+      "Enter the organization's legal name.",
+    );
+
+    act(() => {
+      legalNameInput?.setInputValue("  Acme Foundation AG  ");
+      taxIdInput?.setInputValue("CHE-123");
+      emailInput?.setInputValue("billing@acme.example");
+    });
+
+    await act(async () => {
+      saveBtn?.click();
+      await Promise.resolve();
+    });
+
+    expect(onSetBillingDetails).toHaveBeenCalledWith(4, {
+      legalName: "Acme Foundation AG",
+      taxId: "CHE-123",
+      corpRegId: null,
+      address: null,
+      email: "billing@acme.example",
+      tel: null,
+    });
+    expect(tree.container.textContent).toContain("Billing details saved.");
+  });
 });
 
 describe("design tokens in private.css and billing.css", () => {

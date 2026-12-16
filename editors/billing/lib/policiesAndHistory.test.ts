@@ -418,4 +418,16 @@ describe("policiesAndHistory helpers", () => {
       ),
     ).toContain("Add another administrator first.");
   });
+
+  it("formats a billingDetailsUpdated history entry with plain field labels", () => {
+    expect(
+      historyChange(ALICE, {
+        kind: "billingDetailsUpdated",
+        fields: ["legalName", "taxId", "address.country", "email"],
+      }),
+    ).toEqual({
+      text: "Updated organization billing details (legal name, tax ID, country, billing email)",
+      badge: { label: "Billing details", tone: "slate" },
+    });
+  });
 });

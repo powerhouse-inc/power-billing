@@ -11,6 +11,7 @@ import {
   type HistoryEntry,
   type HistoryKind,
   type Member,
+  type OrganizationBillingDetails,
   type PaymentProblemAction,
   type PolicyRequest,
   type Role,
@@ -523,7 +524,36 @@ export function workspaceView(
         : null,
     // ADR 0013: whoever reads the policies reads the request to turn some off.
     policyRequest: organization && ws && member ? policyRequestView(ws) : null,
+    // ADR 0022: every current member reads the organization's billing details;
+    // former members and non-members receive null.
+    billingDetails:
+      organization && ws && member ? billingDetailsView(ws) : null,
     can: organization && ws ? workspaceAbilities(viewer, ws) : [],
+  };
+}
+
+/** The organization's shared billing details (ADR 0022), or null. */
+function billingDetailsView(
+  ws: WorkspaceState,
+): OrganizationBillingDetails | null {
+  const details = ws.billingDetails ?? null;
+  if (!details) return null;
+  return {
+    legalName: details.legalName,
+    taxId: details.taxId ?? null,
+    corpRegId: details.corpRegId ?? null,
+    address: details.address
+      ? {
+          streetAddress: details.address.streetAddress ?? null,
+          extendedAddress: details.address.extendedAddress ?? null,
+          city: details.address.city ?? null,
+          stateProvince: details.address.stateProvince ?? null,
+          postalCode: details.address.postalCode ?? null,
+          country: details.address.country ?? null,
+        }
+      : null,
+    email: details.email ?? null,
+    tel: details.tel ?? null,
   };
 }
 
@@ -559,6 +589,7 @@ function workspaceAbilities(
   const out: WorkspaceAbility[] = [
     "saveDirectory",
     "setPolicies",
+    "setBillingDetails",
     "directoryHistory",
   ];
   if (!ws.policies.adminRoleChangesNeedAnotherAdmin) out.push("changeOwnRoles");

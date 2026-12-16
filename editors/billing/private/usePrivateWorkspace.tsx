@@ -60,6 +60,7 @@ import {
   setDraftDestination,
 } from "./workspace.js";
 import type {
+  CreatePrivateDraftOptions,
   DraftLocation,
   PrivateStoragePort,
   PrivateWorkspaceView,
@@ -74,7 +75,7 @@ export interface PrivateWorkspace {
   /** Why the private workspace is closed, or null. When set, `drafts` is empty and `create` rejects. */
   error: string | null;
   /** Creates a new private draft where the contributor chose; resolves with its id. */
-  create: () => Promise<string>;
+  create: (options?: CreatePrivateDraftOptions) => Promise<string>;
   /** Where new drafts are saved, e.g. "This device" or "Personal Switchboard · alice.example". */
   sourceLabel: string;
   /** The connected personal Switchboard drive, or null (top-bar sync state). */
@@ -386,16 +387,19 @@ export function usePrivateWorkspace({
     };
   }, [view, driveId, port, registry, sync, sessionOwner]);
 
-  const create = useCallback(async () => {
-    if (!view) throw new Error("Your private workspace is still loading.");
-    if (view.kind === "refused") throw new Error(view.reason);
-    if (latestIdentity.current !== identityKey) {
-      throw new Error("The signed-in account changed. Try again.");
-    }
-    const id = await view.create();
-    refresh();
-    return id;
-  }, [view, identityKey]);
+  const create = useCallback(
+    async (options?: CreatePrivateDraftOptions) => {
+      if (!view) throw new Error("Your private workspace is still loading.");
+      if (view.kind === "refused") throw new Error(view.reason);
+      if (latestIdentity.current !== identityKey) {
+        throw new Error("The signed-in account changed. Try again.");
+      }
+      const id = await view.create(options);
+      refresh();
+      return id;
+    },
+    [view, identityKey],
+  );
 
   const recordSubmission = useCallback(
     async (link: DraftSubmissionLink) => {

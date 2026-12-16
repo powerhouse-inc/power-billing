@@ -17,4 +17,4 @@ export { PublishedInvoice } from "./PublishedInvoice.js";
 export type { PublishedInvoiceProps } from "./PublishedInvoice.js";
 export { usePrivateWorkspace } from "./usePrivateWorkspace.js";
 export type { PrivateWorkspace } from "./usePrivateWorkspace.js";
-export type { DraftLocation } from "./workspace.js";
+export type { CreatePrivateDraftOptions, DraftLocation } from "./workspace.js";

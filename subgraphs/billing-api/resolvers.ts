@@ -55,6 +55,8 @@ const COMMAND_DESCRIPTIONS: Record<CommandType, string> = {
     "Payment operator: returns a payment with a problem, or a closed one, to Accepted for another try.",
   closePayment: "Payment operator: closes a payment with a reason.",
   setPolicies: "Administrator: sets the organization's two policies.",
+  setBillingDetails:
+    "Administrator: sets the organization's shared billing details (ADR 0022).",
   directoryHistory:
     "Administrator: the directory's change history, newest first.",
   requestPolicyOff:

@@ -11,6 +11,17 @@ const COUNTRY_CODES = new Set(
   countries.filter((country) => country.cca2 !== "AQ").map((c) => c.cca2),
 );
 
+const COUNTRY_NAMES = new Map(
+  countries
+    .filter((country) => country.cca2 !== "AQ")
+    .map((c) => [c.cca2, c.name]),
+);
+
+/** Human-readable country name for an ISO 3166-1 alpha-2 code, or null. */
+export function countryNameFromCode(code: string): string | null {
+  return COUNTRY_NAMES.get(code) ?? null;
+}
+
 const SPECIAL_CASES: Record<string, string> = {
   uk: "GB",
   "united kingdom": "GB",

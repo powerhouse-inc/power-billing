@@ -768,6 +768,142 @@ describe("Billing Workspace directory: adminRoleChangesNeedAnotherAdmin (D10)", 
   });
 });
 
+describe("Billing Workspace directory: SET_BILLING_DETAILS", () => {
+  const DETAILS = {
+    legalName: "Acme Foundation AG",
+    taxId: "CHE-123.456.789",
+    corpRegId: "CH-020.3.123.456-7",
+    address: {
+      streetAddress: "Bahnhofstrasse 10",
+      extendedAddress: "Floor 3",
+      city: "Zurich",
+      stateProvince: "ZH",
+      postalCode: "8001",
+      country: "CH",
+    },
+    email: "billing@acme.example",
+    tel: "+41 44 555 0100",
+  };
+
+  const setBillingDetails = (
+    document: WorkspaceDocument,
+    overrides: Partial<{
+      expectedRevision: number;
+      legalName: string;
+      taxId: string | null;
+      corpRegId: string | null;
+      address: typeof DETAILS.address | null;
+      email: string | null;
+      tel: string | null;
+      actor: string;
+      minutes: number;
+    }> = {},
+  ) =>
+    actions.setBillingDetails({
+      expectedRevision:
+        overrides.expectedRevision ?? document.state.global.revision,
+      legalName: overrides.legalName ?? DETAILS.legalName,
+      taxId: "taxId" in overrides ? overrides.taxId : DETAILS.taxId,
+      corpRegId:
+        "corpRegId" in overrides ? overrides.corpRegId : DETAILS.corpRegId,
+      address: "address" in overrides ? overrides.address : DETAILS.address,
+      email: "email" in overrides ? overrides.email : DETAILS.email,
+      tel: "tel" in overrides ? overrides.tel : DETAILS.tel,
+      actor: overrides.actor ?? ADMIN,
+      at: at(overrides.minutes ?? 3),
+    });
+
+  it("starts null and lets an administrator save normalized billing details", () => {
+    const document = activeTeam();
+    expect(document.state.global.billingDetails).toBeNull();
+    const next = apply(
+      document,
+      setBillingDetails(document, {
+        legalName: "  Acme Foundation AG  ",
+        email: " billing@acme.example ",
+        tel: " ",
+      }),
+    );
+    expectApplied(next);
+    expect(next.state.global.revision).toBe(document.state.global.revision + 1);
+    expect(next.state.global.billingDetails).toStrictEqual({
+      ...DETAILS,
+      tel: null,
+      updatedAt: at(3),
+      updatedBy: ADMIN,
+    });
+  });
+
+  it("refuses before bootstrap", () => {
+    const document = utils.createDocument();
+    expectRefused(
+      apply(document, setBillingDetails(document, { expectedRevision: 0 })),
+      "INVALID_STATE",
+    );
+  });
+
+  it.each([
+    ["contributor", ALICE],
+    ["reviewer", BOB],
+    ["payments", CAROL],
+    ["stranger", DAVE],
+  ])("refuses a non-administrator (%s)", (_role, actor) => {
+    const document = activeTeam();
+    const next = apply(document, setBillingDetails(document, { actor }));
+    expectRefused(next, "FORBIDDEN");
+    expect(next.state.global.billingDetails).toBeNull();
+    expect(next.state.global.revision).toBe(document.state.global.revision);
+  });
+
+  it("refuses a stale revision", () => {
+    const document = activeTeam();
+    const first = setBillingDetails(document, { legalName: "First AG" });
+    const second = setBillingDetails(document, { legalName: "Second AG" });
+    const next = apply(document, first, second);
+    expectRefused(next, "STALE_REVISION");
+    expect(next.state.global.billingDetails?.legalName).toBe("First AG");
+  });
+
+  it("refuses invalid fields and rejects unknown two-letter country codes", () => {
+    const document = activeTeam();
+    expectRefused(
+      apply(document, setBillingDetails(document, { legalName: "   " })),
+      "INVALID_INPUT",
+      "billingDetails.legalName",
+    );
+    expectRefused(
+      apply(
+        document,
+        setBillingDetails(document, {
+          address: { ...DETAILS.address, country: "ZZ" },
+        }),
+      ),
+      "INVALID_INPUT",
+      "billingDetails.address.country",
+    );
+    expectRefused(
+      apply(
+        document,
+        setBillingDetails(document, {
+          address: { ...DETAILS.address, country: "Switzerland" },
+        }),
+      ),
+      "INVALID_INPUT",
+      "billingDetails.address.country",
+    );
+    expectRefused(
+      apply(document, setBillingDetails(document, { email: "a".repeat(255) })),
+      "INVALID_INPUT",
+      "billingDetails.email",
+    );
+    expectRefused(
+      apply(document, setBillingDetails(document, { email: "billing" })),
+      "INVALID_INPUT",
+      "billingDetails.email",
+    );
+  });
+});
+
 function lastMessage(document: WorkspaceDocument) {
   return document.operations.global.at(-1)?.error ?? "";
 }

@@ -12,6 +12,7 @@ import type {
   ContributorProfileIntermediaryBank,
   ContributorProfileWallet,
 } from "../../../billing/contributorProfile.js";
+import type { OrganizationBillingDetails } from "../../../billing/organizationBillingDetails.js";
 import type { ContributorProfileState } from "./contributor-profile-model.js";
 
 type InvoiceIssuer = InvoiceState["issuer"];
@@ -247,4 +248,60 @@ export function profilePrefillActions(
     out.push(invoiceActions.editInvoice({ currency }));
   }
   return out;
+}
+
+/**
+ * Turns the organization's shared billing details (ADR 0022) into an
+ * `editPayer` invoice action so a new private draft has its bill-to party
+ * ("To") prefilled through the same guarded write path as the private profile.
+ *
+ * Follows the issuer prefill's rule for the invoice model's single id per
+ * party: `taxId` takes precedence, falling back to `corpRegId`.
+ */
+export function organizationBillingDetailsToPayerActions(
+  details: OrganizationBillingDetails | null | undefined,
+): Action[] {
+  if (!details) return [];
+  const name = details.legalName.trim() || null;
+  const taxId = details.taxId?.trim() || null;
+  const corpRegId = details.corpRegId?.trim() || null;
+  const id = taxId ?? corpRegId ?? null;
+  const rawAddr = details.address;
+  const addr = rawAddr
+    ? {
+        streetAddress: rawAddr.streetAddress?.trim() || null,
+        extendedAddress: rawAddr.extendedAddress?.trim() || null,
+        city: rawAddr.city?.trim() || null,
+        postalCode: rawAddr.postalCode?.trim() || null,
+        stateProvince: rawAddr.stateProvince?.trim() || null,
+        country: rawAddr.country?.trim() || null,
+      }
+    : null;
+  const nonEmptyAddr =
+    addr && Object.values(addr).some((value) => value !== null) ? addr : null;
+  const email = details.email?.trim() || null;
+  const tel = details.tel?.trim() || null;
+  const hasContact = email !== null || tel !== null;
+  if (name === null && id === null && nonEmptyAddr === null && !hasContact) {
+    return [];
+  }
+  return [
+    invoiceActions.editPayer({
+      ...(id !== null ? { id } : {}),
+      ...(name !== null ? { name } : {}),
+      ...(nonEmptyAddr
+        ? {
+            streetAddress: nonEmptyAddr.streetAddress,
+            extendedAddress: nonEmptyAddr.extendedAddress,
+            city: nonEmptyAddr.city,
+            postalCode: nonEmptyAddr.postalCode,
+            stateProvince: nonEmptyAddr.stateProvince,
+            ...(nonEmptyAddr.country !== null
+              ? { country: nonEmptyAddr.country }
+              : {}),
+          }
+        : {}),
+      ...(hasContact ? { email, tel } : {}),
+    }),
+  ];
 }

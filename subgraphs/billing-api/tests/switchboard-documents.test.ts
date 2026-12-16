@@ -938,6 +938,7 @@ describe("Switchboard adapter: readers (07e)", () => {
         "REQUEST_POLICY_OFF",
         "CONFIRM_POLICY_OFF",
         "CANCEL_POLICY_OFF",
+        "SET_BILLING_DETAILS",
       ],
     });
     expect(calls.filter((call) => call.startsWith("getOperations "))).toEqual([

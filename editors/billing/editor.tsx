@@ -29,6 +29,7 @@ import type {
   DirectoryHistoryPage,
   Evidence,
   InvoiceSnapshot,
+  OrganizationBillingDetails,
   Policies,
   PolicyTurnOff,
   SubmissionDetail,
@@ -493,7 +494,10 @@ function AuthenticatedBillingApp({
       setCreatingDraft(true);
       setDraftActionError(null);
       try {
-        const newDraftId = await privateWs.create();
+        const newDraftId = await privateWs.create({
+          organizationBillingDetails:
+            billingWs.workspace?.billingDetails ?? null,
+        });
         openDraft(newDraftId, {
           replacesSubmissionId: replacesSubmissionId ?? null,
           returnedBy: returnedBy ?? null,
@@ -509,7 +513,7 @@ function AuthenticatedBillingApp({
         setCreatingDraft(false);
       }
     },
-    [creatingDraft, privateWs, openDraft],
+    [creatingDraft, privateWs, openDraft, billingWs.workspace],
   );
 
   // ADR 0007 §2: correcting a returned invoice reopens the private draft it
@@ -594,6 +598,20 @@ function AuthenticatedBillingApp({
         type: "setPolicies",
         revision,
         policies,
+      });
+      if (!result.ok) {
+        throw new BillingCommandError(result.error);
+      }
+    },
+    [billingWs],
+  );
+
+  const handleSetBillingDetails = useCallback(
+    async (revision: number, billingDetails: OrganizationBillingDetails) => {
+      const result = await billingWs.runCommand({
+        type: "setBillingDetails",
+        revision,
+        billingDetails,
       });
       if (!result.ok) {
         throw new BillingCommandError(result.error);
@@ -1062,6 +1080,7 @@ function AuthenticatedBillingApp({
             privateSettings={privateWs.settings}
             onCommitDirectory={handleCommitDirectory}
             onSetPolicies={handleSetPolicies}
+            onSetBillingDetails={handleSetBillingDetails}
             onRequestPolicyOff={handleRequestPolicyOff}
             onConfirmPolicyOff={handleConfirmPolicyOff}
             onCancelPolicyOff={handleCancelPolicyOff}
@@ -1122,6 +1141,7 @@ function AuthenticatedBillingApp({
             privateSettings={privateWs.settings}
             onCommitDirectory={handleCommitDirectory}
             onSetPolicies={handleSetPolicies}
+            onSetBillingDetails={handleSetBillingDetails}
             onRequestPolicyOff={handleRequestPolicyOff}
             onConfirmPolicyOff={handleConfirmPolicyOff}
             onCancelPolicyOff={handleCancelPolicyOff}
