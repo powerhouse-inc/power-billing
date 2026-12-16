@@ -69,39 +69,6 @@
       "required": false,
       "default": "300000",
       "description": "How often, in milliseconds, the background sweep repairs member read grants and stalled invoice steps. Default 300000 (5 minutes)."
-    },
-    {
-      "name": "AUTH_ENABLED",
-      "type": "boolean",
-      "required": true,
-      "default": "true",
-      "description": "Must be true. Billing identifies every caller by their Renown bearer token and refuses to serve an open host."
-    },
-    {
-      "name": "DOCUMENT_PERMISSIONS_ENABLED",
-      "type": "boolean",
-      "required": true,
-      "default": "true",
-      "description": "Must be true. Billing grants and revokes members' read access to the Billing drive through per-document permissions."
-    },
-    {
-      "name": "DEFAULT_PROTECTION",
-      "type": "boolean",
-      "required": true,
-      "default": "true",
-      "description": "Must be true, or the Billing drive must be protected explicitly. Organization data stays readable only by members Billing has granted."
-    },
-    {
-      "name": "ADMINS",
-      "type": "var",
-      "required": true,
-      "description": "Comma-separated lowercase 0x wallet addresses of the host operators. Only these addresses can set up a Billing organization."
-    },
-    {
-      "name": "REQUIRE_AUTHENTICATED_CALLER",
-      "type": "boolean",
-      "required": false,
-      "description": "Recommended true: anonymous GraphQL callers get HTTP 401 before any resolver runs. Billing's own API refuses anonymous callers either way, so a shared host whose other apps need anonymous reads can leave it false."
     }
   ]
 }
