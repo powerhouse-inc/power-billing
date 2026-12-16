@@ -13,9 +13,24 @@ let mockDownloadFn = vi.fn<() => Promise<void>>(() => Promise.resolve());
 const mockDocumentById =
   vi.fn<(id: string) => [InvoiceDocument, DocumentDispatch]>();
 const mockDraftLocations = new Map<string, DraftLocation>();
+const mockSpace: { closed: string | null; writeProblem: string | null } = {
+  closed: null,
+  writeProblem: null,
+};
+const mockEditorDispatch: { current: DocumentDispatch | null } = {
+  current: null,
+};
 
 vi.mock("./draft-index.js", () => ({
-  useDraftLocation: (id: string) => mockDraftLocations.get(id) ?? null,
+  useDraftAccess: (id: string) => {
+    if (mockSpace.closed !== null) {
+      return { kind: "closed", reason: mockSpace.closed };
+    }
+    const location = mockDraftLocations.get(id);
+    return location
+      ? { kind: "open", location, checkWrite: () => mockSpace.writeProblem }
+      : { kind: "missing" };
+  },
 }));
 
 vi.mock("./editor-guards.js", () => ({
@@ -39,11 +54,15 @@ vi.mock("@powerhousedao/design-system/connect", () => ({
 
 vi.mock("@powerhousedao/invoice/editors", () => ({
   Invoice: {
-    Component: () => <div data-testid="mock-invoice-editor" />,
+    Component: ({ dispatch }: { dispatch: DocumentDispatch }) => {
+      mockEditorDispatch.current = dispatch;
+      return <div data-testid="mock-invoice-editor" />;
+    },
   },
 }));
 
 import { DraftEditor } from "./DraftEditor.js";
+import { DraftWriteStoppedError } from "./guards.js";
 
 function makeInvoiceDraft(id: string, invoiceNo: string): InvoiceDocument {
   const doc = utils.createDocument();
@@ -87,6 +106,9 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     mounted?.unmount();
     mounted = null;
     mockDraftLocations.clear();
+    mockSpace.closed = null;
+    mockSpace.writeProblem = null;
+    mockEditorDispatch.current = null;
   });
 
   it("shows the full device-only warning and runs .phd export with progress and re-enable on click", async () => {
@@ -237,5 +259,49 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     expect(text).toContain("This draft is not in your private workspace");
     expect(text).not.toContain("Download .phd");
     expect(mockDownloadIds).toEqual([]);
+  });
+
+  it("checks the drive right before each edit and writes nothing once it syncs somewhere it must not (M-a)", () => {
+    const draft = makeInvoiceDraft("draft-device-2", "INV-103");
+    mockDraftLocations.set("draft-device-2", "device");
+    const dispatch = vi.fn();
+    mockDocumentById.mockReturnValue([draft, dispatch]);
+    mounted = mountReact(
+      <DraftEditor
+        id="draft-device-2"
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    const edit = { type: "EDIT_INVOICE", input: { invoiceNo: "INV-104" } };
+    const onErrors = vi.fn();
+    mockEditorDispatch.current?.(edit as never, onErrors);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+
+    mockSpace.writeProblem =
+      "Your device-only drafts drive has started syncing with your organization's host (https://org.example).";
+    mockEditorDispatch.current?.(edit as never, onErrors);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    const [[errors]] = onErrors.mock.calls as [[Error[]]];
+    expect(errors[0]).toBeInstanceOf(DraftWriteStoppedError);
+    expect(errors[0].message).toMatch(/organization's host/);
+  });
+
+  it("closes the draft with the reason when the private space closes", () => {
+    mockDraftLocations.set("draft-device-3", "device");
+    mockSpace.closed =
+      "Your device-only drafts drive has started syncing with your organization's host (https://org.example).";
+    mounted = mountReact(
+      <DraftEditor
+        id="draft-device-3"
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    const text = mounted.container.textContent;
+    expect(text).toContain("Billing stopped editing this draft");
+    expect(text).toContain("organization's host");
+    expect(text).not.toContain("Download .phd");
+    expect(mockEditorDispatch.current).toBeNull();
   });
 });

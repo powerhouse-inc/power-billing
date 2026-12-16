@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  comparableOrigin,
   organizationOriginsOf,
   compareRemoteRegistration,
   discoverPersonalDrive,
@@ -271,5 +272,32 @@ describe("personal drive on the organization's host", () => {
     });
     expect(result.ok).toBe(false);
     expect(contacted).toBe(false);
+  });
+});
+
+describe("comparableOrigin (L-b)", () => {
+  it.each([
+    ["https://org.example/graphql", "https://org.example"],
+    ["https://ORG.Example./graphql", "https://org.example"],
+    ["https://org.example.:8443/graphql", "https://org.example:8443"],
+    ["https://org.example:443/x", "https://org.example"],
+    ["https://[::1]:8443/x", "https://[::1]:8443"],
+    ["https://xn--bcher-kva.example/", "https://xn--bcher-kva.example"],
+  ])("compares %s as %s", (url, origin) => {
+    expect(comparableOrigin(url)).toBe(origin);
+  });
+
+  it("has no origin for an unreadable or opaque URL", () => {
+    expect(comparableOrigin("not a url")).toBeNull();
+    expect(comparableOrigin("data:text/plain,x")).toBeNull();
+  });
+
+  it("finds the organization's host however its channel URL writes it", () => {
+    expect(
+      organizationOriginsOf({
+        remotes: [{ driveId: "org", url: "https://ORG.example./graphql" }],
+        organizationDriveId: "org",
+      }),
+    ).toEqual(["https://org.example"]);
   });
 });

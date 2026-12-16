@@ -1,0 +1,17 @@
+# 0012. The device keeps only trust ids in browser storage
+
+Status: accepted
+Date: 2026-12-16
+
+## Context
+
+ADR 0001 keeps billing state in document models. Ticket 10 moved the private side's draft links and workspace registry from browser storage into a private-index document. A review then showed that a document cannot vouch for itself: Powerhouse syncs local documents by default, so an index that arrives by sync, from a personal Switchboard or anyone who can write to it, could claim to be this device's index and steer new private drafts into a drive that syncs with the organization.
+
+## Decision
+
+The browser keeps one thing outside documents: the ids of the private-index documents this device created, per account (`ph-billing:device-index:v1:<account>`). Billing trusts an index only if its id is in that list. All business data (links, settings, drafts) stays in documents, and destination settings are checked against the organization's hosts every time they are used. The old browser-storage entries are read once to migrate them, then removed.
+
+## Consequences
+
+- Clearing browser storage makes the device forget which indexes it trusts; the drafts stay in their drives and Reset starts a fresh device index.
+- This is the only exception to ADR 0001 on the private side; anything else kept in browser storage needs its own record.

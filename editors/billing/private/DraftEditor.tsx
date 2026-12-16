@@ -5,7 +5,11 @@
  * guards: content edits reach the draft, status and payment actions do not,
  * the editor's add-on requests (PDF extraction, Request Finance, Safe) are
  * blocked, and attachments are refused rather than uploaded to the
- * organization. The shell owns the submission confirmation.
+ * organization. Right before each write, the draft's drive is checked
+ * against the sync remotes as they are then: once it syncs somewhere it must
+ * not (a device-only drive with any remote, the personal drive with another
+ * host), nothing more is written and the editor closes with the reason. The
+ * shell owns the submission confirmation.
  */
 import { isInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
@@ -32,7 +36,7 @@ import {
   DownloadDraftButton,
   DownloadErrorCallout,
 } from "./DownloadDraftButton.js";
-import { useDraftLocation } from "./draft-index.js";
+import { useDraftAccess } from "./draft-index.js";
 import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
 import { guardDraftDispatch } from "./guards.js";
 import type { DraftLocation } from "./workspace.js";
@@ -46,11 +50,17 @@ export interface DraftEditorProps {
 const InvoiceEditor = Invoice.Component;
 
 export function DraftEditor({ id, onBack, onSubmit }: DraftEditorProps) {
-  const location = useDraftLocation(id);
+  const access = useDraftAccess(id);
   useEditorGuards();
   return (
     <section className="bp-draft" aria-label="Private invoice draft">
-      {location === null ? (
+      {access.kind === "closed" ? (
+        <Notice
+          title="Billing stopped editing this draft"
+          body={access.reason}
+          onBack={onBack}
+        />
+      ) : access.kind === "missing" ? (
         <Notice
           title="This draft is not in your private workspace"
           body="It may belong to another account, or this device stopped syncing it. Nothing was opened."
@@ -69,7 +79,8 @@ export function DraftEditor({ id, onBack, onSubmit }: DraftEditorProps) {
           <Suspense fallback={<Loading />}>
             <GuardedDraft
               id={id}
-              location={location}
+              location={access.location}
+              checkWrite={access.checkWrite}
               onBack={onBack}
               onSubmit={onSubmit}
             />
@@ -83,11 +94,18 @@ export function DraftEditor({ id, onBack, onSubmit }: DraftEditorProps) {
 function GuardedDraft({
   id,
   location,
+  checkWrite,
   onBack,
   onSubmit,
-}: DraftEditorProps & { location: DraftLocation }) {
+}: DraftEditorProps & {
+  location: DraftLocation;
+  checkWrite: () => string | null;
+}) {
   const [document, dispatch] = useDocumentById(id);
-  const guarded = useMemo(() => guardDraftDispatch(dispatch), [dispatch]);
+  const guarded = useMemo(
+    () => guardDraftDispatch(dispatch, checkWrite),
+    [dispatch, checkWrite],
+  );
   if (!isInvoiceDocument(document)) {
     return (
       <Notice

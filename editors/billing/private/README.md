@@ -18,7 +18,9 @@ import type {
 } from "./private/index.js";
 
 const ws = usePrivateWorkspace({ address, driveId }); // driveId = the ORGANISATION drive the app is open on
-// ws: { drafts, locations, loading, error, create, sourceLabel, settings }
+// ws: { drafts, locations, loading, error, create, sourceLabel, settings, links, recordSubmission }
+//   links: ReadonlyMap<draftId, DraftSubmissionLink>  <- this app drive's submissions, from the private index
+//   recordSubmission(link): Promise<void>             <- after a submit; rejects with a user-facing message
 //   locations: Record<draftId, "device" | "personal">   <- ADDITIVE, use for the Location column
 //   create(): Promise<string> -> new draft id; rejects with a user-facing message when unsafe
 <DraftEditor id={draftId} onBack={...} onSubmit={async (state) => {...}} />
@@ -62,3 +64,51 @@ Requests (non-blocking)
 - Contract unchanged: `usePrivateWorkspace`, `DraftEditor`, `PublishedInvoice`, types.
 - `DraftEditor` and `PrivateWorkspaceSettings` now state plainly when drafts live only on this device (ADR 0005) and offer a `Download .phd` action for each draft using `useDownloadDocument`.
 - Private workspace styles moved from `private/styles.ts` (inline `<style>`) into `design-system/private.css`; root `style.css` should import `./design-system/private.css`.
+
+## 2026-12-15 — Ticket 10: private index document (additive contract change)
+
+- New fields on `usePrivateWorkspace`: `links` and `recordSubmission`. The shell no longer calls `loadDraftLinks` /
+  `saveDraftLink` (removed from `lib/draftLinks.ts`).
+- Links and this device's private-space settings live in a `billing/private-index` document (one per private drive):
+  the device index in the device-only drive, a personal index (links only) in the connected personal drive. Nothing in
+  it reaches the app drive or the organization's host: every write goes through the verified local client and
+  `assertPrivateIndexTarget` (guards.ts) first.
+- Old browser-storage entries move into the device index on first open, once; a failed write keeps them and closes the
+  private space with a retry message. `legacy-storage.ts` is the only code that still reads them.
+- Settings > Reset now forgets the personal drive in the device index (damaged settings can no longer occur).
+
+## 2026-12-16 — Ticket 10 fix pass (contract unchanged)
+
+- Contract unchanged: `usePrivateWorkspace` (`links`, `recordSubmission` as before), `DraftEditor`, `PublishedInvoice`.
+- One index per device, not per private drive: the device index in the device-only drafts drive holds the settings
+  and every link, also for drafts in the personal drive. Nothing about submissions reaches the personal Switchboard,
+  and that host needs no Billing model installed. The model lost its `kind` field.
+- Trust: Billing reads only the indexes this device created. Their ids are kept in browser storage
+  (`device-anchor.ts`, key `ph-billing:device-index:v1:<account>`), written right after creation; an index that
+  arrived by sync is never read, whatever its fields say. Without browser storage the private space stays closed.
+- The personal drive is checked against the organization's hosts each time it is used, not only on connect; a
+  device-only drive that starts syncing (with the organization's host or anywhere) closes the space and says which.
+- Disconnect removes only the personal drive's sync channel with its verified endpoint, never another drive's.
+  Settings > Reset forgets the personal drive when the device index can be read, and otherwise forgets the index
+  itself: the next draft starts a new device-only drafts drive (nothing is deleted).
+
+## 2026-12-16 — Ticket 10 fix pass 2 (contract unchanged)
+
+- Contract unchanged: `usePrivateWorkspace`, `DraftEditor`, `PublishedInvoice`. `DraftPageShell` needs no change.
+- An open draft stops writing the moment its drive syncs somewhere it must not: every edit is checked against the sync
+  remotes as they are right before it (`guardDraftDispatch` + `draftWriteProblem`), and the space re-checks on each
+  `onSyncStatusChange` and every 2 s. The editor then closes with the reason ("Billing stopped editing this draft").
+  This is detection, not prevention: what was already in the drive goes out as soon as the remote is added.
+- Refusals carry a `recovery`: `none` (environment: no local reactor or browser storage), `reset`, `settings`
+  (Disconnect or Reset) or `connect` (a private drive syncs with the organization's host, or a host Billing cannot
+  identify: only removing that sync in Connect helps, and Reset is refused so the warning stays on). Settings shows
+  only the actions the recovery allows.
+- Reset retires this device's indexes instead of forgetting them: they are never read again, but a retired drive that
+  starts syncing with the organization's host closes the space again. Reset also drops old browser-storage entries.
+  Clearing site data or Reset hides older device-only drafts and their links from Billing; they stay in Connect.
+- Migration: the index is anchored right after it is initialized; old settings or links the model refuses are dropped
+  instead of failing every load.
+- A private draft or the device index that also sits in another drive (a relationship from that drive) closes the
+  space: a drive syncs every document it lists.
+- Host comparisons ignore a trailing dot (`comparableOrigin`); an IP address or another DNS name of the same host still
+  compares as different (Billing does not consult DNS).

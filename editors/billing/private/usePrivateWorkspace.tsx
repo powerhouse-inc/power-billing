@@ -21,20 +21,31 @@ import {
   INVOICE_DOCUMENT_TYPE,
   resolveLocalReactor,
 } from "./connect-port.js";
+import { browserDeviceAnchors } from "./device-anchor.js";
 import { publishDraftIndex } from "./draft-index.js";
+import { browserLegacyStorage } from "./legacy-storage.js";
 import {
   discoverPersonalDrive,
   organizationOriginsOf,
 } from "./personal-endpoint.js";
-import type { ParsedDriveUrl } from "./personal-endpoint.js";
+import type {
+  ParsedDriveUrl,
+  RemoteRegistration,
+} from "./personal-endpoint.js";
 import { PrivateWorkspaceSettings } from "./PrivateWorkspaceSettings.js";
 import type { SettingsModel } from "./PrivateWorkspaceSettings.js";
-import { createWorkspaceRegistry } from "./registry.js";
-import type { WorkspaceRegistry } from "./registry.js";
+import { PRIVATE_INDEX_DOCUMENT_TYPE } from "./private-index-model.js";
+import { concernsPrivateSpace, debounce } from "./refresh-filter.js";
+import type { PrivateScope } from "./refresh-filter.js";
+import { browserLock, createIndexRegistry } from "./registry.js";
+import type { PrivateDraftLink, WorkspaceRegistry } from "./registry.js";
 import {
   connectPersonalDrive,
   disconnectPersonalDrive,
+  draftWriteProblem,
   loadPrivateWorkspace,
+  privateSpaceProblem,
+  resetPrivateSpace,
   setDraftDestination,
 } from "./workspace.js";
 import type {
@@ -57,18 +68,31 @@ export interface PrivateWorkspace {
   sourceLabel: string;
   /** The Settings > Private workspace panel (no heading: the shell owns it). */
   settings: ReactNode;
+  /** Each private draft's latest submission to this app drive, by draft id. */
+  links: ReadonlyMap<string, DraftSubmissionLink>;
+  /**
+   * Links a private draft to its submission in the private index of the drive
+   * holding the draft. Never written to the app drive.
+   */
+  recordSubmission: (link: DraftSubmissionLink) => Promise<void>;
 }
 
-let registrySingleton: WorkspaceRegistry | null = null;
+/** A private draft's submission, as the Billing shell shows it. */
+export type DraftSubmissionLink = Omit<PrivateDraftLink, "organizationDriveId">;
 
-function deviceRegistry(): WorkspaceRegistry | null {
-  if (typeof window === "undefined") return null;
-  registrySingleton ??= createWorkspaceRegistry(window.localStorage);
-  return registrySingleton;
-}
+const NO_LINKS: ReadonlyMap<string, DraftSubmissionLink> = new Map();
 
 const LOADING_LABEL = "Private drafts";
 const INITIAL_SYNC_TIMEOUT_MS = 30_000;
+const REFRESH_DEBOUNCE_MS = 250;
+/**
+ * How often the open space re-checks its drives' sync remotes without a sync
+ * event. It reads the in-memory remote list only; reactor-browser's own
+ * `useConnectionStates` re-reads remotes every 5 s for the same reason (no
+ * event announces a new remote in-process).
+ */
+const SYNC_CHECK_INTERVAL_MS = 2_000;
+const NO_SCOPE: PrivateScope = { documentIds: new Set(), driveIds: new Set() };
 
 function messageOf(error: unknown): string {
   return error instanceof Error
@@ -103,14 +127,25 @@ export function usePrivateWorkspace({
     latestIdentity.current = identityKey;
   }, [identityKey]);
 
+  // One registry per app drive: it refuses that drive as an index target.
+  const registry = useMemo(
+    () =>
+      createIndexRegistry({
+        port,
+        anchors: browserDeviceAnchors(),
+        organizationDriveId: driveId,
+        lock: browserLock(),
+      }),
+    [port, driveId],
+  );
+
   const [loaded, setLoaded] = useState<{
     key: string;
     view: PrivateWorkspaceView;
   } | null>(null);
 
   useEffect(() => {
-    const registry = deviceRegistry();
-    if (!registry || !reactorReady) return;
+    if (!reactorReady) return;
     let cancelled = false;
     const renownUser =
       userAddress && userChainId !== undefined
@@ -122,11 +157,13 @@ export function usePrivateWorkspace({
       organizationDriveId: driveId,
       registry,
       port,
+      legacy: browserLegacyStorage(),
     })
       .catch((error: unknown): PrivateWorkspaceView => ({
         kind: "refused",
         reason: messageOf(error),
         account: null,
+        recovery: "none",
       }))
       .then((view) => {
         if (!cancelled) setLoaded({ key: identityKey, view });
@@ -143,34 +180,119 @@ export function usePrivateWorkspace({
     reactorReady,
     sync,
     port,
+    registry,
     revision,
   ]);
-
-  // Refresh when any invoice changes in the local reactor (edits, sync arrivals).
-  useEffect(() => {
-    if (!reactorReady) return;
-    const local = resolveLocalReactor();
-    if (local.kind === "unavailable") return;
-    return local.client.read.subscribe({ type: INVOICE_DOCUMENT_TYPE }, () =>
-      refresh(),
-    );
-  }, [reactorReady, sync]);
 
   // Derived during render: a view loaded for another identity is never shown.
   const view = loaded?.key === identityKey ? loaded.view : null;
 
+  // The documents and drives whose changes reload the space.
+  const scope = useRef<PrivateScope>(NO_SCOPE);
   useEffect(() => {
-    publishDraftIndex(
+    scope.current =
       view?.kind === "ready"
-        ? new Map(
-            view.drafts.map((draft) => [
-              draft.document.header.id,
-              draft.location,
+        ? {
+            documentIds: new Set([
+              ...view.drafts.map((draft) => draft.document.header.id),
+              ...view.indexDocumentIds,
             ]),
-          )
-        : null,
-    );
+            driveIds: new Set(view.privateDriveIds),
+          }
+        : NO_SCOPE;
   }, [view]);
+
+  // Refresh, once per burst, when a private draft or this device's index
+  // changes in the local reactor (edits, sync arrivals); other documents,
+  // such as the organization's submissions, do not reload the space.
+  useEffect(() => {
+    if (!reactorReady) return;
+    const local = resolveLocalReactor();
+    if (local.kind === "unavailable") return;
+    const later = debounce(refresh, REFRESH_DEBOUNCE_MS);
+    const stops = [INVOICE_DOCUMENT_TYPE, PRIVATE_INDEX_DOCUMENT_TYPE].map(
+      (type) =>
+        local.client.read.subscribe({ type }, (event) => {
+          if (concernsPrivateSpace(event, scope.current)) later.call();
+        }),
+    );
+    return () => {
+      later.cancel();
+      for (const stop of stops) stop();
+    };
+  }, [reactorReady, sync]);
+
+  useEffect(() => {
+    if (view === null) {
+      publishDraftIndex(null);
+    } else if (view.kind === "refused") {
+      publishDraftIndex({ kind: "closed", reason: view.reason });
+    } else {
+      publishDraftIndex({
+        kind: "open",
+        drafts: new Map(
+          view.drafts.map((draft) => [
+            draft.document.header.id,
+            { location: draft.location, driveId: draft.driveId },
+          ]),
+        ),
+        // Read right before each write of an open draft.
+        writeProblem: (entry) =>
+          draftWriteProblem({
+            ...entry,
+            record: view.record,
+            organizationDriveId: driveId,
+            remotes: port.listRemotes(),
+          }),
+        onWriteStopped: refresh,
+      });
+    }
+  }, [view, driveId, port]);
+
+  // Close the space, and any open draft, as soon as a private drive starts
+  // syncing somewhere it must not; while a sync only Connect can remove keeps
+  // it closed, reload once the remotes change. Adding or removing a remote
+  // makes no document event. The documented signal is each document's sync
+  // status: a new remote queues the drive's documents in its outbox and each
+  // reports a status (reactor `SyncManager.add` → `activateRemote` → outbox
+  // backfill → `onSyncStatusChange`), and a removed remote reports its
+  // documents again (`untrackRemote`). The interval covers a status that
+  // arrives before the remote list does (Connect's worker mode).
+  useEffect(() => {
+    if (view === null) return;
+    if (view.kind === "refused" && view.recovery !== "connect") return;
+    const local = resolveLocalReactor();
+    if (local.kind === "unavailable") return;
+    const remotesAtLoad = remotesKey(port.listRemotes());
+    let done = false;
+    const check = () => {
+      if (done) return;
+      const remotes = port.listRemotes();
+      if (view.kind === "refused") {
+        if (remotesKey(remotes) === remotesAtLoad) return;
+        done = true;
+        refresh();
+        return;
+      }
+      const problem = privateSpaceProblem({
+        view,
+        organizationDriveId: driveId,
+        remotes,
+      });
+      if (problem === null) return;
+      done = true;
+      publishDraftIndex({ kind: "closed", reason: problem });
+      refresh();
+    };
+    const unsubscribe = local.sync.onSyncStatusChange(check);
+    const timer = setInterval(check, SYNC_CHECK_INTERVAL_MS);
+    check();
+    return () => {
+      done = true;
+      unsubscribe();
+      clearInterval(timer);
+    };
+  }, [view, driveId, port, sync]);
 
   const create = useCallback(async () => {
     if (!view) throw new Error("Your private workspace is still loading.");
@@ -183,12 +305,37 @@ export function usePrivateWorkspace({
     return id;
   }, [view, identityKey]);
 
+  const recordSubmission = useCallback(
+    async (link: DraftSubmissionLink) => {
+      if (view?.kind !== "ready") {
+        throw new Error("Your private workspace is not open.");
+      }
+      if (latestIdentity.current !== identityKey) {
+        throw new Error("The signed-in account changed. Try again.");
+      }
+      if (
+        !view.drafts.some(
+          (candidate) => candidate.document.header.id === link.draftId,
+        )
+      ) {
+        throw new Error("That draft is not in your private workspace.");
+      }
+      await registry.recordSubmissions(view.account, [
+        { ...link, organizationDriveId: driveId },
+      ]);
+      refresh();
+    },
+    [view, identityKey, registry, driveId],
+  );
+
   const model = useSettingsModel({
     view,
+    address,
     organizationDriveId: driveId,
     identityKey,
     latestIdentity,
     port,
+    registry,
     refresh,
   });
 
@@ -197,6 +344,14 @@ export function usePrivateWorkspace({
     const locations: Record<string, DraftLocation> = {};
     for (const draft of ready?.drafts ?? [])
       locations[draft.document.header.id] = draft.location;
+    const links: ReadonlyMap<string, DraftSubmissionLink> = ready
+      ? new Map(
+          ready.links.map(({ organizationDriveId: _drive, ...link }) => [
+            link.draftId,
+            link,
+          ]),
+        )
+      : NO_LINKS;
     return {
       drafts: ready ? ready.drafts.map((draft) => draft.document) : [],
       locations,
@@ -205,8 +360,20 @@ export function usePrivateWorkspace({
       create,
       sourceLabel: ready ? destinationLabel(ready) : LOADING_LABEL,
       settings: <PrivateWorkspaceSettings model={model} />,
+      links,
+      recordSubmission,
     };
-  }, [view, create, model]);
+  }, [view, create, model, recordSubmission]);
+}
+
+/** The sync remotes as one comparable string. */
+function remotesKey(remotes: readonly RemoteRegistration[] | null): string {
+  if (remotes === null) return "none";
+  return JSON.stringify(
+    remotes
+      .map((remote) => `${remote.driveId} ${remote.url ?? ""}`)
+      .sort((a, b) => a.localeCompare(b)),
+  );
 }
 
 function destinationLabel(
@@ -221,28 +388,31 @@ function destinationLabel(
 
 function useSettingsModel({
   view,
+  address,
   organizationDriveId,
   identityKey,
   latestIdentity,
   port,
+  registry,
   refresh,
 }: {
   view: PrivateWorkspaceView | null;
+  address: string;
   organizationDriveId: string;
   identityKey: string;
   latestIdentity: { readonly current: string };
   port: PrivateStoragePort;
+  registry: WorkspaceRegistry;
   refresh: () => void;
 }): SettingsModel {
   return useMemo((): SettingsModel => {
-    const registry = deviceRegistry();
     const account =
       view?.kind === "ready" ? view.account : (view?.account ?? null);
     const assertCurrent = ({ needsOpen }: { needsOpen: boolean }) => {
       if (latestIdentity.current !== identityKey) {
         throw new Error("The signed-in account changed. Reopen Settings.");
       }
-      if (!registry || !account || (needsOpen && view?.kind !== "ready")) {
+      if (!account || (needsOpen && view?.kind !== "ready")) {
         throw new Error("Your private workspace is not open.");
       }
       return { account, registry };
@@ -309,25 +479,48 @@ function useSettingsModel({
           account: current.account,
           registry: current.registry,
           port,
+          organizationDriveId,
         });
         refresh();
       },
-      choose: (destination) => {
+      choose: async (destination) => {
         const current = assertCurrent({ needsOpen: true });
-        setDraftDestination({
+        await setDraftDestination({
           account: current.account,
           registry: current.registry,
           destination,
         });
         refresh();
       },
-      reset: () => {
+      reset: async () => {
+        // Forgets this device's personal-drive choice, or, when the refusal
+        // allows it, retires its index; sync remotes and drafts stay.
         const current = assertCurrent({ needsOpen: false });
-        current.registry.clear(current.account);
+        const storage = browserLegacyStorage();
+        await resetPrivateSpace({
+          ...current,
+          refusal: view?.kind === "refused" ? view : null,
+          legacy: storage
+            ? {
+                storage,
+                organizationDriveId,
+                address: address.trim().toLowerCase(),
+              }
+            : null,
+        });
         refresh();
       },
     };
-  }, [view, organizationDriveId, identityKey, latestIdentity, port, refresh]);
+  }, [
+    view,
+    address,
+    organizationDriveId,
+    identityKey,
+    latestIdentity,
+    port,
+    registry,
+    refresh,
+  ]);
 }
 
 export type { ParsedDriveUrl };

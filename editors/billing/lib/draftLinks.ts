@@ -1,3 +1,9 @@
+/**
+ * Pure helpers for submitting a private draft: the evidence it can share, the
+ * allow-listed payload, and its submission key. The links from drafts to
+ * submissions live in the private index document (editors/billing/private,
+ * ticket 10), not here.
+ */
 import type {
   InvoiceLineItem,
   InvoiceState,
@@ -7,71 +13,6 @@ import type {
   EvidenceKind,
   InvoiceSnapshot,
 } from "../../../billing/protocol.js";
-import type { DraftSubmissionLink } from "../types.js";
-
-const STORAGE_PREFIX = "billing:draft-links:v1";
-
-function storageKey(driveId: string, address: string): string {
-  return `${STORAGE_PREFIX}:${driveId}:${address.toLowerCase()}`;
-}
-
-function isDraftSubmissionLink(value: unknown): value is DraftSubmissionLink {
-  if (typeof value !== "object" || value === null) return false;
-  const v = value as Record<string, unknown>;
-  return (
-    typeof v.draftId === "string" &&
-    typeof v.submissionId === "string" &&
-    typeof v.submissionKey === "string" &&
-    typeof v.submittedAt === "string" &&
-    typeof v.revision === "number"
-  );
-}
-
-/**
- * Load per-(driveId, address) private links mapping draft ids to published submission ids.
- */
-export function loadDraftLinks(
-  driveId: string,
-  address: string,
-): Map<string, DraftSubmissionLink> {
-  const result = new Map<string, DraftSubmissionLink>();
-  if (typeof window === "undefined" || !driveId || !address) return result;
-  try {
-    const raw = window.localStorage.getItem(storageKey(driveId, address));
-    if (!raw) return result;
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return result;
-    for (const item of parsed) {
-      if (isDraftSubmissionLink(item)) {
-        result.set(item.draftId, item);
-      }
-    }
-  } catch {
-    // Ignore unreadable storage and start clean
-  }
-  return result;
-}
-
-export function saveDraftLink(
-  driveId: string,
-  address: string,
-  link: DraftSubmissionLink,
-): Map<string, DraftSubmissionLink> {
-  const map = loadDraftLinks(driveId, address);
-  map.set(link.draftId, link);
-  if (typeof window !== "undefined" && driveId && address) {
-    try {
-      window.localStorage.setItem(
-        storageKey(driveId, address),
-        JSON.stringify(Array.from(map.values())),
-      );
-    } catch {
-      // Best-effort local persistence
-    }
-  }
-  return map;
-}
-
 export interface CandidateEvidenceItem {
   key: string;
   ref: string;

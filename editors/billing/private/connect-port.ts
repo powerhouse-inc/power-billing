@@ -9,6 +9,11 @@
  * `listRemotes` answers null and the workspace refuses to open.
  */
 import { isInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
+import {
+  BillingPrivateIndex,
+  PRIVATE_INDEX_DOCUMENT_TYPE,
+  PrivateIndexRefusedError,
+} from "./private-index-model.js";
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import {
   addDocument,
@@ -18,6 +23,7 @@ import {
 import { getVerifiedLocalSync, verifyLocalReactor } from "./local-reactor.js";
 import type { ConnectSyncManager, LocalReactor } from "./local-reactor.js";
 import type { RemoteRegistration } from "./personal-endpoint.js";
+import type { PrivateIndexEntry } from "./private-index-model.js";
 import type { PrivateStoragePort } from "./workspace.js";
 
 export const INVOICE_DOCUMENT_TYPE = "powerhouse/invoice";
@@ -32,7 +38,7 @@ export type { ConnectSyncManager };
 export interface ConnectPortDeps {
   getClient: () => ConnectClient | undefined;
   getLocalSync: (client: ConnectClient) => ConnectSyncManager | undefined;
-  addInvoiceDocument: (
+  addDriveDocument: (
     driveId: string,
     name: string,
     documentType: string,
@@ -42,7 +48,7 @@ export interface ConnectPortDeps {
 const DEFAULT_DEPS: ConnectPortDeps = {
   getClient: getFullReactorClient,
   getLocalSync: getVerifiedLocalSync,
-  addInvoiceDocument: addDocument,
+  addDriveDocument: addDocument,
 };
 
 /** Connect's verified on-device reactor, or why there is none Billing may use. */
@@ -110,11 +116,16 @@ export function createConnectStoragePort(
       });
     },
 
-    async removeRemote(driveId) {
+    async removeRemote({ driveId, graphqlEndpoint }) {
       const { sync } = requireLocalReactor();
       const names = sync
         .list()
-        .filter((remote) => remote.meta.collectionId.driveId === driveId)
+        .filter(
+          (remote) =>
+            remote.meta.collectionId.driveId === driveId &&
+            channelUrl(remote.meta.channelConfig.parameters) ===
+              graphqlEndpoint,
+        )
         .map((remote) => remote.meta.name);
       for (const name of names) await sync.remove(name);
     },
@@ -136,11 +147,74 @@ export function createConnectStoragePort(
       return invoices;
     },
 
+    async listPrivateIndexes(driveId) {
+      const { client } = requireLocalReactor();
+      const entries: PrivateIndexEntry[] = [];
+      let page = await client.read.find({
+        type: PRIVATE_INDEX_DOCUMENT_TYPE,
+        parentId: driveId,
+      });
+      for (;;) {
+        for (const document of page.results) {
+          if (BillingPrivateIndex.utils.isDocumentOfType(document)) {
+            entries.push({
+              driveId,
+              documentId: document.header.id,
+              state: document.state.global,
+            });
+          }
+        }
+        if (!page.next || !page.nextCursor) break;
+        page = await page.next();
+      }
+      return entries;
+    },
+
+    async listParents(documentId) {
+      // Every drive (or other document) with a relationship to this one, of
+      // any type: the reactor adds a document to the sync collection of any
+      // drive that adds a relationship to it, whatever its type.
+      const { client } = requireLocalReactor();
+      const parents = new Set<string>();
+      let page = await client.read.getIncomingRelationshipEdges(documentId);
+      for (;;) {
+        for (const edge of page.results) parents.add(edge.sourceId);
+        if (!page.next || !page.nextCursor) break;
+        page = await page.next();
+      }
+      return [...parents];
+    },
+
+    async createPrivateIndex(driveId) {
+      // Same verified on-device client as createInvoice: never a router.
+      requireLocalReactor();
+      const created = await deps.addDriveDocument(
+        driveId,
+        "Billing private index",
+        PRIVATE_INDEX_DOCUMENT_TYPE,
+      );
+      return created.id;
+    },
+
+    async executePrivateIndex(documentId, actions) {
+      const { client } = requireLocalReactor();
+      const handle = await client.write.execute(documentId, "main", [
+        ...actions,
+      ]);
+      const { job } = await handle.readable;
+      for (const outcome of job.result?.actions ?? []) {
+        if (outcome.kind === "reducer-error") {
+          throw new PrivateIndexRefusedError(outcome.message);
+        }
+        if (outcome.kind === "denied") throw new Error(outcome.reason);
+      }
+    },
+
     async createInvoice({ driveId, name }) {
       // addDocument reads getFullReactorClient() synchronously;
       // requireLocalReactor() already verified it is the on-device client.
       requireLocalReactor();
-      const created = await deps.addInvoiceDocument(
+      const created = await deps.addDriveDocument(
         driveId,
         name,
         INVOICE_DOCUMENT_TYPE,

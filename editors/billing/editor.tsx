@@ -37,11 +37,7 @@ import { SubmissionDetailView } from "./components/SubmissionDetailView.js";
 import { editorConfig } from "./config.js";
 import { useBillingWorkspace } from "./hooks/useBillingWorkspace.js";
 import { BillingCommandError } from "./lib/billingClient.js";
-import {
-  computeSubmissionKey,
-  loadDraftLinks,
-  saveDraftLink,
-} from "./lib/draftLinks.js";
+import { computeSubmissionKey } from "./lib/draftLinks.js";
 import {
   buildWorkspaceCollections,
   deriveRoleViewModel,
@@ -49,11 +45,7 @@ import {
   getEntriesForPage,
 } from "./lib/roleViewModel.js";
 import { usePrivateWorkspace } from "./private/index.js";
-import type {
-  BillingEntry,
-  BillingPage,
-  DraftSubmissionLink,
-} from "./types.js";
+import type { BillingEntry, BillingPage } from "./types.js";
 import { shortAddress } from "./vocabulary.js";
 
 type OpenItem =
@@ -107,9 +99,9 @@ function AuthenticatedBillingApp({
   const [notice, setNotice] = useState("");
   const [creatingDraft, setCreatingDraft] = useState(false);
   const [draftActionError, setDraftActionError] = useState<string | null>(null);
-  const [draftLinks, setDraftLinks] = useState<
-    Map<string, DraftSubmissionLink>
-  >(() => loadDraftLinks(driveId, address));
+  // Kept in the private index of the drive holding each draft (ticket 10).
+  const draftLinks = privateWs.links;
+  const recordSubmission = privateWs.recordSubmission;
 
   const viewModel = useMemo(
     () =>
@@ -344,14 +336,18 @@ function AuthenticatedBillingApp({
 
       const submission = result.data.submission;
       if (submission) {
-        const updatedLinks = saveDraftLink(driveId, address, {
-          draftId: payload.draftId,
-          submissionId: submission.id,
-          submissionKey,
-          submittedAt: submission.submittedAt,
-          revision: payload.revision,
-        });
-        setDraftLinks(updatedLinks);
+        let linkProblem = "";
+        try {
+          await recordSubmission({
+            draftId: payload.draftId,
+            submissionId: submission.id,
+            submissionKey,
+            submittedAt: submission.submittedAt,
+            revision: payload.revision,
+          });
+        } catch (error) {
+          linkProblem = ` Billing could not link your private draft to this submission: ${error instanceof Error ? error.message : "unknown error"}`;
+        }
         setDetailState({
           submissionId: submission.id,
           detail: submission,
@@ -361,8 +357,8 @@ function AuthenticatedBillingApp({
         setOpenItem({ kind: "submission", submissionId: submission.id });
         setNotice(
           result.data.duplicate
-            ? `${submission.invoiceNo} was already submitted; showing the published copy.`
-            : `${submission.invoiceNo} submitted to ${billingWs.workspace?.organization?.name || "the organization"} for review.`,
+            ? `${submission.invoiceNo} was already submitted; showing the published invoice.${linkProblem}`
+            : `${submission.invoiceNo} submitted to ${billingWs.workspace?.organization?.name || "the organization"} for review.${linkProblem}`,
         );
       } else {
         setOpenItem(null);
@@ -370,7 +366,7 @@ function AuthenticatedBillingApp({
       }
       focusContentHeading();
     },
-    [address, billingWs, driveId],
+    [billingWs, recordSubmission],
   );
 
   const handleRunSubmissionCommand = useCallback(

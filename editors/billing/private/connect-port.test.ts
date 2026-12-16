@@ -5,6 +5,10 @@ import {
 } from "./connect-port.js";
 import type { ConnectClient, ConnectSyncManager } from "./connect-port.js";
 import { NO_LOCAL_REACTOR_REASON } from "./local-reactor.js";
+import {
+  BillingPrivateIndex,
+  PrivateIndexRefusedError,
+} from "./private-index-model.js";
 
 function makeFakeReactor(tag = "1") {
   const driveCreate = vi.fn(
@@ -18,10 +22,37 @@ function makeFakeReactor(tag = "1") {
   const find = vi.fn(() =>
     Promise.resolve({ results: [], nextCursor: undefined }),
   );
+  const getIncomingRelationshipEdges = vi.fn((_id: string) =>
+    Promise.resolve({
+      results: [{ sourceId: "local-1" }],
+      nextCursor: "c",
+      next: () =>
+        Promise.resolve({
+          results: [{ sourceId: "local-1" }, { sourceId: "other-drive" }],
+          nextCursor: undefined,
+        }),
+    }),
+  );
+  type JobOutcome = { kind: string; message?: string; reason?: string };
+  const execute = vi.fn(
+    (
+      _id: string,
+      _branch: string,
+      _actions: unknown[],
+    ): Promise<{
+      readable: Promise<{ job: { result?: { actions: JobOutcome[] } } }>;
+    }> =>
+      Promise.resolve({
+        readable: Promise.resolve({
+          job: { result: { actions: [{ kind: "applied" }] } },
+        }),
+      }),
+  );
   const client = {
     tag,
-    read: { isServed, find },
+    read: { isServed, find, getIncomingRelationshipEdges },
     write: {
+      execute,
       drives: {
         create: driveCreate,
       },
@@ -44,7 +75,7 @@ function makeFakeReactor(tag = "1") {
     remove: syncRemove,
   } as unknown as ConnectSyncManager;
 
-  const addInvoiceDocument = vi.fn(() =>
+  const addDriveDocument = vi.fn(() =>
     Promise.resolve({ id: `inv-created-${tag}` }),
   );
 
@@ -57,7 +88,9 @@ function makeFakeReactor(tag = "1") {
     find,
     syncAdd,
     syncRemove,
-    addInvoiceDocument,
+    addDriveDocument,
+    execute,
+    getIncomingRelationshipEdges,
   };
 }
 
@@ -101,8 +134,20 @@ describe("createConnectStoragePort (production wiring against window.ph)", () =>
     await expect(
       port.createInvoice({ driveId: "local-1", name: "New invoice" }),
     ).rejects.toThrow(NO_LOCAL_REACTOR_REASON);
+    // The private index never goes through a router either (ticket 10).
+    await expect(port.listPrivateIndexes("local-1")).rejects.toThrow(
+      NO_LOCAL_REACTOR_REASON,
+    );
+    await expect(port.createPrivateIndex("local-1")).rejects.toThrow(
+      NO_LOCAL_REACTOR_REASON,
+    );
+    await expect(port.executePrivateIndex("index-1", [])).rejects.toThrow(
+      NO_LOCAL_REACTOR_REASON,
+    );
     expect(fake.driveCreate).not.toHaveBeenCalled();
     expect(fake.syncAdd).not.toHaveBeenCalled();
+    expect(fake.addDriveDocument).not.toHaveBeenCalled();
+    expect(fake.execute).not.toHaveBeenCalled();
   });
 
   it("refuses remote-only Connect and missing store with default deps", async () => {
@@ -237,13 +282,13 @@ describe("createConnectStoragePort (production wiring against window.ph)", () =>
 });
 
 describe("createConnectStoragePort (injected deps)", () => {
-  it("delegates createInvoice to addInvoiceDocument only when the local reactor is verified", async () => {
+  it("delegates createInvoice to addDriveDocument only when the local reactor is verified", async () => {
     const fake = makeFakeReactor("1");
     const port = createConnectStoragePort({
       getClient: () => fake.client,
       getLocalSync: (candidate) =>
         candidate === fake.client ? fake.sync : undefined,
-      addInvoiceDocument: fake.addInvoiceDocument,
+      addDriveDocument: fake.addDriveDocument,
     });
 
     const createdId = await port.createInvoice({
@@ -251,10 +296,136 @@ describe("createConnectStoragePort (injected deps)", () => {
       name: "New invoice",
     });
     expect(createdId).toBe("inv-created-1");
-    expect(fake.addInvoiceDocument).toHaveBeenCalledWith(
+    expect(fake.addDriveDocument).toHaveBeenCalledWith(
       "local-1",
       "New invoice",
       "powerhouse/invoice",
     );
+  });
+});
+
+describe("createConnectStoragePort private index (injected deps)", () => {
+  function portFor(fake: ReturnType<typeof makeFakeReactor>) {
+    return createConnectStoragePort({
+      getClient: () => fake.client,
+      getLocalSync: (candidate) =>
+        candidate === fake.client ? fake.sync : undefined,
+      addDriveDocument: fake.addDriveDocument,
+    });
+  }
+
+  it("removes only the drive's sync channel with the given endpoint", async () => {
+    const fake = makeFakeReactor("1");
+    const remote = (name: string, driveId: string, url: unknown) => ({
+      meta: {
+        name,
+        collectionId: { driveId },
+        channelConfig: { parameters: { url } },
+      },
+    });
+    fake.remotes.push(
+      remote("billing", "p1", "https://alice.example/graphql"),
+      remote("other-channel", "p1", "https://other.example/graphql"),
+      remote("org", "app-drive", "https://alice.example/graphql"),
+      remote("no-url", "p1", undefined),
+    );
+    await portFor(fake).removeRemote({
+      driveId: "p1",
+      graphqlEndpoint: "https://alice.example/graphql",
+    });
+    expect(fake.syncRemove).toHaveBeenCalledTimes(1);
+    expect(fake.syncRemove).toHaveBeenCalledWith("billing");
+  });
+
+  it("creates the index through the verified local client, in the given drive", async () => {
+    const fake = makeFakeReactor("1");
+    const id = await portFor(fake).createPrivateIndex("local-1");
+    expect(id).toBe("inv-created-1");
+    expect(fake.addDriveDocument).toHaveBeenCalledWith(
+      "local-1",
+      "Billing private index",
+      "billing/private-index",
+    );
+  });
+
+  it("lists the indexes of one drive, page by page, skipping other documents", async () => {
+    const fake = makeFakeReactor("1");
+    const index = BillingPrivateIndex.utils.createDocument();
+    const invoice = { header: { id: "x", documentType: "powerhouse/invoice" } };
+    fake.find.mockImplementation(((search: {
+      type: string;
+      parentId?: string;
+    }) => {
+      if (search.parentId === "d1" && search.type === "billing/private-index") {
+        return Promise.resolve({
+          results: [invoice],
+          nextCursor: "c",
+          next: () =>
+            Promise.resolve({ results: [index], nextCursor: undefined }),
+        });
+      }
+      return Promise.resolve({ results: [], nextCursor: undefined });
+    }) as never);
+    const entries = await portFor(fake).listPrivateIndexes("d1");
+    expect(entries).toEqual([
+      {
+        driveId: "d1",
+        documentId: index.header.id,
+        state: index.state.global,
+      },
+    ]);
+    // Only the drive asked for: no listing of every drive on the device.
+    expect(fake.find).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies index actions on main and reports a refused one", async () => {
+    const fake = makeFakeReactor("1");
+    const port = portFor(fake);
+    const action = BillingPrivateIndex.actions.disconnectPersonalDrive({
+      at: "2026-12-15T12:00:00.000Z",
+    });
+    await port.executePrivateIndex("index-1", [action]);
+    expect(fake.execute).toHaveBeenCalledWith("index-1", "main", [action]);
+
+    fake.execute.mockImplementationOnce(() =>
+      Promise.resolve({
+        readable: Promise.resolve({
+          job: {
+            result: {
+              actions: [{ kind: "reducer-error", message: "Not initialized" }],
+            },
+          },
+        }),
+      }),
+    );
+    const refused = port.executePrivateIndex("index-1", [action]);
+    await expect(refused).rejects.toThrow("Not initialized");
+    await expect(refused).rejects.toBeInstanceOf(PrivateIndexRefusedError);
+    fake.execute.mockImplementationOnce(() =>
+      Promise.resolve({
+        readable: Promise.resolve({
+          job: { result: { actions: [{ kind: "denied", reason: "No" }] } },
+        }),
+      }),
+    );
+    await expect(port.executePrivateIndex("index-1", [action])).rejects.toThrow(
+      "No",
+    );
+    fake.execute.mockImplementationOnce(() =>
+      Promise.resolve({ readable: Promise.resolve({ job: {} }) }),
+    );
+    await expect(
+      port.executePrivateIndex("index-1", [action]),
+    ).resolves.toBeUndefined();
+  });
+
+  it("lists every document with a relationship to a document, of any type, page by page (L-a)", async () => {
+    const fake = makeFakeReactor("1");
+    expect(await portFor(fake).listParents("index-1")).toEqual([
+      "local-1",
+      "other-drive",
+    ]);
+    // No relationship type: any drive that adds one makes it sync there.
+    expect(fake.getIncomingRelationshipEdges).toHaveBeenCalledWith("index-1");
   });
 });

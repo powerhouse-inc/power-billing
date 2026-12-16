@@ -50,6 +50,8 @@ vi.mock("./private/index.js", () => ({
     error: null,
     sourceLabel: "Saved on this device",
     create: vi.fn(),
+    links: new Map(),
+    recordSubmission: vi.fn(),
     settings: {
       mode: "device" as const,
       endpoint: null,

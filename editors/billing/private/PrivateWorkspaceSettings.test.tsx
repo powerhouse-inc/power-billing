@@ -106,6 +106,10 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
 
     const view: PrivateWorkspaceView = {
       kind: "ready",
+      links: [],
+      privateDriveIds: [],
+      retiredDriveIds: [],
+      indexDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -117,10 +121,12 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
         {
           document: makeInvoiceDraft("draft-1", "INV-001"),
           location: "device",
+          driveId: "local-1",
         },
         {
           document: makeInvoiceDraft("draft-2", "INV-002"),
           location: "device",
+          driveId: "local-1",
         },
       ],
       create: vi.fn(() => Promise.resolve("draft-3")),
@@ -177,6 +183,10 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
 
     const view: PrivateWorkspaceView = {
       kind: "ready",
+      links: [],
+      privateDriveIds: [],
+      retiredDriveIds: [],
+      indexDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -188,6 +198,7 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
         {
           document: makeInvoiceDraft("draft-fail", "INV-FAIL"),
           location: "device",
+          driveId: "local-1",
         },
       ],
       create: vi.fn(() => Promise.resolve("draft-new")),
@@ -235,6 +246,10 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
   it("still shows the device-only warning when the browser-only space has no drafts yet", () => {
     const view: PrivateWorkspaceView = {
       kind: "ready",
+      links: [],
+      privateDriveIds: [],
+      retiredDriveIds: [],
+      indexDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -267,6 +282,10 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
 
     const view: PrivateWorkspaceView = {
       kind: "ready",
+      links: [],
+      privateDriveIds: [],
+      retiredDriveIds: [],
+      indexDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -278,10 +297,12 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
         {
           document: makeInvoiceDraft("draft-dev", "INV-DEV"),
           location: "device",
+          driveId: "local-1",
         },
         {
           document: makeInvoiceDraft("draft-sb", "INV-SB"),
           location: "personal",
+          driveId: "personal-drive",
         },
       ],
       create: vi.fn(() => Promise.resolve("draft-new")),
@@ -318,6 +339,10 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
   it("omits the device-only warning callout when using a personal Switchboard with no device-only drafts", () => {
     const view: PrivateWorkspaceView = {
       kind: "ready",
+      links: [],
+      privateDriveIds: [],
+      retiredDriveIds: [],
+      indexDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -329,6 +354,7 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
         {
           document: makeInvoiceDraft("draft-sb", "INV-SB"),
           location: "personal",
+          driveId: "personal-drive",
         },
       ],
       create: vi.fn(() => Promise.resolve("draft-new")),
@@ -347,5 +373,81 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       ),
     ).toBeNull();
     expect(mockDownloadIds).toEqual([]);
+  });
+});
+
+describe("PrivateWorkspaceSettings when private drafts are closed", () => {
+  let mounted: MountedTree | null = null;
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+  });
+
+  function buttons(tree: MountedTree) {
+    return tree.container
+      .findAll((el) => el.tagName === "BUTTON")
+      .map((el) => el.textContent.trim());
+  }
+
+  function refused(
+    recovery: Extract<PrivateWorkspaceView, { kind: "refused" }>["recovery"],
+    account: typeof ACCOUNT | null = ACCOUNT,
+  ): PrivateWorkspaceView {
+    return {
+      kind: "refused",
+      reason: "Closed for a reason.",
+      account,
+      recovery,
+    };
+  }
+
+  it("offers nothing for a refusal from the environment (M-b)", () => {
+    mounted = mountReact(
+      <PrivateWorkspaceSettings model={makeModel(refused("none"))} />,
+    );
+    expect(buttons(mounted)).toEqual([]);
+    expect(mounted.container.textContent).toContain("Closed for a reason.");
+  });
+
+  it("offers only Reset when Reset helps, and says older drafts stay in Connect but drop out of Billing (L-d)", async () => {
+    const model = makeModel(refused("reset"));
+    mounted = mountReact(<PrivateWorkspaceSettings model={model} />);
+    expect(buttons(mounted)).toEqual(["Reset this device's settings"]);
+    const text = mounted.container.textContent;
+    expect(text).toContain("drafts in the old drive stay in Connect");
+    expect(text).toContain("no longer lists them or their submission links");
+    await act(async () => {
+      mounted?.container.findOne((el) => el.tagName === "BUTTON")?.click();
+      await Promise.resolve();
+    });
+    expect(model.reset).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Disconnect and Reset when the personal-drive settings are wrong", () => {
+    mounted = mountReact(
+      <PrivateWorkspaceSettings model={makeModel(refused("settings"))} />,
+    );
+    expect(buttons(mounted)).toEqual([
+      "Disconnect personal drive",
+      "Reset this device's settings",
+    ]);
+  });
+
+  it("offers no Reset while a drive syncs with the organization's host, and says why (M-d)", () => {
+    mounted = mountReact(
+      <PrivateWorkspaceSettings model={makeModel(refused("connect"))} />,
+    );
+    expect(buttons(mounted)).toEqual([]);
+    expect(mounted.container.textContent).toContain(
+      "Only a change in Connect ends this",
+    );
+  });
+
+  it("offers nothing when the signed-in account is not known", () => {
+    mounted = mountReact(
+      <PrivateWorkspaceSettings model={makeModel(refused("reset", null))} />,
+    );
+    expect(buttons(mounted)).toEqual([]);
   });
 });

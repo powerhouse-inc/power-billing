@@ -95,7 +95,11 @@ export async function discoverPersonalDrive(
       `Confirm that you trust ${drive.origin} before Billing contacts it.`,
     );
   }
-  if (input.organizationOrigins.includes(drive.origin)) {
+  if (
+    input.organizationOrigins.includes(
+      comparableOrigin(drive.origin) ?? drive.origin,
+    )
+  ) {
     return fail(
       `${drive.origin} serves your organization's billing drive. Its operators can read every drive on it, so private drafts need a host you control.`,
     );
@@ -234,8 +238,31 @@ export function compareRemoteRegistration({
 }
 
 /**
- * The origins of the organization drive's own sync channels: the hosts a
- * personal drive must not live on.
+ * The URL's origin in the form Billing compares hosts in, or null when it has
+ * none. `URL.origin` already folds scheme and host case, the default port,
+ * IPv6 brackets and punycode; this also drops the trailing dot of a fully
+ * qualified host ("org.example." is "org.example").
+ *
+ * Limit: an IP address, or another DNS name of the same host, still compares
+ * as a different origin. Telling those apart needs DNS, which Billing does not
+ * consult, so the organization-host checks are a backup to the rule that only
+ * this device writes its private-draft settings, after the contributor
+ * confirmed them.
+ */
+export function comparableOrigin(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.origin === "null") return null;
+  return `${parsed.protocol}//${parsed.host.replace(/\.(?=(:\d+)?$)/, "")}`;
+}
+
+/**
+ * The origins of the organization drive's own sync channels, as
+ * `comparableOrigin` gives them: the hosts a private drive must not sync with.
  */
 export function organizationOriginsOf({
   remotes,
@@ -247,11 +274,9 @@ export function organizationOriginsOf({
   const origins = new Set<string>();
   for (const remote of remotes) {
     if (remote.driveId !== organizationDriveId || !remote.url) continue;
-    try {
-      origins.add(new URL(remote.url).origin);
-    } catch {
-      // A channel without a parsable URL names no host.
-    }
+    // A channel without a parsable URL names no host.
+    const origin = comparableOrigin(remote.url);
+    if (origin) origins.add(origin);
   }
   return [...origins];
 }

@@ -1,0 +1,95 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { concernsPrivateSpace, debounce } from "./refresh-filter.js";
+
+const scope = {
+  documentIds: new Set(["draft-1", "index-1"]),
+  driveIds: new Set(["local-1", "personal-drive"]),
+};
+const doc = (id: string) => ({ header: { id } });
+
+describe("concernsPrivateSpace", () => {
+  it.each([
+    [
+      "an edit to a private draft",
+      { type: "updated", documents: [doc("draft-1")] },
+    ],
+    [
+      "an edit to this device's index",
+      { type: "updated", documents: [doc("x"), doc("index-1")] },
+    ],
+    [
+      "a deleted private draft",
+      { type: "deleted", documents: [], context: { childId: "draft-1" } },
+    ],
+    [
+      "a draft arriving in the personal drive",
+      {
+        type: "child_added",
+        documents: [],
+        context: { parentId: "personal-drive", childId: "new" },
+      },
+    ],
+    [
+      "a draft leaving a device-only drive",
+      {
+        type: "child_removed",
+        documents: [],
+        context: { parentId: "local-1", childId: "draft-1" },
+      },
+    ],
+  ])("reloads for %s", (_name, event) => {
+    expect(concernsPrivateSpace(event, scope)).toBe(true);
+  });
+
+  it.each([
+    [
+      "an organization submission edited",
+      { type: "updated", documents: [doc("sub-1")] },
+    ],
+    [
+      "a document deleted elsewhere",
+      { type: "deleted", documents: [], context: { childId: "sub-1" } },
+    ],
+    ["a deletion without a child", { type: "deleted", documents: [] }],
+    [
+      "a submission added to the app drive",
+      {
+        type: "child_added",
+        documents: [],
+        context: { parentId: "app-drive", childId: "sub-1" },
+      },
+    ],
+    ["a relationship without a parent", { type: "child_added", documents: [] }],
+    [
+      "a creation (its child_added follows)",
+      { type: "created", documents: [doc("draft-1")] },
+    ],
+  ])("does not reload for %s", (_name, event) => {
+    expect(concernsPrivateSpace(event, scope)).toBe(false);
+  });
+});
+
+describe("debounce", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("runs once after a burst, and not after cancel", () => {
+    vi.useFakeTimers();
+    const run = vi.fn();
+    const later = debounce(run, 250);
+    later.call();
+    vi.advanceTimersByTime(200);
+    later.call();
+    later.call();
+    vi.advanceTimersByTime(249);
+    expect(run).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(run).toHaveBeenCalledTimes(1);
+    later.call();
+    later.cancel();
+    later.cancel();
+    vi.advanceTimersByTime(1000);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+});

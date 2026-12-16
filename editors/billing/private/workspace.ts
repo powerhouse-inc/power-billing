@@ -8,14 +8,34 @@
  * It never writes to the organization drive the app is open on.
  */
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
-import { compareRemoteRegistration } from "./personal-endpoint.js";
+import { dropLegacyStorage, migrateLegacyStorage } from "./legacy-storage.js";
+import type { LegacyStorage } from "./legacy-storage.js";
+import {
+  comparableOrigin,
+  compareRemoteRegistration,
+  organizationOriginsOf,
+} from "./personal-endpoint.js";
 import type {
   RemoteRegistration,
   VerifiedPersonalDrive,
 } from "./personal-endpoint.js";
-import { accountKeyFor } from "./registry.js";
+import type {
+  PrivateIndexAction,
+  PrivateIndexEntry,
+} from "./private-index-model.js";
+import {
+  accountKeyFor,
+  deviceDriveSyncProblem,
+  documentInAnotherDriveReason,
+  NO_LOCAL_REACTOR_REASON,
+  PrivateSpaceRefusal,
+  retiredDriveSyncingWithOrganizationReason,
+} from "./registry.js";
 import type {
   AccountKey,
+  PersonalDriveRecord,
+  PrivateDraftLink,
+  RefusalRecovery,
   WorkspaceRecord,
   WorkspaceRegistry,
 } from "./registry.js";
@@ -25,12 +45,33 @@ export interface PrivateStoragePort {
   /** Sync remotes of the local reactor; null when Connect has no local reactor. */
   listRemotes(): readonly RemoteRegistration[] | null;
   driveExists(driveId: string): Promise<boolean>;
+  /**
+   * The documents (drives) with a relationship to this document. A document
+   * syncs through every drive that lists it, not only the one it was made in.
+   */
+  listParents(documentId: string): Promise<string[]>;
   /** Creates a drive in the local reactor only, with no sync remote. */
   createLocalDrive(name: string): Promise<string>;
   addRemote(input: { driveId: string; graphqlEndpoint: string }): Promise<void>;
-  removeRemote(driveId: string): Promise<void>;
+  /** Removes the drive's sync remotes with exactly this endpoint, and no other. */
+  removeRemote(input: {
+    driveId: string;
+    graphqlEndpoint: string;
+  }): Promise<void>;
   listInvoices(driveId: string): Promise<InvoiceDocument[]>;
   createInvoice(input: { driveId: string; name: string }): Promise<string>;
+  /** The Billing Private Index documents in one drive of the local reactor. */
+  listPrivateIndexes(driveId: string): Promise<PrivateIndexEntry[]>;
+  /** Creates an empty private index in a drive of the local reactor. */
+  createPrivateIndex(driveId: string): Promise<string>;
+  /**
+   * Applies actions to a private index. Rejects with `PrivateIndexRefusedError`
+   * when the model refuses one, and with another error when the write fails.
+   */
+  executePrivateIndex(
+    documentId: string,
+    actions: readonly PrivateIndexAction[],
+  ): Promise<void>;
 }
 
 export interface RenownUser {
@@ -46,58 +87,119 @@ export interface LoadPrivateWorkspaceInput {
   organizationDriveId: string;
   registry: WorkspaceRegistry;
   port: PrivateStoragePort;
+  /** This browser's old storage, moved into the private index once. */
+  legacy?: LegacyStorage | null;
 }
 
 export type DraftLocation = "device" | "personal";
+
+export interface PrivateDraft {
+  document: InvoiceDocument;
+  location: DraftLocation;
+  /** The private drive holding the draft. */
+  driveId: string;
+}
 
 export type PrivateWorkspaceView =
   | {
       kind: "refused";
       reason: string;
-      /** Set when this device's settings caused the refusal, so they can be reset or disconnected. */
+      /** The signed-in account, when the identity checks passed; null otherwise. */
       account: AccountKey | null;
+      /** What can end the refusal; Settings offers only these actions. */
+      recovery: RefusalRecovery;
     }
   | {
       kind: "ready";
       account: AccountKey;
       record: WorkspaceRecord;
-      drafts: { document: InvoiceDocument; location: DraftLocation }[];
+      drafts: PrivateDraft[];
+      /** Every private drive drafts are listed from: device-only drives, then the personal drive. */
+      privateDriveIds: string[];
+      /** Device-only drives Reset retired: watched for a sync with the organization's host. */
+      retiredDriveIds: string[];
+      /** This device's index documents. */
+      indexDocumentIds: string[];
+      /** Links from this account's drafts to submissions on this app drive. */
+      links: PrivateDraftLink[];
       create: () => Promise<string>;
     };
+
+export const MIGRATION_FAILED_REASON =
+  "Billing could not move this browser's saved private-draft settings and submission links into your device-only drafts drive. Nothing was lost; reload to try again, or reset this device's private space in Settings to drop them from this browser.";
 
 export async function loadPrivateWorkspace(
   input: LoadPrivateWorkspaceInput,
 ): Promise<PrivateWorkspaceView> {
   const identity = checkIdentity(input);
-  if (identity.kind === "refused") return { ...identity, account: null };
+  if (identity.kind === "refused") {
+    return { ...identity, account: null, recovery: "none" };
+  }
   const { account } = identity;
-  const loaded = readRecord(input.registry, account);
+  if (input.legacy) {
+    try {
+      await migrateLegacyStorage({
+        storage: input.legacy,
+        account,
+        address: input.shellAddress.trim().toLowerCase(),
+        organizationDriveId: input.organizationDriveId,
+        registry: input.registry,
+      });
+    } catch (error) {
+      if (error instanceof PrivateSpaceRefusal) {
+        return {
+          kind: "refused",
+          reason: error.message,
+          account,
+          recovery: error.recovery,
+        };
+      }
+      const detail = error instanceof Error ? ` (${error.message})` : "";
+      return {
+        kind: "refused",
+        reason: `${MIGRATION_FAILED_REASON}${detail}`,
+        account,
+        recovery: "reset",
+      };
+    }
+  }
+  const loaded = await readRecord(input.registry, account);
   if (loaded.kind === "refused") return { ...loaded, account };
-  const record = loaded.record;
+  const { record, links, deviceDriveIds, indexDocumentIds, retiredDriveIds } =
+    loaded;
   const assessed = assessRecord({
     record,
+    deviceDriveIds,
     organizationDriveId: input.organizationDriveId,
     remotes: input.port.listRemotes(),
   });
   if (assessed.kind === "refused") return { ...assessed, account };
 
-  const drives = privateDrives(record);
+  const drives = privateDrives(record, deviceDriveIds);
   const listed = await Promise.all(
     drives.map(async ({ driveId, location }) =>
       (await input.port.driveExists(driveId))
-        ? (await input.port.listInvoices(driveId)).map((document) => ({
-            document,
-            location,
-          }))
+        ? (await input.port.listInvoices(driveId)).map(
+            (document): PrivateDraft => ({ document, location, driveId }),
+          )
         : [],
     ),
   );
+  const drafts = listed.flat();
+  const elsewhere = await draftsInOtherDrives(input.port, drafts);
+  if (elsewhere) return { ...elsewhere, account };
 
   return {
     kind: "ready",
     account,
     record,
-    drafts: listed.flat(),
+    drafts,
+    privateDriveIds: drives.map((drive) => drive.driveId),
+    retiredDriveIds,
+    indexDocumentIds,
+    links: links.filter(
+      (link) => link.organizationDriveId === input.organizationDriveId,
+    ),
     create: () => createPrivateDraft({ ...input, account }),
   };
 }
@@ -109,24 +211,40 @@ const EMPTY_RECORD: WorkspaceRecord = {
   destination: "device",
 };
 
-function readRecord(
+interface Refused {
+  kind: "refused";
+  reason: string;
+  recovery: RefusalRecovery;
+}
+
+interface LoadedRecord {
+  kind: "ok";
+  record: WorkspaceRecord;
+  links: PrivateDraftLink[];
+  deviceDriveIds: string[];
+  indexDocumentIds: string[];
+  retiredDriveIds: string[];
+}
+
+async function readRecord(
   registry: WorkspaceRegistry,
   account: AccountKey,
-):
-  | { kind: "refused"; reason: string }
-  | { kind: "ok"; record: WorkspaceRecord } {
-  const read = registry.read(account);
+): Promise<Refused | LoadedRecord> {
+  const read = await registry.read(account);
   switch (read.kind) {
     case "empty":
-      return { kind: "ok", record: EMPTY_RECORD };
-    case "ok":
-      return { kind: "ok", record: read.record };
-    case "corrupt":
       return {
-        kind: "refused",
-        reason:
-          "This device's private workspace settings are damaged. Reset them in Settings; your drafts stay in their drives.",
+        kind: "ok",
+        record: EMPTY_RECORD,
+        links: [],
+        deviceDriveIds: [],
+        indexDocumentIds: [],
+        retiredDriveIds: read.retiredDriveIds,
       };
+    case "ok":
+      return read;
+    case "refused":
+      return read;
     default: {
       const exhaustive: never = read;
       return exhaustive;
@@ -136,47 +254,60 @@ function readRecord(
 
 /**
  * Checks the stored settings against the organization drive and the local
- * reactor's actual sync remotes. Billing never repairs a surprise silently.
+ * reactor's actual sync remotes, every time they are used. Billing never
+ * repairs a surprise silently.
  */
 function assessRecord({
   record,
+  deviceDriveIds,
   organizationDriveId,
   remotes,
 }: {
   record: WorkspaceRecord;
+  deviceDriveIds: readonly string[];
   organizationDriveId: string;
   remotes: readonly RemoteRegistration[] | null;
-}):
-  | { kind: "refused"; reason: string }
-  | { kind: "ok"; personalSync: PersonalSync } {
+}): Refused | { kind: "ok"; personalSync: PersonalSync } {
   if (remotes === null) {
     return {
       kind: "refused",
-      reason:
-        "This Connect has no local reactor, so a draft would be stored on a server. Private drafts need Connect's local storage.",
+      reason: NO_LOCAL_REACTOR_REASON,
+      recovery: "none",
     };
   }
-  if (
-    record.localDriveId === organizationDriveId ||
-    record.personal?.driveId === organizationDriveId
-  ) {
+  if (deviceDriveIds.includes(organizationDriveId)) {
     return {
       kind: "refused",
-      reason:
-        "This is one of your private drives. Open your organization's billing drive to use Billing.",
+      reason: PRIVATE_DRIVE_OPEN_REASON,
+      recovery: "none",
     };
   }
-  if (
-    record.localDriveId &&
-    remotes.some((remote) => remote.driveId === record.localDriveId)
-  ) {
+  if (record.personal?.driveId === organizationDriveId) {
     return {
       kind: "refused",
-      reason:
-        "Your device-only drafts drive has started syncing somewhere Billing did not set up. Billing stopped to keep the drafts private; check Connect's drive settings.",
+      reason: PRIVATE_DRIVE_OPEN_REASON,
+      recovery: "settings",
     };
   }
+  const organizationOrigins = organizationOriginsOf({
+    remotes,
+    organizationDriveId,
+  });
+  const syncing = deviceDriveSyncProblem({
+    driveIds: deviceDriveIds,
+    remotes,
+    organizationOrigins,
+  });
+  if (syncing) return { kind: "refused", ...syncing };
   if (!record.personal) return { kind: "ok", personalSync: "none" };
+  const problem = personalDriveProblem({
+    personal: record.personal,
+    deviceDriveIds,
+    organizationOrigins,
+  });
+  if (problem) {
+    return { kind: "refused", reason: problem, recovery: "settings" };
+  }
   const registration = compareRemoteRegistration({
     remotes,
     driveId: record.personal.driveId,
@@ -190,7 +321,11 @@ function assessRecord({
     case "mismatch":
       return {
         kind: "refused",
-        reason: `Your personal drive is syncing with ${registration.registeredUrl ?? "an unknown host"} instead of ${record.personal.origin}. Billing stopped; disconnect it in Settings and connect again.`,
+        reason: personalMismatchReason(
+          record.personal,
+          registration.registeredUrl,
+        ),
+        recovery: "settings",
       };
     default: {
       const exhaustive: never = registration;
@@ -199,14 +334,179 @@ function assessRecord({
   }
 }
 
+const PRIVATE_DRIVE_OPEN_REASON =
+  "This is one of your private drives. Open your organization's billing drive to use Billing.";
+
+function personalMismatchReason(
+  personal: PersonalDriveRecord,
+  registeredUrl: string | null,
+): string {
+  return `Your personal drive is syncing with ${registeredUrl ?? "an unknown host"} instead of ${personal.origin}. Billing stopped; disconnect it in Settings and connect again.`;
+}
+
+/**
+ * Why the stored personal drive may not receive private drafts, or null.
+ * Checked on every use, not only when it was connected: its sync endpoint is
+ * one https host, the one the contributor confirmed, and it does not serve
+ * the organization's billing drive.
+ */
+function personalDriveProblem({
+  personal,
+  deviceDriveIds,
+  organizationOrigins,
+}: {
+  personal: PersonalDriveRecord;
+  deviceDriveIds: readonly string[];
+  organizationOrigins: readonly string[];
+}): string | null {
+  if (deviceDriveIds.includes(personal.driveId)) {
+    return "Your private-draft settings name your device-only drafts drive as your personal drive. Billing stopped; disconnect the personal drive in Settings.";
+  }
+  const endpoint = httpsOriginOf(personal.graphqlEndpoint);
+  if (endpoint === null || endpoint !== comparableOrigin(personal.origin)) {
+    return `Your personal Switchboard settings do not sync with ${personal.origin} over https. Billing stopped; disconnect it in Settings and connect again.`;
+  }
+  if (organizationOrigins.includes(endpoint)) {
+    return `Your personal Switchboard settings point at ${endpoint}, which serves your organization's billing drive. Billing stopped to keep your drafts private; disconnect it in Settings.`;
+  }
+  return null;
+}
+
+/**
+ * Why a private draft in `driveId` may not be written now, or null. It reads
+ * nothing: pass the sync remotes as they are right before the write. A
+ * device-only drive must have no sync remote at all; the personal drive may
+ * sync only with the endpoint the contributor confirmed, on a host that does
+ * not serve the organization.
+ */
+export function draftWriteProblem({
+  driveId,
+  location,
+  record,
+  organizationDriveId,
+  remotes,
+}: {
+  driveId: string;
+  location: DraftLocation;
+  record: WorkspaceRecord;
+  organizationDriveId: string;
+  remotes: readonly RemoteRegistration[] | null;
+}): string | null {
+  if (remotes === null) return NO_LOCAL_REACTOR_REASON;
+  if (driveId === organizationDriveId) return PRIVATE_DRIVE_OPEN_REASON;
+  const organizationOrigins = organizationOriginsOf({
+    remotes,
+    organizationDriveId,
+  });
+  if (location === "device") {
+    return (
+      deviceDriveSyncProblem({
+        driveIds: [driveId],
+        remotes,
+        organizationOrigins,
+      })?.reason ?? null
+    );
+  }
+  const personal = record.personal;
+  if (personal?.driveId !== driveId) {
+    return "This draft's drive is no longer your personal drive. Billing stopped; reopen the draft from the list.";
+  }
+  const problem = personalDriveProblem({
+    personal,
+    deviceDriveIds: [],
+    organizationOrigins,
+  });
+  if (problem) return problem;
+  const registration = compareRemoteRegistration({
+    remotes,
+    driveId,
+    graphqlEndpoint: personal.graphqlEndpoint,
+  });
+  return registration.kind === "mismatch"
+    ? personalMismatchReason(personal, registration.registeredUrl)
+    : null;
+}
+
+/**
+ * Why the open private space must close now, from the sync remotes as they
+ * are, or null. Run whenever sync changes: a private drive that gained a sync
+ * remote it must not have, or a retired device-only drive that started
+ * syncing with the organization's host.
+ */
+export function privateSpaceProblem({
+  view,
+  organizationDriveId,
+  remotes,
+}: {
+  view: Extract<PrivateWorkspaceView, { kind: "ready" }>;
+  organizationDriveId: string;
+  remotes: readonly RemoteRegistration[] | null;
+}): string | null {
+  const drives = privateDrives(
+    view.record,
+    view.privateDriveIds.filter(
+      (driveId) => driveId !== view.record.personal?.driveId,
+    ),
+  );
+  for (const { driveId, location } of drives) {
+    const problem = draftWriteProblem({
+      driveId,
+      location,
+      record: view.record,
+      organizationDriveId,
+      remotes,
+    });
+    if (problem) return problem;
+  }
+  if (remotes === null) return NO_LOCAL_REACTOR_REASON;
+  const organizationOrigins = organizationOriginsOf({
+    remotes,
+    organizationDriveId,
+  });
+  const retiredHosts = new Set<string>();
+  for (const remote of remotes) {
+    if (!view.retiredDriveIds.includes(remote.driveId) || !remote.url) continue;
+    const origin = comparableOrigin(remote.url);
+    if (origin && organizationOrigins.includes(origin))
+      retiredHosts.add(origin);
+  }
+  return retiredHosts.size > 0
+    ? retiredDriveSyncingWithOrganizationReason([...retiredHosts])
+    : null;
+}
+
+/** A refusal when a listed draft also sits in a drive other than its own. */
+async function draftsInOtherDrives(
+  port: PrivateStoragePort,
+  drafts: readonly PrivateDraft[],
+): Promise<Refused | null> {
+  for (const draft of drafts) {
+    const elsewhere = (await port.listParents(draft.document.header.id)).filter(
+      (parent) => parent !== draft.driveId,
+    );
+    if (elsewhere.length > 0) {
+      const name = draft.document.header.name || draft.document.header.id;
+      return {
+        kind: "refused",
+        reason: documentInAnotherDriveReason(
+          `Your private draft "${name}"`,
+          elsewhere,
+        ),
+        recovery: "connect",
+      };
+    }
+  }
+  return null;
+}
+
 export type PersonalSync = "none" | "on" | "stopped";
 
 function privateDrives(
   record: WorkspaceRecord,
+  deviceDriveIds: readonly string[],
 ): { driveId: string; location: DraftLocation }[] {
-  const drives: { driveId: string; location: DraftLocation }[] = [];
-  if (record.localDriveId)
-    drives.push({ driveId: record.localDriveId, location: "device" });
+  const drives: { driveId: string; location: DraftLocation }[] =
+    deviceDriveIds.map((driveId) => ({ driveId, location: "device" }));
   if (record.personal)
     drives.push({ driveId: record.personal.driveId, location: "personal" });
   return drives;
@@ -216,15 +516,20 @@ async function createPrivateDraft(
   input: LoadPrivateWorkspaceInput & { account: AccountKey },
 ): Promise<string> {
   // Re-check everything: settings or sync may have changed since loading.
-  const loaded = readRecord(input.registry, input.account);
-  if (loaded.kind === "refused") throw new Error(loaded.reason);
+  const loaded = await readRecord(input.registry, input.account);
+  if (loaded.kind === "refused") {
+    throw new PrivateSpaceRefusal(loaded.reason, loaded.recovery);
+  }
   const record = loaded.record;
   const assessed = assessRecord({
     record,
+    deviceDriveIds: loaded.deviceDriveIds,
     organizationDriveId: input.organizationDriveId,
     remotes: input.port.listRemotes(),
   });
-  if (assessed.kind === "refused") throw new Error(assessed.reason);
+  if (assessed.kind === "refused") {
+    throw new PrivateSpaceRefusal(assessed.reason, assessed.recovery);
+  }
 
   const driveId = await destinationDrive({
     ...input,
@@ -236,6 +541,16 @@ async function createPrivateDraft(
       "Billing will not create a private draft in the organization drive.",
     );
   }
+  // The sync remotes as they are now, after every await above: a remote added
+  // while the destination was being prepared stops the draft here.
+  const problem = draftWriteProblem({
+    driveId,
+    location: record.destination,
+    record,
+    organizationDriveId: input.organizationDriveId,
+    remotes: input.port.listRemotes(),
+  });
+  if (problem) throw new Error(problem);
   return input.port.createInvoice({ driveId, name: "New invoice" });
 }
 
@@ -258,19 +573,9 @@ async function destinationDrive(
         );
       }
       return record.personal.driveId;
-    case "device": {
-      if (
-        record.localDriveId &&
-        (await input.port.driveExists(record.localDriveId))
-      ) {
-        return record.localDriveId;
-      }
-      const driveId = await input.port.createLocalDrive(
-        "Billing · private drafts (this device)",
-      );
-      input.registry.write(input.account, { ...record, localDriveId: driveId });
-      return driveId;
-    }
+    case "device":
+      // The device-only drive holds the device index; both are made on first use.
+      return input.registry.ensureDeviceDrive(input.account);
     default: {
       const exhaustive: never = record;
       return exhaustive;
@@ -304,6 +609,15 @@ function checkIdentity({
   return { kind: "ok", account };
 }
 
+/** The URL's comparable origin when it is an https URL, else null. */
+function httpsOriginOf(url: string): string | null {
+  try {
+    return new URL(url).protocol === "https:" ? comparableOrigin(url) : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface ConnectPersonalDriveInput {
   account: AccountKey;
   registry: WorkspaceRegistry;
@@ -332,10 +646,25 @@ export async function connectPersonalDrive(
       "This Connect has no local reactor to sync a personal drive with.",
     );
   }
-  const loaded = readRecord(input.registry, input.account);
+  const loaded = await readRecord(input.registry, input.account);
   if (loaded.kind === "refused") throw new Error(loaded.reason);
-  if (loaded.record.localDriveId === verified.driveId) {
+  if (loaded.deviceDriveIds.includes(verified.driveId)) {
     throw new Error("That drive is your device-only drafts drive.");
+  }
+  const organizationOrigins = organizationOriginsOf({
+    remotes,
+    organizationDriveId: input.organizationDriveId,
+  });
+  const endpoint = httpsOriginOf(verified.graphqlEndpoint);
+  if (endpoint === null || endpoint !== comparableOrigin(verified.origin)) {
+    throw new Error(
+      `${verified.origin} asked Billing to sync somewhere else. Billing only syncs with the host you confirmed, over https.`,
+    );
+  }
+  if (organizationOrigins.includes(endpoint)) {
+    throw new Error(
+      `${verified.origin} serves your organization's billing drive, so it cannot hold private drafts.`,
+    );
   }
   const registration = compareRemoteRegistration({
     remotes,
@@ -353,63 +682,106 @@ export async function connectPersonalDrive(
       graphqlEndpoint: verified.graphqlEndpoint,
     });
   }
-  input.registry.write(input.account, {
-    version: 1,
-    localDriveId: loaded.record.localDriveId,
-    destination: "personal",
-    personal: {
-      driveId: verified.driveId,
-      name: verified.name,
-      url: verified.url,
-      origin: verified.origin,
-      graphqlEndpoint: verified.graphqlEndpoint,
-      confirmedAt: input.now.toISOString(),
-    },
+  await input.registry.connect(input.account, {
+    driveId: verified.driveId,
+    name: verified.name,
+    url: verified.url,
+    origin: verified.origin,
+    graphqlEndpoint: verified.graphqlEndpoint,
+    confirmedAt: input.now.toISOString(),
   });
 }
 
 /**
- * Stops syncing the personal drive on this device. Nothing is deleted: the
- * drive and its drafts stay on the host and in this device's replica, and new
- * drafts go to the device again.
+ * Stops syncing the personal drive on this device. Removes only the sync
+ * channel Billing set up for it (its verified endpoint), never another drive's
+ * or another channel, and writes only to this device's own index. Nothing is
+ * deleted: the drive and its drafts stay on the host and in this device's
+ * replica, and new drafts go to the device again.
  */
 export async function disconnectPersonalDrive(input: {
   account: AccountKey;
   registry: WorkspaceRegistry;
   port: PrivateStoragePort;
+  organizationDriveId: string;
 }): Promise<void> {
-  const read = input.registry.read(input.account);
-  if (read.kind !== "ok" || !read.record.personal) return;
-  await input.port.removeRemote(read.record.personal.driveId);
-  input.registry.write(input.account, {
-    version: 1,
-    localDriveId: read.record.localDriveId,
-    destination: "device",
-    personal: null,
-  });
+  const read = await input.registry.read(input.account);
+  if (read.kind === "refused") throw new Error(read.reason);
+  const personal = read.kind === "ok" ? read.record.personal : null;
+  if (!personal || read.kind !== "ok") {
+    throw new Error("No personal Switchboard is connected on this device.");
+  }
+  if (
+    personal.driveId !== input.organizationDriveId &&
+    !read.deviceDriveIds.includes(personal.driveId)
+  ) {
+    await input.port.removeRemote({
+      driveId: personal.driveId,
+      graphqlEndpoint: personal.graphqlEndpoint,
+    });
+  }
+  await input.registry.disconnect(input.account);
+}
+
+/**
+ * Settings > Reset. When this device's index can be read, forgets the
+ * personal-drive choice in it. When the refusal says Reset helps (the index
+ * is gone, or its drive syncs with a host that is not the organization's),
+ * retires the index: the next draft starts a new device-only drafts drive,
+ * and the retired drive stays watched for a sync with the organization's
+ * host. It also drops this browser's old private-space entries, if any are
+ * left. It refuses, changing nothing, when the refusal comes from the
+ * environment (no local reactor, no browser storage) or from a sync only
+ * Connect can remove. Sync remotes and drafts are left as they are.
+ */
+export async function resetPrivateSpace(input: {
+  account: AccountKey;
+  registry: WorkspaceRegistry;
+  /**
+   * The refusal the contributor saw, if any. Reset changes nothing unless it
+   * said Reset helps: a refusal the registry cannot see again (the old
+   * browser entries name a drive that syncs) is still honoured.
+   */
+  refusal?: { reason: string; recovery: RefusalRecovery } | null;
+  /** This browser's old entries for the account on this app drive, dropped on Reset. */
+  legacy?: {
+    storage: LegacyStorage;
+    organizationDriveId: string;
+    address: string;
+  } | null;
+}): Promise<void> {
+  const refusal = input.refusal;
+  if (
+    refusal &&
+    refusal.recovery !== "reset" &&
+    refusal.recovery !== "settings"
+  ) {
+    throw new Error(refusal.reason);
+  }
+  const read = await input.registry.read(input.account);
+  if (read.kind === "refused") {
+    if (read.recovery !== "reset") throw new Error(read.reason);
+    input.registry.retire(input.account);
+  } else if (read.kind === "ok") {
+    await input.registry.disconnect(input.account);
+  }
+  if (input.legacy) {
+    dropLegacyStorage({ ...input.legacy, account: input.account });
+  }
 }
 
 /** Chooses where new drafts go. Existing drafts stay where they are. */
-export function setDraftDestination(input: {
+export async function setDraftDestination(input: {
   account: AccountKey;
   registry: WorkspaceRegistry;
   destination: DraftLocation;
-}): void {
-  const loaded = readRecord(input.registry, input.account);
+}): Promise<void> {
+  const loaded = await readRecord(input.registry, input.account);
   if (loaded.kind === "refused") throw new Error(loaded.reason);
-  const { record } = loaded;
-  if (input.destination === "personal") {
-    if (!record.personal) {
-      throw new Error(
-        "Connect a personal Switchboard before sending new drafts there.",
-      );
-    }
-    input.registry.write(input.account, {
-      ...record,
-      destination: "personal",
-      personal: record.personal,
-    });
-    return;
+  if (input.destination === "personal" && !loaded.record.personal) {
+    throw new Error(
+      "Connect a personal Switchboard before sending new drafts there.",
+    );
   }
-  input.registry.write(input.account, { ...record, destination: "device" });
+  await input.registry.choose(input.account, input.destination);
 }

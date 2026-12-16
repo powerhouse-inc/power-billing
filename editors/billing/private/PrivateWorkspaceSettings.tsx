@@ -36,8 +36,8 @@ export interface SettingsModel {
     expectedDriveId: string;
   }) => Promise<{ kind: "synced" } | { kind: "pending" }>;
   disconnect: () => Promise<void>;
-  choose: (destination: DraftLocation) => void;
-  reset: () => void;
+  choose: (destination: DraftLocation) => Promise<void>;
+  reset: () => Promise<void>;
 }
 
 function messageOf(error: unknown): string {
@@ -91,7 +91,10 @@ function RefusedPanel({
 }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const recoverable = view.account !== null;
+  const canReset =
+    view.account !== null &&
+    (view.recovery === "reset" || view.recovery === "settings");
+  const canDisconnect = view.account !== null && view.recovery === "settings";
 
   async function run(action: () => Promise<void> | void) {
     setBusy(true);
@@ -114,21 +117,37 @@ function RefusedPanel({
           <span>{view.reason}</span>
         </div>
       </div>
-      {recoverable && (
+      {view.recovery === "connect" && (
+        <p className="bp-muted">
+          Only a change in Connect ends this, as the message above says. Billing
+          checks again whenever a sync changes, and on reload. Resetting is not
+          offered here, because it would hide this warning while that drive
+          keeps syncing.
+        </p>
+      )}
+      {(canReset || canDisconnect) && (
         <div className="bp-section">
           <p className="bp-muted">
-            Disconnecting stops syncing on this device. Resetting forgets this
-            device's choices for your account. Neither deletes a draft.
+            {canDisconnect
+              ? "Disconnecting stops syncing your personal drive on this device. "
+              : null}
+            Resetting forgets this device's private-draft settings for your
+            account. If Billing cannot use your device-only drafts drive, the
+            next draft starts a new one: drafts in the old drive stay in
+            Connect, but Billing no longer lists them or their submission links.
+            Nothing is deleted.
           </p>
           <div className="bp-row">
-            <button
-              type="button"
-              className="bp-button"
-              disabled={busy}
-              onClick={() => void run(() => model.disconnect())}
-            >
-              Disconnect personal drive
-            </button>
+            {canDisconnect && (
+              <button
+                type="button"
+                className="bp-button"
+                disabled={busy}
+                onClick={() => void run(() => model.disconnect())}
+              >
+                Disconnect personal drive
+              </button>
+            )}
             <button
               type="button"
               className="bp-button"
@@ -162,10 +181,10 @@ function ReadyPanel({
   const [problem, setProblem] = useState<string | null>(null);
   const legendId = useId();
 
-  function choose(destination: DraftLocation) {
+  async function choose(destination: DraftLocation) {
     setProblem(null);
     try {
-      model.choose(destination);
+      await model.choose(destination);
     } catch (error) {
       setProblem(messageOf(error));
     }
@@ -205,7 +224,7 @@ function ReadyPanel({
             type="radio"
             name={`${legendId}-destination`}
             checked={record.destination === "device"}
-            onChange={() => choose("device")}
+            onChange={() => void choose("device")}
           />
           <span className="bp-choice-title">
             <Monitor className="bp-icon" aria-hidden />
@@ -222,7 +241,7 @@ function ReadyPanel({
             name={`${legendId}-destination`}
             checked={record.destination === "personal"}
             disabled={!personal}
-            onChange={() => choose("personal")}
+            onChange={() => void choose("personal")}
           />
           <span className="bp-choice-title">
             <Cloud className="bp-icon" aria-hidden />
