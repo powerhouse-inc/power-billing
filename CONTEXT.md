@@ -60,6 +60,10 @@ _Avoid_: Team list, member list, access list
 The organization's two optional settings, both off by default: payment must be made by someone other than the approver, and only another administrator can change your roles. Administrators change them and each change is recorded.
 _Avoid_: Organization settings, flags
 
+**Policy-off request**:
+An administrator's request to turn one or both policies off; nothing changes until a different administrator confirms it, and any administrator can cancel it.
+_Avoid_: Policy disable request, policy turn-off, pending policy change
+
 **Directory history**:
 The read-only record, visible to administrators, of who changed directory entries or policies and when.
 _Avoid_: Changes log, audit log, audit trail

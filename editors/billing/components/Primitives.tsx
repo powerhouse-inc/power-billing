@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef } from "react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 import { X } from "lucide-react";
 import { getStageMeta } from "../vocabulary.js";
 import type { Stage } from "../vocabulary.js";
@@ -25,7 +25,7 @@ export function Button({
   className = "",
   type = "button",
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+}: ComponentPropsWithRef<"button"> & {
   kind?: "primary" | "secondary" | "quiet" | "danger";
 }) {
   return (
@@ -97,24 +97,34 @@ export function Segment<T extends string>({
   value,
   change,
   label,
+  badges,
 }: {
   items: readonly T[];
   value: T;
   change: (value: T) => void;
   label: string;
+  badges?: Partial<Record<T, string | number>>;
 }) {
   return (
     <div className="bl-segment" role="group" aria-label={label}>
-      {items.map((name) => (
-        <button
-          type="button"
-          key={name}
-          aria-pressed={name === value}
-          onClick={() => change(name)}
-        >
-          {name}
-        </button>
-      ))}
+      {items.map((name) => {
+        const badge = badges?.[name];
+        return (
+          <button
+            type="button"
+            key={name}
+            aria-pressed={name === value}
+            onClick={() => change(name)}
+          >
+            <span>{name}</span>
+            {badge !== undefined ? (
+              <span className="bl-segment-badge" aria-hidden="true">
+                {badge}
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
     </div>
   );
 }

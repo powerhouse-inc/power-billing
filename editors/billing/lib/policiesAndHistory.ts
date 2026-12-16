@@ -3,11 +3,13 @@ import type {
   DirectoryHistoryEntry,
   Policies,
   PolicyName,
+  PolicyTurnOff,
   Role,
   Workspace,
   WorkspaceAbility,
 } from "../../../billing/protocol.js";
 import { shortAddress } from "../vocabulary.js";
+import { BillingCommandError } from "./billingClient.js";
 
 export interface PolicyMeta {
   key: PolicyName;
@@ -95,6 +97,82 @@ export function formatPolicyToggleNotice(
 ): string {
   const label = POLICY_META[policy].label;
   return enabled ? `Turned on "${label}".` : `Turned off "${label}".`;
+}
+
+/**
+ * Policy keys marked `true` in a `PolicyTurnOff` payload, in display order.
+ */
+export function policyNamesFromTurnOff(turnOff: PolicyTurnOff): PolicyName[] {
+  return POLICY_LIST.filter((item) => turnOff[item.key]).map(
+    (item) => item.key,
+  );
+}
+
+/**
+ * Build a `PolicyTurnOff` payload targeting a single policy.
+ */
+export function buildSinglePolicyTurnOff(policy: PolicyName): PolicyTurnOff {
+  return {
+    separateApproverAndPayer: policy === "separateApproverAndPayer",
+    adminRoleChangesNeedAnotherAdmin:
+      policy === "adminRoleChangesNeedAnotherAdmin",
+  };
+}
+
+/**
+ * Format one or more policy names in plain English, quoted and joined with "and".
+ */
+export function formatPolicyNames(policies: readonly PolicyName[]): string {
+  return policies
+    .map((policy) => `"${POLICY_META[policy].label}"`)
+    .join(" and ");
+}
+
+/**
+ * True when an open policy-off request is waiting for this administrator to confirm.
+ * Driven strictly by `workspace.policyRequest` and server `workspace.can` (`confirmPolicyOff`).
+ */
+export function hasPendingPolicyRequestForAdmin(
+  workspace: Pick<Workspace, "policyRequest" | "can"> | null | undefined,
+): boolean {
+  return Boolean(
+    workspace?.policyRequest &&
+    hasWorkspaceAbility(workspace, "confirmPolicyOff"),
+  );
+}
+
+/**
+ * Human-readable refusal message for policy commands (`setPolicies`,
+ * `requestPolicyOff`, `confirmPolicyOff`, `cancelPolicyOff`).
+ */
+export function formatPolicyCommandError(err: unknown): string {
+  if (err instanceof BillingCommandError) {
+    const raw = err.message.trim();
+    switch (err.code) {
+      case "STALE_REVISION":
+        return "Settings or access changed since you loaded them. The latest settings have been reloaded — review and try again.";
+      case "NOT_FOUND":
+        return (
+          raw ||
+          "This request to turn a policy off is no longer open — reload to see the current state."
+        );
+      case "INVALID_STATE":
+        return (
+          raw ||
+          "A request to turn a policy off is already waiting. Confirm or cancel it first."
+        );
+      case "FORBIDDEN":
+        return raw || "Only an administrator can change these settings.";
+      case "SECOND_ADMIN_REQUIRED":
+        return (
+          raw ||
+          "Turning a policy off needs another administrator to confirm. Add another administrator first."
+        );
+      default:
+        return raw || "Unable to save policy changes.";
+    }
+  }
+  return err instanceof Error ? err.message : "Unable to save policy changes.";
 }
 
 export interface FormattedDirectoryChange {
@@ -187,31 +265,38 @@ export function formatDirectoryChange(
           : { label: "Policy off", tone: "amber" },
       };
     }
-    // ADR 0013 (ticket 15): plain text until the UI half of the ticket.
     case "policyOffRequested":
       return {
-        text: `Asked to turn off ${policyLabels(change.policies)}`,
-        badge: { label: "Policy off asked", tone: "amber" },
+        text: `Asked to turn off ${formatPolicyNames(change.policies)}`,
+        badge: { label: "Policy off requested", tone: "amber" },
       };
-    case "policyOffConfirmed":
+    case "policyOffConfirmed": {
+      const requester =
+        change.requestedByName.trim() || shortAddress(change.requestedBy);
       return {
-        text: `Confirmed ${change.requestedByName}'s request to turn off ${policyLabels(change.policies)}`,
+        text: `Confirmed ${requester}'s request to turn off ${formatPolicyNames(change.policies)}`,
         badge: { label: "Policy off confirmed", tone: "amber" },
       };
-    case "policyOffCancelled":
+    }
+    case "policyOffCancelled": {
+      const isWithdrawn =
+        actorAddress !== null &&
+        change.requestedBy.toLowerCase() === actorAddress.toLowerCase();
+      if (isWithdrawn) {
+        return {
+          text: `Withdrew request to turn off ${formatPolicyNames(change.policies)}`,
+          badge: { label: "Request withdrawn", tone: "slate" },
+        };
+      }
+      const requester =
+        change.requestedByName.trim() || shortAddress(change.requestedBy);
       return {
-        text:
-          actorAddress !== null &&
-          change.requestedBy.toLowerCase() === actorAddress.toLowerCase()
-            ? `Withdrew the request to turn off ${policyLabels(change.policies)}`
-            : `Declined ${change.requestedByName}'s request to turn off ${policyLabels(change.policies)}`,
-        badge: { label: "Request cancelled", tone: "slate" },
+        text: `Declined ${requester}'s request to turn off ${formatPolicyNames(change.policies)}`,
+        badge: { label: "Request declined", tone: "slate" },
       };
+    }
   }
 }
-
-const policyLabels = (policies: readonly PolicyName[]) =>
-  policies.map((policy) => `"${POLICY_META[policy].label}"`).join(" and ");
 
 export function formatDirectoryHistoryEntry(
   entry: DirectoryHistoryEntry,

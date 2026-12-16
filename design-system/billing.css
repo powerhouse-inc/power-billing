@@ -286,6 +286,21 @@
   box-shadow: 0 1px 4px #17243822;
 }
 
+.billing .bl-segment-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--bl-amber-bg);
+  color: var(--bl-amber);
+  font-size: var(--bl-caption);
+  font-weight: 600;
+  line-height: 1;
+}
+
 .billing label:not(.bl-invoice-embed *, .bl-drive-document *) {
   display: grid;
   gap: 6px;
@@ -577,6 +592,37 @@
   font-size: var(--bl-caption);
   font-weight: 430;
   color: var(--bl-muted);
+}
+
+.billing .ba-side .bl-nav-has-alert {
+  position: relative;
+}
+
+.billing .ba-side .bl-nav-alert {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--bl-amber-bg);
+  color: var(--bl-amber);
+  font-size: var(--bl-caption);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.billing .ba-collapsed .ba-side .bl-nav-has-alert::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bl-amber);
 }
 
 .billing .ba-collapsed .ba-side {
@@ -2235,6 +2281,80 @@
   align-self: center;
 }
 
+.billing .bm-policy-readonly-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--bl-2);
+}
+
+.billing .bm-policy-request-body {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bl-3);
+  min-width: 0;
+}
+
+.billing .bm-policy-request-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.billing .bm-policy-request-copy strong {
+  font-weight: 600;
+  color: inherit;
+}
+
+.billing .bm-policy-request-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bl-2);
+  flex: none;
+}
+
+.billing .bm-policy-notice .bl-between {
+  gap: var(--bl-3);
+}
+
+.billing .bm-policy-hint {
+  font-size: var(--bl-small);
+  color: var(--bl-muted);
+  margin-top: 2px;
+}
+
+.billing .bm-policy-hint-warn {
+  color: var(--bl-amber);
+  font-weight: 520;
+}
+
+.billing .bm-policy-confirm-list {
+  list-style: none;
+  margin: 0;
+  padding: var(--bl-3) var(--bl-4);
+  border: 1px solid var(--bl-line);
+  border-radius: var(--bl-radius);
+  background: var(--bl-rail);
+  display: grid;
+  gap: var(--bl-3);
+}
+
+.billing .bm-policy-confirm-list li {
+  display: grid;
+  gap: 2px;
+}
+
+.billing .bm-policy-confirm-list strong {
+  font-weight: 600;
+  color: var(--bl-text);
+}
+
 .billing .bm-changes-list {
   list-style: none;
   margin: 0;
@@ -2503,6 +2623,7 @@
   }
   .billing .bm-policy-control {
     width: 100%;
+    flex-wrap: wrap;
     justify-content: space-between;
   }
   .billing .bm-tags {
@@ -2545,6 +2666,13 @@
   }
   .billing .bl-title {
     gap: 4px;
+  }
+  .billing .bm-policy-readonly > div {
+    grid-template-columns: 1fr;
+  }
+  .billing .bm-policy-readonly dd {
+    text-align: left;
+    justify-content: flex-start;
   }
 }
 
@@ -2593,8 +2721,13 @@
   .billing textarea:not(.bl-invoice-embed *, .bl-drive-document *) {
     font-size: 1rem;
   }
-  .billing .bl-actions > .bl-btn {
+  .billing .bl-actions > .bl-btn,
+  .billing .bm-policy-request-actions > .bl-btn,
+  .billing .bm-policy-notice .bl-btn {
     flex: 1 1 auto;
+  }
+  .billing .bm-policy-request-actions {
+    width: 100%;
   }
   .billing .bl-panel,
   .billing .bl-dialog {

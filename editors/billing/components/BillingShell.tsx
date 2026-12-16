@@ -58,6 +58,7 @@ export function BillingShell({
   hasFinanceAccess,
   canCreateDraft,
   creatingDraft,
+  settingsAlert = false,
   onNavigate,
   onOpenEntry,
   onCreateDraft,
@@ -79,6 +80,7 @@ export function BillingShell({
   hasFinanceAccess: boolean;
   canCreateDraft: boolean;
   creatingDraft?: boolean;
+  settingsAlert?: boolean;
   onNavigate: (dest: BillingPage) => void;
   onOpenEntry: (entry: BillingEntry) => void;
   onCreateDraft: () => void;
@@ -215,20 +217,34 @@ export function BillingShell({
   function renderNavItem(name: BillingPage | "Agent") {
     const Icon = PAGE_ICONS[name];
     const count = name === "Agent" ? undefined : counts[name];
+    const hasAlert = name === "Settings" && settingsAlert;
+    const description = hasAlert
+      ? "Policy request waiting for confirmation"
+      : count !== undefined
+        ? `${count} invoices`
+        : undefined;
     return (
       <button
         type="button"
         key={name}
-        className="bl-nav"
+        className={hasAlert ? "bl-nav bl-nav-has-alert" : "bl-nav"}
         aria-label={name}
-        aria-description={count !== undefined ? `${count} invoices` : undefined}
-        title={name}
+        aria-description={description}
+        title={
+          hasAlert ? "Settings — Policy request waiting for confirmation" : name
+        }
         aria-current={name === activeNavKey ? "page" : undefined}
         onClick={() => go(name)}
       >
         <Icon aria-hidden="true" />
         <span>{name}</span>
-        {count !== undefined ? <small aria-hidden="true">{count}</small> : null}
+        {hasAlert ? (
+          <span className="bl-nav-alert" aria-hidden="true">
+            1
+          </span>
+        ) : count !== undefined ? (
+          <small aria-hidden="true">{count}</small>
+        ) : null}
       </button>
     );
   }

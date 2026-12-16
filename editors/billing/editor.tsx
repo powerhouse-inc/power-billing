@@ -27,6 +27,7 @@ import type {
   Evidence,
   InvoiceSnapshot,
   Policies,
+  PolicyTurnOff,
   SubmissionDetail,
 } from "../../billing/protocol.js";
 import { AccessView, BootstrapView } from "./components/AccessView.js";
@@ -42,7 +43,10 @@ import { editorConfig } from "./config.js";
 import { useBillingWorkspace } from "./hooks/useBillingWorkspace.js";
 import { BillingCommandError } from "./lib/billingClient.js";
 import { computeSubmissionKey } from "./lib/draftLinks.js";
-import { resolveDraftHeaderTitle } from "./lib/policiesAndHistory.js";
+import {
+  hasPendingPolicyRequestForAdmin,
+  resolveDraftHeaderTitle,
+} from "./lib/policiesAndHistory.js";
 import {
   buildWorkspaceCollections,
   deriveRoleViewModel,
@@ -378,6 +382,45 @@ function AuthenticatedBillingApp({
     [billingWs],
   );
 
+  const handleRequestPolicyOff = useCallback(
+    async (turnOff: PolicyTurnOff) => {
+      const result = await billingWs.runCommand({
+        type: "requestPolicyOff",
+        turnOff,
+      });
+      if (!result.ok) {
+        throw new BillingCommandError(result.error);
+      }
+    },
+    [billingWs],
+  );
+
+  const handleConfirmPolicyOff = useCallback(
+    async (requestId: string) => {
+      const result = await billingWs.runCommand({
+        type: "confirmPolicyOff",
+        requestId,
+      });
+      if (!result.ok) {
+        throw new BillingCommandError(result.error);
+      }
+    },
+    [billingWs],
+  );
+
+  const handleCancelPolicyOff = useCallback(
+    async (requestId: string) => {
+      const result = await billingWs.runCommand({
+        type: "cancelPolicyOff",
+        requestId,
+      });
+      if (!result.ok) {
+        throw new BillingCommandError(result.error);
+      }
+    },
+    [billingWs],
+  );
+
   const handleLoadDirectoryHistory = useCallback(
     async (opts?: {
       before?: string | null;
@@ -701,6 +744,9 @@ function AuthenticatedBillingApp({
           privateSettings={privateWs.settings}
           onCommitDirectory={handleCommitDirectory}
           onSetPolicies={handleSetPolicies}
+          onRequestPolicyOff={handleRequestPolicyOff}
+          onConfirmPolicyOff={handleConfirmPolicyOff}
+          onCancelPolicyOff={handleCancelPolicyOff}
           onLoadDirectoryHistory={handleLoadDirectoryHistory}
           onRefresh={() => billingWs.refresh()}
         />
@@ -725,9 +771,13 @@ function AuthenticatedBillingApp({
           directory={billingWs.workspace.directory}
           me={billingWs.workspace.me.address}
           policies={billingWs.workspace.policies ?? null}
+          policyRequest={billingWs.workspace.policyRequest ?? null}
           can={billingWs.workspace.can}
           onCommit={handleCommitDirectory}
           onSetPolicies={handleSetPolicies}
+          onRequestPolicyOff={handleRequestPolicyOff}
+          onConfirmPolicyOff={handleConfirmPolicyOff}
+          onCancelPolicyOff={handleCancelPolicyOff}
           onLoadDirectoryHistory={handleLoadDirectoryHistory}
           onReloadWorkspace={() => billingWs.refresh()}
         />
@@ -769,6 +819,9 @@ function AuthenticatedBillingApp({
           privateSettings={privateWs.settings}
           onCommitDirectory={handleCommitDirectory}
           onSetPolicies={handleSetPolicies}
+          onRequestPolicyOff={handleRequestPolicyOff}
+          onConfirmPolicyOff={handleConfirmPolicyOff}
+          onCancelPolicyOff={handleCancelPolicyOff}
           onLoadDirectoryHistory={handleLoadDirectoryHistory}
           onRefresh={() => billingWs.refresh()}
         />
@@ -913,6 +966,7 @@ function AuthenticatedBillingApp({
       hasFinanceAccess={viewModel?.hasFinanceAccess ?? false}
       canCreateDraft={viewModel?.canCreateDraft ?? false}
       creatingDraft={creatingDraft}
+      settingsAlert={hasPendingPolicyRequestForAdmin(billingWs.workspace)}
       onNavigate={handleNavigate}
       onOpenEntry={handleOpenEntry}
       onCreateDraft={() => void handleCreateDraft()}

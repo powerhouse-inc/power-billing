@@ -28,16 +28,18 @@ interface HistoryLoadState {
  */
 export function DirectoryChangesPanel({
   revision,
+  policyRequestId = null,
   onLoadPage,
 }: {
   revision: number;
+  policyRequestId?: string | null;
   onLoadPage: (opts?: {
     before?: string | null;
     limit?: number;
   }) => Promise<DirectoryHistoryPage>;
 }) {
   const [reloadNonce, setReloadNonce] = useState(0);
-  const requestKey = `${revision}:${reloadNonce}`;
+  const requestKey = `${revision}:${policyRequestId ?? ""}:${reloadNonce}`;
   const [state, setState] = useState<HistoryLoadState>({
     requestKey: null,
     entries: [],

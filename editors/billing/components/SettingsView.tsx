@@ -1,13 +1,25 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Building2, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
+import {
+  Building2,
+  Clock3,
+  LockKeyhole,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
 import type {
   Directory,
   DirectoryHistoryPage,
   Policies,
+  PolicyTurnOff,
   Workspace,
 } from "../../../billing/protocol.js";
-import { hasWorkspaceAbility } from "../lib/policiesAndHistory.js";
+import {
+  formatPolicyNames,
+  hasPendingPolicyRequestForAdmin,
+  hasWorkspaceAbility,
+  policyNamesFromTurnOff,
+} from "../lib/policiesAndHistory.js";
 import { shortAddress } from "../vocabulary.js";
 import { AccessView } from "./AccessView.js";
 import type { AccessTab } from "./AccessView.js";
@@ -25,6 +37,9 @@ export function SettingsView({
   privateSettings,
   onCommitDirectory,
   onSetPolicies,
+  onRequestPolicyOff,
+  onConfirmPolicyOff,
+  onCancelPolicyOff,
   onLoadDirectoryHistory,
   onRefresh,
 }: {
@@ -36,6 +51,9 @@ export function SettingsView({
   privateSettings: ReactNode;
   onCommitDirectory: (next: Directory) => Promise<void>;
   onSetPolicies?: (revision: number, next: Policies) => Promise<void>;
+  onRequestPolicyOff?: (turnOff: PolicyTurnOff) => Promise<void>;
+  onConfirmPolicyOff?: (requestId: string) => Promise<void>;
+  onCancelPolicyOff?: (requestId: string) => Promise<void>;
   onLoadDirectoryHistory?: (opts?: {
     before?: string | null;
     limit?: number;
@@ -44,6 +62,14 @@ export function SettingsView({
 }) {
   const hasDirectory = Boolean(workspace?.directory);
   const isFormerMember = Boolean(workspace?.me.former);
+  const policyRequest = workspace?.policyRequest ?? null;
+  const policyRequestWaitingForMe = hasPendingPolicyRequestForAdmin(workspace);
+  const canManagePolicies =
+    hasDirectory &&
+    (hasWorkspaceAbility(workspace, "setPolicies") ||
+      hasWorkspaceAbility(workspace, "requestPolicyOff") ||
+      hasWorkspaceAbility(workspace, "confirmPolicyOff") ||
+      hasWorkspaceAbility(workspace, "cancelPolicyOff"));
   const tabs: SettingsTab[] = hasDirectory
     ? ["People and access", "Private workspace", "Organization"]
     : isFormerMember
@@ -60,12 +86,20 @@ export function SettingsView({
   const [accessInitialTab, setAccessInitialTab] = useState<AccessTab>("People");
   const effectiveTab = tabs.includes(tab) ? tab : tabs[0];
 
+  function openPoliciesTab() {
+    setAccessInitialTab("Policies");
+    setTab("People and access");
+  }
+
   const tabControl =
     tabs.length > 1 ? (
       <Segment
         label="Settings sections"
         items={tabs}
         value={effectiveTab}
+        badges={
+          policyRequestWaitingForMe ? { "People and access": 1 } : undefined
+        }
         change={(next) => {
           if (next === "People and access") setAccessInitialTab("People");
           setTab(next);
@@ -82,11 +116,15 @@ export function SettingsView({
           directory={workspace.directory}
           me={workspace.me.address}
           policies={workspace.policies ?? null}
+          policyRequest={policyRequest}
           can={workspace.can}
           initialTab={accessInitialTab}
           headerAccessory={tabControl}
           onCommit={onCommitDirectory}
           onSetPolicies={onSetPolicies}
+          onRequestPolicyOff={onRequestPolicyOff}
+          onConfirmPolicyOff={onConfirmPolicyOff}
+          onCancelPolicyOff={onCancelPolicyOff}
           onLoadDirectoryHistory={onLoadDirectoryHistory}
           onReloadWorkspace={async () => {
             await onRefresh();
@@ -102,6 +140,29 @@ export function SettingsView({
         <h1 tabIndex={-1}>Settings</h1>
         {tabControl}
       </div>
+
+      {policyRequest && policyRequestWaitingForMe ? (
+        <div
+          className="bl-callout bm-policy-notice bl-settings-narrow"
+          data-tone="amber"
+          role="region"
+          aria-label="Policy request waiting for confirmation"
+        >
+          <Clock3 aria-hidden="true" />
+          <div className="bl-between bl-flex-1">
+            <span>
+              <strong>{policyRequest.requestedByName}</strong> asked to turn off{" "}
+              {formatPolicyNames(policyNamesFromTurnOff(policyRequest.turnOff))}
+              . Review in Policies to confirm or decline.
+            </span>
+            {canManagePolicies ? (
+              <Button kind="primary" onClick={openPoliciesTab}>
+                Review request
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {effectiveTab === "Private workspace" ? (
         <div className="bl-stack bl-settings-narrow">
@@ -188,14 +249,8 @@ export function SettingsView({
           {workspace?.policies ? (
             <ReadOnlyPoliciesPanel
               policies={workspace.policies}
-              onManagePolicies={
-                hasDirectory && hasWorkspaceAbility(workspace, "setPolicies")
-                  ? () => {
-                      setAccessInitialTab("Policies");
-                      setTab("People and access");
-                    }
-                  : undefined
-              }
+              policyRequest={policyRequest}
+              onManagePolicies={canManagePolicies ? openPoliciesTab : undefined}
             />
           ) : null}
         </div>

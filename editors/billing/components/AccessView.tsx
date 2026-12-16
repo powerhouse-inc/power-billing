@@ -5,6 +5,7 @@ import {
   Check,
   ChevronRight,
   ClipboardCheck,
+  Clock3,
   FileText,
   LockKeyhole,
   Search,
@@ -20,11 +21,17 @@ import type {
   DirectoryHistoryPage,
   Member,
   Policies,
+  PolicyRequest,
+  PolicyTurnOff,
   Role,
   WorkspaceAbility,
 } from "../../../billing/protocol.js";
 import { BillingCommandError } from "../lib/billingClient.js";
-import { canAdminChangeOwnRoles } from "../lib/policiesAndHistory.js";
+import {
+  canAdminChangeOwnRoles,
+  formatPolicyNames,
+  policyNamesFromTurnOff,
+} from "../lib/policiesAndHistory.js";
 import { shortAddress } from "../vocabulary.js";
 import type { Tone } from "../vocabulary.js";
 import { DirectoryChangesPanel } from "./DirectoryChangesPanel.js";
@@ -405,22 +412,30 @@ export function AccessView({
   directory,
   me,
   policies = null,
+  policyRequest = null,
   can,
   initialTab = "People",
   headerAccessory,
   onCommit,
   onSetPolicies,
+  onRequestPolicyOff,
+  onConfirmPolicyOff,
+  onCancelPolicyOff,
   onLoadDirectoryHistory,
   onReloadWorkspace,
 }: {
   directory: Directory;
   me: string;
   policies?: Policies | null;
+  policyRequest?: PolicyRequest | null;
   can?: readonly WorkspaceAbility[];
   initialTab?: AccessTab;
   headerAccessory?: ReactNode;
   onCommit: (next: Directory) => Promise<void>;
   onSetPolicies?: (revision: number, next: Policies) => Promise<void>;
+  onRequestPolicyOff?: (turnOff: PolicyTurnOff) => Promise<void>;
+  onConfirmPolicyOff?: (requestId: string) => Promise<void>;
+  onCancelPolicyOff?: (requestId: string) => Promise<void>;
   onLoadDirectoryHistory?: (opts?: {
     before?: string | null;
     limit?: number;
@@ -437,17 +452,25 @@ export function AccessView({
 
   const canSaveDirectory =
     can === undefined ? true : can.includes("saveDirectory");
-  const canSetPolicies = Boolean(
-    can?.includes("setPolicies") && policies && onSetPolicies,
+  const canOpenPoliciesTab = Boolean(
+    policies &&
+    onSetPolicies &&
+    (can?.includes("setPolicies") ||
+      can?.includes("requestPolicyOff") ||
+      can?.includes("confirmPolicyOff") ||
+      can?.includes("cancelPolicyOff")),
   );
   const canViewHistory = Boolean(
     can?.includes("directoryHistory") && onLoadDirectoryHistory,
   );
   const canChangeOwnRoles = canAdminChangeOwnRoles(can);
+  const policyRequestWaitingForMe = Boolean(
+    policyRequest && can?.includes("confirmPolicyOff"),
+  );
 
   const availableTabs: AccessTab[] = [
     "People",
-    ...(canSetPolicies ? (["Policies"] as const) : []),
+    ...(canOpenPoliciesTab ? (["Policies"] as const) : []),
     ...(canViewHistory ? (["Changes"] as const) : []),
     "Role permissions",
   ];
@@ -581,6 +604,7 @@ export function AccessView({
             items={availableTabs}
             value={effectiveTab}
             change={setTab}
+            badges={policyRequestWaitingForMe ? { Policies: 1 } : undefined}
           />
           {effectiveTab === "People" ? (
             <div className="bm-search">
@@ -594,6 +618,32 @@ export function AccessView({
               />
             </div>
           ) : null}
+        </div>
+      ) : null}
+
+      {!reviewStep &&
+      effectiveTab !== "Policies" &&
+      policyRequest &&
+      policyRequestWaitingForMe ? (
+        <div
+          className="bl-callout bm-policy-notice"
+          data-tone="amber"
+          role="region"
+          aria-label="Policy request waiting for confirmation"
+        >
+          <Clock3 aria-hidden="true" />
+          <div className="bl-between bl-flex-1">
+            <span>
+              <strong>{policyRequest.requestedByName}</strong> asked to turn off{" "}
+              {formatPolicyNames(policyNamesFromTurnOff(policyRequest.turnOff))}
+              . Review in Policies to confirm or decline.
+            </span>
+            {canOpenPoliciesTab ? (
+              <Button kind="primary" onClick={() => setTab("Policies")}>
+                Review in Policies
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -638,13 +688,19 @@ export function AccessView({
           ) : null}
         </div>
       ) : effectiveTab === "Policies" &&
-        canSetPolicies &&
+        canOpenPoliciesTab &&
         policies &&
         onSetPolicies ? (
         <AdminPoliciesPanel
           policies={policies}
+          policyRequest={policyRequest}
           revision={directory.revision}
+          me={me}
+          can={can}
           onSetPolicies={onSetPolicies}
+          onRequestPolicyOff={onRequestPolicyOff}
+          onConfirmPolicyOff={onConfirmPolicyOff}
+          onCancelPolicyOff={onCancelPolicyOff}
           onReloadWorkspace={onReloadWorkspace}
         />
       ) : effectiveTab === "Changes" &&
@@ -652,6 +708,7 @@ export function AccessView({
         onLoadDirectoryHistory ? (
         <DirectoryChangesPanel
           revision={directory.revision}
+          policyRequestId={policyRequest?.id ?? null}
           onLoadPage={onLoadDirectoryHistory}
         />
       ) : (
