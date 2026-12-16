@@ -77,6 +77,11 @@ Use this setup for any host that another person or machine can reach.
 
 5. Serve Switchboard behind TLS, either with `config.switchboard.server.https` in `hosts/switchboard/host.js` or with a reverse proxy. Connect sends a Renown bearer token to this origin.
 
+6. Keep the reactor configuration that decision repair relies on:
+
+   - Leave `signatureVerification` at its default `enforce`. Billing sends one invoice action id per decision, derived from its transition id; the reactor refuses a repeated action id (`DUPLICATE_ACTION`), so at most one copy can apply.
+   - Run `billing-api` in the same process as the organization's only reactor. Clearing a held decision relies on the in-memory job queue and job status in that process.
+
 ## Keep production identities separate
 
 In production, keep three identities apart (ADR 0010):
@@ -325,8 +330,8 @@ Switchboard's `attachments` plugin (`@powerhousedao/switchboard/plugins/attachme
 
 A subgraph has no document write client outside a request (`06-subgraphs/03-read-and-write-documents.md`). Because of that limit:
 
-- The sweep writes **only host permission rows**. For each trusted workspace, it syncs `READ` rows on published invoices, strips billing-managed rows from orphan documents in the ledger drive (and from the ledger drive and Billing workspace themselves), and checks previously `FAILED` decisions for drift against the invoice document.
-- **Document repair waits for the next member command on that workspace.** Stale `PUBLISHING` claims, stale in-flight decisions, and late `ACCEPT`, `REJECT`, or payment actions that landed after a `FAILED` completion are repaired before the next mutation sent by a member whose role check passes.
+- The sweep writes **only host permission rows**. For each trusted workspace, it syncs `READ` rows on published invoices, strips billing-managed rows from orphan documents in the ledger drive (and from the ledger drive and Billing workspace themselves), and checks previously `FAILED` decisions for drift against the invoice document. It also checks held `failed` decisions with no drift: it flags a dead hold for the next member command's repair, and logs a live hold once per process as `HELD_DECISION` (see [Resolve a held decision](#resolve-a-held-decision-held_decision)).
+- **Document repair waits for the next member command on that workspace.** Stale `PUBLISHING` claims, stale in-flight decisions, late `ACCEPT`, `REJECT`, or payment actions that landed after a `FAILED` completion, and dead held decisions flagged by the sweep are repaired before the next mutation sent by a member whose role check passes. A dead held decision is also cleared during any member's command on its record. A live held decision stays held until its job is refused, FAILED, or lost in a restart.
 - **Idle organizations.** Until a member sends a command on that workspace, an accepted invoice whose decision timed out stays out of the payment operators' queue, and a stale `PUBLISHING` claim keeps holding its invoice number and one slot of the contributor's 50-submission waiting cap. This is acceptable for staging. For production hosts with idle organizations, move repair into a processor that writes through `module.dispatch` signed with the billing key.
 
 ### Watch the sweep log
@@ -359,6 +364,32 @@ Whenever any counter other than `workspaces` and `documents` is non-zero, Switch
 
 Drift flags, recently checked marks, repair backoffs, one-time operator error reports, and the 2-minute bootstrap write-through cache live in memory per Switchboard process. A restart or another replica re-checks cleanly because every check is idempotent, and one-time error reports repeat once per process.
 
+### Resolve a held decision (`HELD_DECISION`)
+
+When a `failed` decision's invoice job may still apply, the submission stays held. Only `failed.actor` can retry the same decision; other members get `UNAVAILABLE` (`"Another member's earlier decision on this invoice may still be applied, so nobody else can decide on it yet. Billing clears it once that change is shown to have failed; if it stays, ask the operator."`). Switchboard logs once per transition per process:
+
+```text
+[billing-api] Error: HELD_DECISION: submission <id> is held by failed decision <transitionId> (<ACTION> by <actor>, <n> min ago): its invoice job may still apply, so other members cannot decide on it. Billing clears it once the job is shown refused, failed or lost; otherwise see the runbook.
+```
+
+The age is measured from `failed.at`.
+
+Every job of one decision carries one invoice action id, derived from its transition id (`invoiceActionIdOf`, a UUID-shaped SHA-256). A retry sends that same id. The reactor refuses a repeated action id (`DUPLICATE_ACTION`) in its default `enforce` `signatureVerification` mode, so at most one copy of the decision applies. This relies on `billing-api` running in the same process as the organization's only reactor.
+
+Billing clears a held decision by itself when its jobs can no longer apply:
+
+- Every id in `failed.invoiceActionIds` is stored refused in the invoice's operations.
+- The reactor reports every job this process sent for a missing id as FAILED. A job the reactor does not know answers FAILED after a restart.
+- The process started after the decision's last BEGIN (`failed.retriedAt ?? failed.at`), so any job queued in the old process's in-memory queue is lost.
+
+Any member's command on the record does this in `reconcile`. The reader sweep also reads held records with no drift: it flags a dead hold for the next member command's repair, and logs a live hold without marking it checked. The next member command on the workspace dismisses the flagged hold. A missing id with no job id in the same process stays live until a restart or an operator.
+
+To resolve a lasting hold:
+
+1. Restart the Switchboard host. Its job queue is in memory (`InMemoryQueue`), so a restart discards any queued job from the earlier process. Do this first; the next member command then clears the hold.
+2. Check the published invoice's operations on `/graphql/r` with `documentOperations` as in step 2 of [Resolve a stuck submission](#resolve-a-stuck-submission-needs-an-operator). Match every id in `failed.invoiceActionIds` against `action.id`. Confirm that no job of the decision is present.
+3. Ask any member to send a command on the workspace or the submission. If no command is coming, dispatch `DISMISS_FAILED_TRANSITION` as a host operator listed in `ADMINS` using the `execute` action in [Resolve a stuck submission](#resolve-a-stuck-submission-needs-an-operator). Use manual dismissal only as a last resort, and only when the operations show no job of the decision and the host restarted since `failed.retriedAt ?? failed.at`. Never dismiss while the original process may still run the job; a manual dismissal while a job is still queued reopens the late-decision hole (M1).
+
 ### Resolve a stuck submission (`needs an operator`)
 
 When automatic reconcile cannot align a submission record with its published invoice, Switchboard logs once per process:
@@ -367,16 +398,17 @@ When automatic reconcile cannot align a submission record with its published inv
 [billing-api] Error: Submission <id> needs an operator: its invoice is <status> and the registry refuses to record that (<reason>).
 ```
 
-This means one of two things happened:
+This means one of these things happened:
 
 - The published invoice moved out of band to `ACCEPTED`, `REJECTED`, `DRAFT`, or `CANCELLED`. `SYNC_STATUS` always refuses those four statuses.
-- The published invoice drifted while an unsettled `failed` decision is still held on the submission record and its job is not present in the invoice's operations, so automatic reconcile cannot settle or dismiss `failed`.
+- The published invoice drifted while an unsettled `failed` decision is still held on the submission record, so `SYNC_STATUS` refuses while `failed` is set.
+- The published invoice reached the held decision's status while the decision's own jobs are refused or lost (none of its `invoiceActionIds` shows applied). Reconcile does not settle it as that decision and `SYNC_STATUS` refuses.
 
-**What members see.** While a `failed` decision is held on a submission, `can` and `problemActions` offer nothing to any member other than `failed.actor`, who can only retry that same decision. Any other member who sends a command gets `UNAVAILABLE`: `"An earlier decision on this invoice has not been confirmed yet. Try again shortly."` Members resolve that state by waiting or having the original actor retry the same decision. Once reconcile refuses drift and logs `needs an operator`, commands on that submission answer `UNAVAILABLE`: `"This invoice needs repair before it can change. Ask the operator."`
+**What members see.** While a `failed` decision is held on a submission, `can` and `problemActions` offer nothing to any member other than `failed.actor`, who can only retry that same decision. Any other member who sends a command gets `UNAVAILABLE`: `"Another member's earlier decision on this invoice may still be applied, so nobody else can decide on it yet. Billing clears it once that change is shown to have failed; if it stays, ask the operator."` A command also gets `UNAVAILABLE`: `"A change to this invoice is not confirmed yet. Try again shortly."` when the invoice reached a held decision's status but its operation is not readable yet. Members resolve a held decision by waiting, having the original actor retry the same decision, or letting Billing clear it once its jobs are refused, FAILED, or lost in a restart (see [Resolve a held decision](#resolve-a-held-decision-held_decision)). Once reconcile refuses drift and logs `needs an operator`, commands on that submission answer `UNAVAILABLE`: `"This invoice needs repair before it can change. Ask the operator."`
 
 To recover a stuck submission as a host operator listed in `ADMINS`:
 
-1. Read the organization's `billing/workspace` document on `/graphql/r` with `document(idOrSlug: $workspaceId)`. Locate the submission in `state.global.submissions` and note its `documentId`, `status`, and `failed` (`transitionId`, `action`, `actor`, `at`, and `invoiceActionIds`).
+1. Read the organization's `billing/workspace` document on `/graphql/r` with `document(idOrSlug: $workspaceId)`. Locate the submission in `state.global.submissions` and note its `documentId`, `status`, and `failed` (`transitionId`, `action`, `actor`, `at`, `retriedAt`, and `invoiceActionIds`).
 2. Read the published invoice's operations on `/graphql/r` with `documentOperations`:
 
    ```graphql
@@ -404,8 +436,8 @@ To recover a stuck submission as a host operator listed in `ADMINS`:
    Match every id in `failed.invoiceActionIds` against `action.id`.
 
 3. Choose the recovery step from the invoice operations:
-   - **Every id in `failed.invoiceActionIds` has `error` or `deniedReason`.** All jobs for the failed decision were refused. The next command on that submission dismisses `failed` automatically. Because the reader sweep flags only status drift and the UI offers no buttons to other members while `failed` is set, if the original actor is unavailable or lost their role, dispatch `DISMISS_FAILED_TRANSITION` yourself using the action below.
-   - **A job is absent from the invoice's operations.** Confirm that the Switchboard host restarted after `failed.at`, or restart Switchboard first so any queued in-memory job (`InMemoryQueue`) is discarded and cannot apply later. Never dismiss `failed` while the original process may still run that job. Once the host has restarted after `failed.at` and the job is still absent, dispatch `DISMISS_FAILED_TRANSITION` to the Billing workspace via `execute` on `/graphql/r`:
+   - **Every id in `failed.invoiceActionIds` has `error` or `deniedReason`.** All jobs for the failed decision were refused. Any member's next command on that submission dismisses `failed` automatically, and the reader sweep flags the dead hold for the next member command's repair. If no member command will come, dispatch `DISMISS_FAILED_TRANSITION` yourself using the action below.
+   - **A job is absent from the invoice's operations.** Restart Switchboard first. The in-memory queue (`InMemoryQueue`) discards any queued job from the earlier process, and Billing clears the hold on the next member command. Never dismiss `failed` while the original process may still run that job. Manual `DISMISS_FAILED_TRANSITION` is only a last resort, and only when the operations show no job of the decision and the host restarted since `failed.retriedAt ?? failed.at`. Dispatch it to the Billing workspace via `execute` on `/graphql/r`:
 
      ```json
      {
@@ -427,8 +459,8 @@ To recover a stuck submission as a host operator listed in `ADMINS`:
      }
      ```
 
-   - **The invoice reached `failed`'s target status (for example `ACCEPTED` or `REJECTED`) from the late job.** Reconcile dispatches `SETTLE_LATE_TRANSITION` automatically on the next member command on that workspace (after the reader sweep flags the drift). To settle it manually, dispatch `SETTLE_LATE_TRANSITION` via `execute` on `/graphql/r` with `scope: "global"` and input `{ id, transitionId, actor, at }`. Include `payAfter` for `ACCEPT`, `rejection: { reason, final }` for `REJECT`, and optional `detail`. The reducer keeps `failed.actor` on the recorded event.
-   - **The invoice moved out of band without a matching `failed` decision.** Inspect the invoice's operations to see what changed. `powerhouse/invoice` does not permit every reverse transition, so recovery may require restoring the reactor store from backup rather than dispatching another invoice action.
+   - **The invoice reached `failed`'s target status (for example `ACCEPTED` or `REJECTED`) and one of `failed.invoiceActionIds` shows applied.** Reconcile dispatches `SETTLE_LATE_TRANSITION` automatically on the next member command on that workspace (after the reader sweep flags the drift). To settle it manually, dispatch `SETTLE_LATE_TRANSITION` via `execute` on `/graphql/r` with `scope: "global"` and input `{ id, transitionId, actor, at }`. Include `payAfter` for `ACCEPT`, `rejection: { reason, final }` for `REJECT`, and optional `detail`. The reducer keeps `failed.actor` on the recorded event.
+   - **The invoice moved out of band without one of the failed decision's own actions applied.** If the invoice reached `failed`'s target status but none of `failed.invoiceActionIds` shows applied (the jobs are refused or lost), do not dispatch `SETTLE_LATE_TRANSITION`; this needs an operator. Inspect the invoice's operations to see what changed. `powerhouse/invoice` does not permit every reverse transition, so recovery may require restoring the reactor store from backup rather than dispatching another invoice action.
 
 ## Spot orphan documents
 
