@@ -3,9 +3,9 @@ import {
   ADMIN,
   ALICE,
   BOB,
+  DRIVE,
   OPERATOR,
   PAYER,
-  REVIEWER,
   STRANGER,
   TEAM,
   activeTeam,
@@ -83,10 +83,14 @@ describe("billing API: directory", () => {
         1,
       ),
     );
+    const [ref] = await t.documents.liveWorkspaces(DRIVE);
+    const logged = t.documents.operationLog(ref.workspaceId).length;
     for (const who of [ALICE, OPERATOR, STRANGER]) {
       const r = await t.save(who, [member(who, "Me", "admin")], 2);
-      expect(code(r)).toBe(who === STRANGER ? "FORBIDDEN" : "FORBIDDEN");
+      expect(code(r), who).toBe("FORBIDDEN");
     }
+    // Refused before anything is written, not only by the reducer.
+    expect(t.documents.operationLog(ref.workspaceId)).toHaveLength(logged);
     expect(ok(await t.workspace(ADMIN)).directory?.members).toHaveLength(2);
   });
 
@@ -193,12 +197,7 @@ describe("billing API: directory", () => {
         type: "saveDirectory",
         directory: {
           name: "Acme",
-          members: [
-            ...without,
-            member(REVIEWER, "Rita", "reviewer", "payments"),
-          ].filter(
-            (m, i, a) => a.findIndex((x) => x.address === m.address) === i,
-          ),
+          members: without,
           active: true,
           revision: 2,
         },

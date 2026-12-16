@@ -28,15 +28,12 @@ describe("billing API: caller", () => {
 });
 
 describe("billing API: host access", () => {
-  it("refuses a caller without read access to the drive", async () => {
-    const t = setup();
-    expect(code(await t.workspace(STRANGER))).toBe("FORBIDDEN");
-    expect(code(await t.workspace(ALICE, "no-such-drive"))).toBe("FORBIDDEN");
-  });
-
-  it("refuses an id that is not a drive", async () => {
-    const t = setup();
-    expect(code(await t.workspace(ALICE, "note-1"))).toBe("FORBIDDEN");
+  it.each([
+    ["a caller without read access to the drive", STRANGER, DRIVE],
+    ["an id no drive has", ALICE, "no-such-drive"],
+    ["an id that is not a drive", ALICE, "note-1"],
+  ])("refuses %s", async (_case, who, driveId) => {
+    expect(code(await setup().workspace(who, driveId))).toBe("FORBIDDEN");
   });
 
   it("fails closed on a host without authentication", async () => {

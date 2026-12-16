@@ -1,5 +1,5 @@
 /**
- * Ticket 13: a whole lifecycle through the typed schema, as the client sends
+ * A whole lifecycle through the typed schema, as the client sends
  * it (`billingCommandRequest`) and reads it (`readBillingResponse`). No
  * command may need the harness's direct fallback.
  */
