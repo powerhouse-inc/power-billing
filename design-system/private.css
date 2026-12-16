@@ -524,6 +524,97 @@ span.bp-spin {
   padding: 24px;
 }
 
+/* Published invoice (ticket 20): parties, payment destination, lines, totals */
+.bp-invoice {
+  justify-items: stretch;
+  max-width: none;
+}
+
+.bp-parties {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 12px;
+}
+
+.bp-card {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 16px;
+  border: 1px solid var(--bp-line);
+  border-radius: var(--bp-radius);
+  background: var(--bp-surface);
+}
+
+.bp-card p {
+  margin: 0;
+}
+
+.bp-span {
+  grid-column: 1 / -1;
+}
+
+.bp-pay-to {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 16px;
+}
+
+.bp-strong {
+  font-weight: 620;
+}
+
+.bp-mono {
+  font-family: var(--bl-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.bp-lines-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: var(--bp-radius-sm);
+}
+
+.bp-lines-scroll:focus-visible {
+  outline: 2px solid var(--bp-ring);
+  outline-offset: 2px;
+}
+
+.bp-lines td:not(:first-child),
+.bp-lines th:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bp-lines td:first-child {
+  min-width: 10rem;
+}
+
+.bp-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.bp-tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--bl-caption);
+  color: var(--bp-slate);
+  background: var(--bp-slate-bg);
+}
+
+.bp-totals {
+  justify-self: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.bp-totals dd {
+  text-align: right;
+}
+
 .bp-notice h2 {
   margin: 0;
   font-size: var(--bl-title);
