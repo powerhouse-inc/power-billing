@@ -18,6 +18,7 @@ export type BillingPage =
   | "Receipts"
   | "Review"
   | "Payments"
+  | "Set up"
   | "Settings";
 
 export type EntryScope = "contributor" | "review" | "payments";

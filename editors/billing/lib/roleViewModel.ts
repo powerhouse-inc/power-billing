@@ -130,6 +130,13 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
         items: financeItems,
       });
     }
+  } else if (
+    mode === "bootstrap" ||
+    mode === "setup" ||
+    mode === "unconfigured"
+  ) {
+    // The setup flow is a page of its own, so Settings never hides it.
+    navSections.push({ items: ["Set up"] });
   } else if (mode === "no-access" || mode === "pending-setup") {
     // Even without org access, users retain access to their own private drafts & storage settings
     navSections.push({
@@ -151,6 +158,12 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
     else defaultPage = "Settings";
   } else if (mode === "no-access" || mode === "pending-setup") {
     defaultPage = "Drafts";
+  } else if (
+    mode === "bootstrap" ||
+    mode === "setup" ||
+    mode === "unconfigured"
+  ) {
+    defaultPage = "Set up";
   }
 
   const canCreateDraft =
@@ -633,6 +646,7 @@ export function getEntriesForPage(
       return collections.reviewEntries;
     case "Payments":
       return collections.paymentEntries;
+    case "Set up":
     case "Settings":
       return [];
     default: {

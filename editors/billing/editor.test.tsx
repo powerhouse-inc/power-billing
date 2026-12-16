@@ -153,6 +153,30 @@ describe("Billing Drive App Editor", () => {
     expect(html).not.toContain("<style");
   });
 
+  it("opens a new, unconfigured drive straight on the setup flow, not Settings", () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const unconfigured = (canBootstrap: boolean): Workspace => ({
+      ...makeActiveWorkspace(),
+      phase: "unconfigured",
+      me: { ...makeActiveWorkspace().me, roles: [], canBootstrap },
+      organization: null,
+    });
+
+    mockWorkspace.mockReturnValue(unconfigured(true));
+    const operator = renderToStaticMarkup(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    expect(operator).toContain("Set up Billing · 1 of 3");
+    expect(operator).toContain('aria-label="Set up"');
+    expect(operator).not.toContain("Not configured");
+
+    mockWorkspace.mockReturnValue(unconfigured(false));
+    const guest = renderToStaticMarkup(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    expect(guest).toContain("Billing setup required");
+  });
+
   it("renders children (the open document's editor) inside the Billing shell and hides Billing's own views", () => {
     mockSelectedNode.mockReturnValue({
       id: "doc-42",

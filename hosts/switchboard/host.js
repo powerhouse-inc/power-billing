@@ -1,15 +1,16 @@
 // @ts-check
 import config from "../../powerhouse.config.json" with { type: "json" };
-import { readFileSync } from "node:fs";
 
 // Billing: the Billing drive's icon, shown on its card on Connect's home page
 // and beside it in the sidebar. A data URI, so Connect shows it from any
 // origin. Connect keeps its own icon (connect.branding.icon is null).
+// Inlined because a host file may import only powerhouse.config.json and
+// other host files; it is hosts/connect/branding/billing-icon.svg, base64
+// encoded, and editors/billing/lib/billing-icon.test.ts keeps the two equal.
 // A drive gets it when the Switchboard creates the drive; an existing drive
 // needs SET_DRIVE_ICON (BILLING-OPERATOR.md, "Branding").
-const BILLING_DRIVE_ICON = `data:image/svg+xml;base64,${readFileSync(
-  new URL("../connect/branding/billing-icon.svg", import.meta.url),
-).toString("base64")}`;
+const BILLING_DRIVE_ICON =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MTIiIGhlaWdodD0iNTEyIiB2aWV3Qm94PSIwIDAgNTEyIDUxMiIgaWQ9ImJpbGxpbmctYXBwLWljb24iPgogPHRpdGxlPkJpbGxpbmc8L3RpdGxlPgogPGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJiaWxsaW5nLXRpbGUiIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj4KIDxzdG9wIHN0b3AtY29sb3I9IiM1Y2I0ZmYiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMxZjZmZTUiLz4KIDwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPgogPHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIHJ4PSI2OCIgZmlsbD0idXJsKCNiaWxsaW5nLXRpbGUpIi8+CiA8ZyBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHN0cm9rZS13aWR0aD0iMjIiPgogPHBhdGggc3Ryb2tlPSIjZmZmZmZmIiBkPSJNMzM4IDIyM1YxMDdIMTI2VjM4OUwxNjMgMzU5IDE5OSAzODkgMjM0IDM1OU0xODMgMTcwSDI3OE0xODMgMjI5SDI0MCIvPgogPHBhdGggc3Ryb2tlPSIjZmZkMjVjIiBkPSJNMjc0IDM3NyAzODkgMjYyTTMwNyAyNjJIMzg5VjM0NCIvPgogPC9nPgo8L3N2Zz4K";
 
 /** @satisfies {PHHost} */
 export default {
@@ -49,7 +50,7 @@ export default {
     drives: [
       {
         slug: "powerhouse",
-        name: "billing",
+        name: "Billing",
         icon: BILLING_DRIVE_ICON,
         preferredEditor: "billing",
       },

@@ -626,11 +626,11 @@ function AuthenticatedBillingApp({
         })
       : openItem?.kind === "submission"
         ? activeDetail?.invoiceNo || "Submission"
-        : viewModel?.mode === "bootstrap"
-          ? "Set up Billing"
-          : viewModel?.mode === "setup"
+        : currentPage === "Set up"
+          ? viewModel?.mode === "setup"
             ? "Set up your team"
-            : currentPage;
+            : "Set up Billing"
+          : currentPage;
 
   function renderMainContent() {
     // 1. Initial loading state before first workspace response

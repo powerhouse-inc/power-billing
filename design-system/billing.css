@@ -629,10 +629,7 @@
   width: 58px;
 }
 
-.billing
-  .ba-collapsed
-  .ba-side
-  :is(strong, .ba-brand-icon, small, span, .ba-nav-section) {
+.billing .ba-collapsed .ba-side :is(strong, small, span, .ba-nav-section) {
   display: none;
 }
 
