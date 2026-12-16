@@ -53,7 +53,7 @@ export function PayAgainPanel({
           }
         >
           <RotateCcw aria-hidden="true" />
-          {busy ? "Reopening…" : "Pay again"}
+          {busy ? "Updating…" : "Pay again"}
         </Button>
       </div>
     </section>
@@ -83,6 +83,7 @@ export function ClosePaymentPanel({
 }) {
   const [reason, setReason] = useState<ClosureReason | "">("");
   const radioName = useId();
+  const legendId = useId();
   const fieldErrId = useId();
   const hasReasonError = fieldError?.field === "reason";
 
@@ -92,34 +93,40 @@ export function ClosePaymentPanel({
       <p className="bl-note">
         Closing ends payment tracking for {detail.invoiceNo} (
         {formatMoney(detail.total, detail.currency)}). Closing does not prove
-        receipt, and a payment operator can reopen it later with Pay again.
+        receipt, and a payment operator can use Pay again later to return it to
+        Accepted.
       </p>
 
-      <fieldset
-        className="bl-radio-group"
-        aria-invalid={hasReasonError || undefined}
-        aria-describedby={hasReasonError ? fieldErrId : undefined}
-      >
-        <legend>Reason for closing payment</legend>
-        {CLOSURE_REASON_OPTIONS.map((opt) => (
-          <label key={opt.value} className="bl-radio-card">
-            <input
-              type="radio"
-              name={radioName}
-              value={opt.value}
-              checked={reason === opt.value}
-              disabled={busy}
-              onChange={() => {
-                setReason(opt.value);
-                if (hasReasonError) onClearFieldError();
-              }}
-            />
-            <span className="bl-radio-card-text">
-              <strong>{opt.label}</strong>
-              <span className="bl-note">{opt.description}</span>
-            </span>
-          </label>
-        ))}
+      <fieldset className="bl-radio-group">
+        <legend id={legendId}>Reason for closing payment</legend>
+        <div
+          role="radiogroup"
+          aria-labelledby={legendId}
+          aria-invalid={hasReasonError || undefined}
+          aria-describedby={hasReasonError ? fieldErrId : undefined}
+          className="bl-radio-group-list"
+        >
+          {CLOSURE_REASON_OPTIONS.map((opt) => (
+            <label key={opt.value} className="bl-radio-card">
+              <input
+                type="radio"
+                name={radioName}
+                value={opt.value}
+                checked={reason === opt.value}
+                disabled={busy}
+                aria-describedby={hasReasonError ? fieldErrId : undefined}
+                onChange={() => {
+                  setReason(opt.value);
+                  if (hasReasonError) onClearFieldError();
+                }}
+              />
+              <span className="bl-radio-card-text">
+                <strong>{opt.label}</strong>
+                <span className="bl-note">{opt.description}</span>
+              </span>
+            </label>
+          ))}
+        </div>
       </fieldset>
 
       {hasReasonError ? (

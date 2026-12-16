@@ -232,13 +232,25 @@ describe("deriveRoleViewModel", () => {
     expect(revoked.canSubmitToOrg).toBe(false);
   });
 
-  it("routes former members to a narrow view of their own submitted invoices only (ADR 0008)", () => {
+  it("routes former members to a narrow view of their own submitted invoices only, ignoring non-empty queues (ADR 0008, M5)", () => {
+    const foreign = makeSubmission({
+      id: "sub-foreign",
+      contributor: { address: JEROEN, name: "Jeroen" },
+      status: "ISSUED",
+    });
     const former = deriveRoleViewModel(
       makeWorkspace({
         phase: "active",
         roles: [],
         former: true,
-        mine: [makeSubmission({ id: "sub-former-1", status: "PAYMENTSENT" })],
+        mine: [
+          makeSubmission({ id: "sub-former-1", status: "PAYMENTSENT" }),
+          foreign,
+        ],
+        review: [foreign],
+        decided: [foreign],
+        payments: [foreign],
+        closedPayments: [{ ...foreign, status: "PAYMENTCLOSED" }],
       }),
     );
     expect(former.mode).toBe("former");

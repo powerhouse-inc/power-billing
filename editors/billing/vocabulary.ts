@@ -68,7 +68,7 @@ export const stages: Record<
     "Closed",
     "slate",
     Archive,
-    "Payment closed. Receipt is unconfirmed and payment can be reopened with Pay again.",
+    "Payment closed. Receipt is unconfirmed; a payment operator can return it to Accepted with Pay again.",
   ],
   CANCELLED: [
     "Cancelled",

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -44,10 +44,44 @@ const HISTORY_LABELS: Record<HistoryKind, string> = {
   PAYMENT_SCHEDULED: "Payment scheduled",
   PAYMENT_RECORDED: "Payment sent",
   PAYMENT_ISSUE: "Payment problem reported",
-  PAYMENT_REAPPROVED: "Reopened to pay again",
+  PAYMENT_REAPPROVED: "Pay again",
   PAYMENT_CLOSED: "Payment closed",
   RECEIPT_CONFIRMED: "Receipt confirmed",
 };
+
+type ActiveActionForm =
+  | "accept"
+  | "reject"
+  | "schedule"
+  | "record"
+  | "issue"
+  | "confirm"
+  | "payAgain"
+  | "closePayment";
+
+/** Fields that each inline action panel renders an inline field error for (M2). */
+const RENDERED_FORM_FIELDS: Readonly<
+  Record<ActiveActionForm, ReadonlySet<string>>
+> = {
+  accept: new Set(["payAfter"]),
+  reject: new Set(["reason"]),
+  schedule: new Set(["processorRef"]),
+  record: new Set(["txRef"]),
+  issue: new Set(["issue"]),
+  confirm: new Set(["amount"]),
+  payAgain: new Set(),
+  closePayment: new Set(["reason"]),
+};
+
+function findReturnerLabel(detail: SubmissionDetail): string | null {
+  for (let i = detail.history.length - 1; i >= 0; i -= 1) {
+    const entry = detail.history[i];
+    if ((entry.kind ?? entry.action) === "REJECTED") {
+      return entry.actorName?.trim() || shortAddress(entry.actor);
+    }
+  }
+  return null;
+}
 
 export function SubmissionDetailView({
   detail,
@@ -55,6 +89,8 @@ export function SubmissionDetailView({
   endpointUrl,
   meAddress,
   meRoles,
+  separateApproverAndPayer = null,
+  notice = "",
   loading,
   onBack,
   onRunCommand,
@@ -62,27 +98,24 @@ export function SubmissionDetailView({
   onOpenSubmission,
 }: {
   detail: SubmissionDetail;
-  organizationName: string;
+  organizationName: string | null;
   endpointUrl: string | null;
   meAddress: string;
   meRoles: readonly Role[];
+  /** Authoritative policy value from `workspace.policies?.separateApproverAndPayer` (H2). */
+  separateApproverAndPayer?: boolean | null;
+  /** Result announcement rendered in a `role="status"` live region (M3). */
+  notice?: string;
   loading: boolean;
   onBack: () => void;
   onRunCommand: (command: Command, successMessage: string) => Promise<void>;
-  onStartCorrectionDraft?: (replacesSubmissionId: string) => void;
+  onStartCorrectionDraft?: (
+    replacesSubmissionId: string,
+    returnedBy?: string | null,
+  ) => void;
   onOpenSubmission?: (submissionId: string) => void;
 }) {
-  const [activeForm, setActiveForm] = useState<
-    | null
-    | "accept"
-    | "reject"
-    | "schedule"
-    | "record"
-    | "issue"
-    | "confirm"
-    | "payAgain"
-    | "closePayment"
-  >(null);
+  const [activeForm, setActiveForm] = useState<ActiveActionForm | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [fieldError, setFieldError] = useState<{
@@ -90,6 +123,7 @@ export function SubmissionDetailView({
     message: string;
   } | null>(null);
   const fieldErrId = useId();
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
 
   // Accept form
   const [payAfter, setPayAfter] = useState(() =>
@@ -144,9 +178,11 @@ export function SubmissionDetailView({
     Boolean(latestPayment) &&
     (has("reportPaymentIssue") || hasProblem("reportPaymentIssue"));
 
-  // Explain empty payment controls when separation policy bars the approver from paying
+  // H2: Show the separation-policy notice ONLY when the server's authoritative
+  // `workspace.policies.separateApproverAndPayer` policy is explicitly true.
   const isPaymentsOperator = !isOwner && meRoles.includes("payments");
   const isApproverOfThis =
+    separateApproverAndPayer === true &&
     isPaymentsOperator &&
     detail.history.some(
       (entry) =>
@@ -154,6 +190,7 @@ export function SubmissionDetailView({
         entry.actor.toLowerCase() === normalizedMe,
     );
   const separationBlocked =
+    separateApproverAndPayer === true &&
     isApproverOfThis &&
     (isPaymentStage(detail.status) || detail.status === "PAYMENTCLOSED") &&
     permissions.actions.length === 0 &&
@@ -161,8 +198,9 @@ export function SubmissionDetailView({
 
   const closureLabel = formatClosureReason(detail.closureReason);
   const round = detail.round ?? 1;
+  const returnedBy = useMemo(() => findReturnerLabel(detail), [detail]);
 
-  // Identify final rejection entry for accurate history label
+  // Fallback for older servers without `HistoryEntry.final`
   let lastRejectedIdx = -1;
   if (detail.rejection?.final) {
     for (let i = detail.history.length - 1; i >= 0; i -= 1) {
@@ -187,8 +225,22 @@ export function SubmissionDetailView({
       setProcessorRef("");
       setTxRef("");
       setIssueText("");
+      // M3: Move focus to the heading when the inline panel unmounts so focus never drops to <body>.
+      const focusHeading = () => {
+        headingRef.current?.focus({ preventScroll: true });
+      };
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(focusHeading);
+      } else {
+        focusHeading();
+      }
     } catch (err) {
-      if (err instanceof BillingCommandError && err.field) {
+      if (
+        err instanceof BillingCommandError &&
+        err.field &&
+        activeForm !== null &&
+        RENDERED_FORM_FIELDS[activeForm].has(err.field)
+      ) {
         setFieldError({ field: err.field, message: err.message });
       } else {
         setError(
@@ -218,7 +270,9 @@ export function SubmissionDetailView({
           </Button>
           <div>
             <div className="bl-row bl-wrap">
-              <h1 tabIndex={-1}>{detail.invoiceNo || detail.id}</h1>
+              <h1 ref={headingRef} tabIndex={-1}>
+                {detail.invoiceNo || detail.id}
+              </h1>
               <Status value={detail.status} />
               {round > 1 ? (
                 <span className="bl-badge" data-tone="blue">
@@ -232,7 +286,8 @@ export function SubmissionDetailView({
               ) : null}
             </div>
             <p className="bl-note">
-              {organizationName} · {detail.contributor.name} (
+              {organizationName ? `${organizationName} · ` : ""}
+              {detail.contributor.name} (
               {shortAddress(detail.contributor.address)}) · Submitted{" "}
               {formatDisplayDate(detail.submittedAt)}
             </p>
@@ -241,6 +296,15 @@ export function SubmissionDetailView({
         <div className="bl-money bl-doc-total">
           {formatMoney(detail.total, detail.currency)}
         </div>
+      </div>
+
+      <div role="status" aria-live="polite">
+        {notice ? (
+          <div className="bl-callout" data-tone="green">
+            <CircleCheck aria-hidden="true" />
+            {notice}
+          </div>
+        ) : null}
       </div>
 
       {detail.rejection ? (
@@ -271,7 +335,7 @@ export function SubmissionDetailView({
             Closing does not prove receipt.
             {hasProblem("payAgain")
               ? " Use Pay again to return this invoice to Accepted."
-              : " A payment operator can reopen it with Pay again."}
+              : " A payment operator can use Pay again to return it to Accepted."}
           </div>
         </div>
       ) : null}
@@ -280,9 +344,8 @@ export function SubmissionDetailView({
         <div className="bl-callout" data-tone="slate">
           <div className="bl-between bl-flex-1">
             <span>
-              Replaced by a newer correction ({detail.replacedBy}). This version
-              stays read-only as evidence, and only the newest version can be
-              paid.
+              Replaced by a newer correction. This version stays read-only as
+              evidence, and only the newest version can be paid.
             </span>
             {onOpenSubmission ? (
               <Button
@@ -307,8 +370,8 @@ export function SubmissionDetailView({
       {separationBlocked ? (
         <div className="bl-callout" data-tone="amber">
           <LockKeyhole aria-hidden="true" />
-          You accepted this invoice. Under the organization&apos;s separation
-          policy, another payment operator must handle payment.
+          Payment must be made by someone other than the approver. You accepted
+          this invoice, so another payment operator has to do this.
         </div>
       ) : null}
 
@@ -326,7 +389,7 @@ export function SubmissionDetailView({
             <Button
               kind="primary"
               disabled={busy || loading}
-              onClick={() => onStartCorrectionDraft(detail.id)}
+              onClick={() => onStartCorrectionDraft(detail.id, returnedBy)}
             >
               <FilePlus2 aria-hidden="true" />
               Create corrected draft
@@ -914,10 +977,14 @@ export function SubmissionDetailView({
           <dl className="bl-properties">
             {detail.history.map((entry, idx) => {
               const eventKind: HistoryKind = entry.kind ?? entry.action;
-              const eventLabel =
-                eventKind === "REJECTED" && idx === lastRejectedIdx
-                  ? "Rejected for good"
-                  : HISTORY_LABELS[eventKind];
+              const isFinalRejection =
+                eventKind === "REJECTED" &&
+                (typeof entry.final === "boolean"
+                  ? entry.final
+                  : idx === lastRejectedIdx);
+              const eventLabel = isFinalRejection
+                ? "Rejected for good"
+                : HISTORY_LABELS[eventKind];
               const eventDetail =
                 eventKind === "PAYMENT_CLOSED"
                   ? (formatClosureReason(entry.detail) ??

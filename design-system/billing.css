@@ -1328,6 +1328,17 @@
   gap: var(--bl-2);
 }
 
+.billing .bl-radio-group-list {
+  display: grid;
+  gap: var(--bl-2);
+}
+
+.billing .bl-field {
+  display: grid;
+  gap: var(--bl-1);
+  min-width: 0;
+}
+
 .billing .bl-radio-group legend {
   font-size: var(--bl-small);
   font-weight: 600;
@@ -1873,6 +1884,142 @@
   min-width: 170px;
 }
 
+/* 07i: Organization policy switches and directory history ("Changes") */
+.billing .bm-policy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bl-4);
+  padding: var(--bl-4) var(--bl-5);
+  border-top: 1px solid var(--bl-line);
+}
+
+.billing .bm-policy-copy {
+  display: grid;
+  gap: var(--bl-1);
+  min-width: 0;
+  max-width: 66ch;
+}
+
+.billing .bm-policy-label {
+  font-weight: 600;
+  color: var(--bl-text);
+  font-size: var(--bl-body);
+}
+
+.billing .bm-policy-control {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--bl-3);
+  flex: none;
+}
+
+.billing .bm-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 46px;
+  height: 26px;
+  padding: 3px;
+  border-radius: 99px;
+  border: 1px solid var(--bl-field);
+  background: var(--bl-soft);
+  flex: none;
+  transition:
+    background-color var(--bl-fast) var(--bl-ease),
+    border-color var(--bl-fast) var(--bl-ease);
+}
+
+.billing .bm-switch[aria-checked="true"] {
+  background: var(--bl-link);
+  border-color: var(--bl-link);
+}
+
+.billing .bm-switch-thumb {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bl-surface);
+  transform: translateX(0);
+  transition: transform var(--bl-fast) var(--bl-ease);
+}
+
+.billing .bm-switch[aria-checked="true"] .bm-switch-thumb {
+  transform: translateX(20px);
+}
+
+.billing .bm-policy-readonly dt {
+  max-width: 58ch;
+}
+
+.billing .bm-policy-readonly dd {
+  flex: none;
+  align-self: center;
+}
+
+.billing .bm-changes-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.billing .bm-change-entry {
+  display: grid;
+  gap: var(--bl-2);
+  padding: var(--bl-4) var(--bl-5);
+  border-top: 1px solid var(--bl-line);
+}
+
+.billing .bm-change-head {
+  gap: var(--bl-2);
+}
+
+.billing .bm-change-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.billing .bm-change-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--bl-2);
+}
+
+.billing .bm-change-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bl-2);
+  font-size: var(--bl-small);
+  color: var(--bl-text);
+}
+
+.billing .bm-changes-state {
+  display: flex;
+  align-items: center;
+  gap: var(--bl-2);
+  padding: var(--bl-5);
+  border-top: 1px solid var(--bl-line);
+  color: var(--bl-muted);
+  font-size: var(--bl-small);
+}
+
+.billing .bm-changes-error {
+  padding: var(--bl-4) var(--bl-5);
+  border-top: 1px solid var(--bl-line);
+}
+
+.billing .bm-changes-foot {
+  display: flex;
+  justify-content: center;
+  padding: var(--bl-4) var(--bl-5);
+  border-top: 1px solid var(--bl-line);
+  background: var(--bl-rail);
+}
+
 /* ==========================================================================
    Auth Gate & Status States
    ========================================================================== */
@@ -2056,7 +2203,7 @@
   }
   .billing .bl-diff-table td {
     border: 0;
-    padding: 2px 0;
+    padding: var(--bl-1) 0;
   }
   .billing .bl-diff-table td::before {
     content: attr(data-label) ": ";
@@ -2071,9 +2218,15 @@
 
 @container work (max-width: 640px) {
   .billing .bm-member,
-  .billing .bm-permission {
+  .billing .bm-permission,
+  .billing .bm-policy-row,
+  .billing .bm-change-entry {
     flex-wrap: wrap;
-    padding: 14px;
+    padding: var(--bl-3) var(--bl-4);
+  }
+  .billing .bm-policy-control {
+    width: 100%;
+    justify-content: space-between;
   }
   .billing .bm-tags {
     width: 100%;
@@ -2275,7 +2428,8 @@
 
 @media (forced-colors: active) {
   .billing button[aria-pressed="true"],
-  .billing [aria-current] {
+  .billing [aria-current],
+  .billing .bm-switch[aria-checked="true"] {
     outline: 2px solid Highlight;
   }
 }

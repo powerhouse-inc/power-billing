@@ -6,6 +6,7 @@ import {
   CloudCheck,
   FilePenLine,
   FileText,
+  Loader2,
   Menu,
   Monitor,
   PanelLeft,
@@ -368,9 +369,16 @@ export function BillingShell({
                 title="New invoice"
                 aria-label="New invoice"
                 disabled={creatingDraft}
+                aria-busy={creatingDraft || undefined}
                 onClick={onCreateDraft}
               >
-                <Plus aria-hidden="true" />
+                {creatingDraft ? (
+                  <span className="bl-spin" aria-hidden="true">
+                    <Loader2 aria-hidden="true" />
+                  </span>
+                ) : (
+                  <Plus aria-hidden="true" />
+                )}
                 <span>{creatingDraft ? "Creating…" : "New invoice"}</span>
               </button>
             ) : null}

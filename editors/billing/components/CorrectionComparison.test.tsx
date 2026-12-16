@@ -137,7 +137,7 @@ describe("CorrectionComparison", () => {
     mounted = null;
   });
 
-  it("renders round badge, Returned by you, return reason, change note, total diff, fields, line items, evidence, and opens previous version", () => {
+  it("renders return reason, change note, total diff, fields, line items, evidence with ARIA table roles, and opens previous version", () => {
     const onOpenPrevious = vi.fn();
     mounted = mountReact(
       <CorrectionComparison
@@ -147,8 +147,7 @@ describe("CorrectionComparison", () => {
     );
 
     const text = mounted.container.textContent;
-    expect(text).toContain("Correction · round 2");
-    expect(text).toContain("Returned by you");
+    expect(text).toContain("Changes since previous version");
     expect(text).toContain("Hours should match the 8h timesheet.");
     expect(text).toContain(
       "Corrected hours from 10 to 8 and attached revised timesheet",
@@ -163,6 +162,12 @@ describe("CorrectionComparison", () => {
     expect(text).toContain("Design sprint");
     expect(text).toContain("Timesheet-revised.pdf");
     expect(text).toContain("Timesheet-old.pdf");
+
+    // L6: Explicit ARIA roles preserved for stacked mobile tables
+    const tables = mounted.container.findAll(
+      (el) => el.tagName === "TABLE" && el.getAttribute("role") === "table",
+    );
+    expect(tables.length).toBeGreaterThanOrEqual(2);
 
     const openPrevBtn = mounted.container.findOne(
       (el) =>
@@ -192,7 +197,7 @@ describe("CorrectionComparison", () => {
     expect(mounted.container.textContent).toBe("");
   });
 
-  it("omits previous version button and diff when caller may not read previous version (changes/previous null)", () => {
+  it("shows only a compact Change note (no empty diff card) when caller cannot read previous version (M1)", () => {
     mounted = mountReact(
       <CorrectionComparison
         detail={makeCorrectionDetail({
@@ -207,9 +212,60 @@ describe("CorrectionComparison", () => {
     );
 
     const text = mounted.container.textContent;
-    expect(text).toContain("Correction · round 2");
+    expect(text).toContain("Change note:");
     expect(text).toContain("Updated rate");
+    expect(text).not.toContain("Changes since previous version");
     expect(text).not.toContain("Open previous version");
     expect(text).not.toContain("Previous total");
+
+    // And when changeNote is also null, renders nothing at all
+    mounted.rerender(
+      <CorrectionComparison
+        detail={makeCorrectionDetail({
+          round: 2,
+          changeNote: null,
+          returned: null,
+          previous: null,
+          changes: null,
+        })}
+        onOpenPrevious={vi.fn()}
+      />,
+    );
+    expect(mounted.container.textContent).toBe("");
+  });
+
+  it("renders distinct evidence rows when the same attachment ref is attached to two line items (L4)", () => {
+    const sharedRef = "attachment://v1:" + "c".repeat(64);
+    mounted = mountReact(
+      <CorrectionComparison
+        detail={makeCorrectionDetail({
+          changes: {
+            fields: [],
+            lineItems: { added: [], removed: [], changed: [] },
+            total: { before: 1000, after: 1000, currency: "USD" },
+            evidence: {
+              added: [
+                {
+                  ref: sharedRef,
+                  kind: "receipt",
+                  lineItemId: "line-1",
+                  label: "Receipt-shared.pdf",
+                },
+                {
+                  ref: sharedRef,
+                  kind: "receipt",
+                  lineItemId: "line-2",
+                  label: "Receipt-shared.pdf",
+                },
+              ],
+              removed: [],
+            },
+          },
+        })}
+      />,
+    );
+
+    const items = mounted.container.findAll((el) => el.tagName === "LI");
+    expect(items).toHaveLength(2);
   });
 });

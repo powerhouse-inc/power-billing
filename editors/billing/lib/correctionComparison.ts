@@ -1,5 +1,7 @@
+import type { InvoiceLineItem } from "@powerhousedao/invoice/document-models/invoice";
 import type {
   ClosureReason,
+  EvidenceKind,
   FieldChange,
   SubmissionChanges,
 } from "../../../billing/protocol.js";
@@ -236,6 +238,8 @@ export interface ComparisonLineItemRow {
 
 export interface ComparisonEvidenceRow {
   kind: "added" | "removed";
+  evidenceKind: EvidenceKind;
+  lineItemId?: string;
   ref: string;
   label: string;
   kindLabel: string;
@@ -262,6 +266,7 @@ export interface CorrectionComparisonModel {
  */
 export function buildCorrectionComparison(
   changes: SubmissionChanges,
+  currentLineItems?: readonly InvoiceLineItem[],
 ): CorrectionComparisonModel {
   const currencyChange = changes.fields.find((f) => f.field === "currency");
   const afterCurrency = changes.total.currency || "USD";
@@ -305,6 +310,10 @@ export function buildCorrectionComparison(
     after: formatFieldValue(change.field, change.after),
   }));
 
+  const lineItemsById = new Map(
+    (currentLineItems ?? []).map((item) => [item.id, item]),
+  );
+
   const lineItemRows: ComparisonLineItemRow[] = [
     ...changes.lineItems.added.map((item) => ({
       kind: "added" as const,
@@ -328,30 +337,56 @@ export function buildCorrectionComparison(
       ),
       fieldRows: [],
     })),
-    ...changes.lineItems.changed.map((item) => ({
-      kind: "changed" as const,
-      id: item.id,
-      description: item.description.trim() || "Line item",
-      meta: `${item.fields.length} ${item.fields.length === 1 ? "field" : "fields"} updated`,
-      amountFormatted: null,
-      fieldRows: item.fields.map((f) => ({
-        field: f.field,
-        label: formatFieldPath(f.field),
-        before: formatFieldValue(f.field, f.before, beforeCurrency),
-        after: formatFieldValue(f.field, f.after, afterCurrency),
-      })),
-    })),
+    ...changes.lineItems.changed.map((item) => {
+      const itemCurrencyChange = item.fields.find(
+        (f) => f.field === "currency",
+      );
+      const currentLineCurrency = lineItemsById
+        .get(item.id)
+        ?.currency.trim()
+        .toUpperCase();
+      const itemAfterCurrency =
+        (typeof itemCurrencyChange?.after === "string" &&
+        itemCurrencyChange.after.trim()
+          ? itemCurrencyChange.after.trim().toUpperCase()
+          : currentLineCurrency) || afterCurrency;
+      const itemBeforeCurrency =
+        (typeof itemCurrencyChange?.before === "string" &&
+        itemCurrencyChange.before.trim()
+          ? itemCurrencyChange.before.trim().toUpperCase()
+          : itemCurrencyChange
+            ? beforeCurrency
+            : currentLineCurrency) || beforeCurrency;
+
+      return {
+        kind: "changed" as const,
+        id: item.id,
+        description: item.description.trim() || "Line item",
+        meta: `${item.fields.length} ${item.fields.length === 1 ? "field" : "fields"} updated`,
+        amountFormatted: null,
+        fieldRows: item.fields.map((f) => ({
+          field: f.field,
+          label: formatFieldPath(f.field),
+          before: formatFieldValue(f.field, f.before, itemBeforeCurrency),
+          after: formatFieldValue(f.field, f.after, itemAfterCurrency),
+        })),
+      };
+    }),
   ];
 
   const evidenceRows: ComparisonEvidenceRow[] = [
     ...changes.evidence.added.map((ev) => ({
       kind: "added" as const,
+      evidenceKind: ev.kind,
+      ...(ev.lineItemId ? { lineItemId: ev.lineItemId } : {}),
       ref: ev.ref,
       label: ev.label,
       kindLabel: evidenceKindLabel(ev.kind),
     })),
     ...changes.evidence.removed.map((ev) => ({
       kind: "removed" as const,
+      evidenceKind: ev.kind,
+      ...(ev.lineItemId ? { lineItemId: ev.lineItemId } : {}),
       ref: ev.ref,
       label: ev.label,
       kindLabel: evidenceKindLabel(ev.kind),

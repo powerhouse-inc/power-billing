@@ -1,9 +1,17 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Building2, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
-import type { Directory, Workspace } from "../../../billing/protocol.js";
+import type {
+  Directory,
+  DirectoryHistoryPage,
+  Policies,
+  Workspace,
+} from "../../../billing/protocol.js";
+import { hasWorkspaceAbility } from "../lib/policiesAndHistory.js";
 import { shortAddress } from "../vocabulary.js";
 import { AccessView } from "./AccessView.js";
+import type { AccessTab } from "./AccessView.js";
+import { ReadOnlyPoliciesPanel } from "./PoliciesPanel.js";
 import { Button, Segment } from "./Primitives.js";
 
 type SettingsTab = "Private workspace" | "People and access" | "Organization";
@@ -16,6 +24,8 @@ export function SettingsView({
   refreshing,
   privateSettings,
   onCommitDirectory,
+  onSetPolicies,
+  onLoadDirectoryHistory,
   onRefresh,
 }: {
   workspace: Workspace | null;
@@ -25,7 +35,12 @@ export function SettingsView({
   refreshing?: boolean;
   privateSettings: ReactNode;
   onCommitDirectory: (next: Directory) => Promise<void>;
-  onRefresh: () => void;
+  onSetPolicies?: (revision: number, next: Policies) => Promise<void>;
+  onLoadDirectoryHistory?: (opts?: {
+    before?: string | null;
+    limit?: number;
+  }) => Promise<DirectoryHistoryPage>;
+  onRefresh: () => void | Promise<void>;
 }) {
   const hasDirectory = Boolean(workspace?.directory);
   const isFormerMember = Boolean(workspace?.me.former);
@@ -42,6 +57,7 @@ export function SettingsView({
         ? "Organization"
         : "Private workspace",
   );
+  const [accessInitialTab, setAccessInitialTab] = useState<AccessTab>("People");
   const effectiveTab = tabs.includes(tab) ? tab : tabs[0];
 
   const tabControl =
@@ -50,7 +66,10 @@ export function SettingsView({
         label="Settings sections"
         items={tabs}
         value={effectiveTab}
-        change={setTab}
+        change={(next) => {
+          if (next === "People and access") setAccessInitialTab("People");
+          setTab(next);
+        }}
       />
     ) : null;
 
@@ -59,10 +78,19 @@ export function SettingsView({
     return (
       <div className="bl-stack bl-settings">
         <AccessView
+          key={accessInitialTab}
           directory={workspace.directory}
           me={workspace.me.address}
+          policies={workspace.policies ?? null}
+          can={workspace.can}
+          initialTab={accessInitialTab}
           headerAccessory={tabControl}
           onCommit={onCommitDirectory}
+          onSetPolicies={onSetPolicies}
+          onLoadDirectoryHistory={onLoadDirectoryHistory}
+          onReloadWorkspace={async () => {
+            await onRefresh();
+          }}
         />
       </div>
     );
@@ -104,7 +132,7 @@ export function SettingsView({
                 <Building2 aria-hidden="true" />
                 <h2>{workspace?.organization?.name || "Organization"}</h2>
               </div>
-              <Button disabled={refreshing} onClick={onRefresh}>
+              <Button disabled={refreshing} onClick={() => void onRefresh()}>
                 <span
                   className={refreshing ? "bl-spin" : undefined}
                   aria-hidden="true"
@@ -156,6 +184,20 @@ export function SettingsView({
               drive. Roles are enforced on the server for every request.
             </div>
           </section>
+
+          {workspace?.policies ? (
+            <ReadOnlyPoliciesPanel
+              policies={workspace.policies}
+              onManagePolicies={
+                hasDirectory && hasWorkspaceAbility(workspace, "setPolicies")
+                  ? () => {
+                      setAccessInitialTab("Policies");
+                      setTab("People and access");
+                    }
+                  : undefined
+              }
+            />
+          ) : null}
         </div>
       ) : null}
     </div>

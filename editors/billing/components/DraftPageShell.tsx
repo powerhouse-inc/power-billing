@@ -11,6 +11,7 @@ import type {
 } from "../../../billing/protocol.js";
 import { lockedSubmissionId } from "../lib/evidence.js";
 import type { LockedSubmission } from "../lib/evidence.js";
+import { resolveDraftHeaderTitle } from "../lib/policiesAndHistory.js";
 import { DraftEditor } from "../private/index.js";
 import type { DraftSubmissionLink } from "../types.js";
 import { formatDisplayDate, formatMoney } from "../vocabulary.js";
@@ -21,12 +22,15 @@ export function DraftPageShell({
   draftId,
   draftDoc,
   draftLocationLabel,
+  lastKnownTitle = null,
+  privateClosed = false,
   organizationName,
   endpointUrl,
   canSubmitToOrg,
   linkedSubmission,
   rejectedSubmissions,
   initialReplacesId,
+  returnedBy = null,
   onBack,
   onOpenSubmission,
   onSubmitDraft,
@@ -34,12 +38,18 @@ export function DraftPageShell({
   draftId: string;
   draftDoc: InvoiceDocument | undefined;
   draftLocationLabel: string;
+  /** Last known invoice number for this draft so closing the private space does not flash "Untitled draft". */
+  lastKnownTitle?: string | null;
+  /** True when the private workspace refused/closed. */
+  privateClosed?: boolean;
   organizationName: string;
   endpointUrl: string | null;
   canSubmitToOrg: boolean;
   linkedSubmission: DraftSubmissionLink | null;
   rejectedSubmissions: readonly SubmissionSummary[];
   initialReplacesId?: string | null;
+  /** Reviewer who returned the invoice (ADR 0007 §2). */
+  returnedBy?: string | null;
   onBack: () => void;
   onOpenSubmission: (submissionId: string) => void;
   onSubmitDraft: (payload: {
@@ -110,7 +120,13 @@ export function DraftPageShell({
     : null;
 
   const currentGlobal = draftDoc?.state.global;
-  const displayNo = currentGlobal?.invoiceNo.trim() || "Untitled draft";
+  const isDraftUnavailable = !draftDoc;
+  const displayNo = resolveDraftHeaderTitle({
+    invoiceNo: currentGlobal?.invoiceNo,
+    hasDraftDoc: Boolean(draftDoc),
+    lastKnownTitle,
+    privateClosed,
+  });
   const displayAmount = currentGlobal
     ? formatMoney(
         Number.isFinite(currentGlobal.totalPriceTaxIncl)
@@ -129,17 +145,26 @@ export function DraftPageShell({
             Back
           </Button>
           <div>
-            <div className="bl-row">
+            <div className="bl-row bl-wrap">
               <h1 tabIndex={-1}>{displayNo}</h1>
-              <Status value="DRAFT" />
-              <span className="bl-badge" data-tone="slate">
-                <LockKeyhole aria-hidden="true" />
-                {draftLocationLabel}
-              </span>
+              {isDraftUnavailable && privateClosed ? (
+                <span className="bl-badge" data-tone="slate">
+                  Unavailable
+                </span>
+              ) : (
+                <Status value="DRAFT" />
+              )}
+              {!privateClosed ? (
+                <span className="bl-badge" data-tone="slate">
+                  <LockKeyhole aria-hidden="true" />
+                  {draftLocationLabel}
+                </span>
+              ) : null}
             </div>
             <p className="bl-note">
-              Private draft · Stays on {draftLocationLabel} until you submit a
-              copy.
+              {privateClosed
+                ? "Private draft · Editing stopped while your private workspace is closed."
+                : `Private draft · Stays on ${draftLocationLabel} until you submit a copy.`}
             </p>
           </div>
         </div>
@@ -166,7 +191,8 @@ export function DraftPageShell({
         <div className="bl-callout" data-tone="amber">
           <div>
             <strong>
-              Correcting returned invoice {replacingSubmission.invoiceNo}:
+              Correcting returned invoice {replacingSubmission.invoiceNo}
+              {returnedBy ? ` (returned by ${returnedBy})` : ""}:
             </strong>{" "}
             {replacingSubmission.rejection?.reason ||
               "Update this draft keeping the same invoice number, then resubmit with a one-line change note."}

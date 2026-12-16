@@ -212,17 +212,76 @@ describe("buildCorrectionComparison", () => {
     expect(result.evidenceRows).toEqual([
       {
         kind: "added",
+        evidenceKind: "timeTrackingReport",
         ref: "attachment://v1:" + "a".repeat(64),
         label: "Timesheet-v2.pdf",
         kindLabel: "Time tracking report",
       },
       {
         kind: "removed",
+        evidenceKind: "receipt",
+        lineItemId: "line-rem",
         ref: "attachment://v1:" + "b".repeat(64),
         label: "Train-ticket.pdf",
         kindLabel: "Line item receipt",
       },
     ]);
+  });
+
+  it("uses each changed line item's own currency rather than the invoice currency (L3)", () => {
+    const changes: SubmissionChanges = {
+      fields: [],
+      lineItems: {
+        added: [],
+        removed: [],
+        changed: [
+          {
+            id: "line-eur",
+            description: "EU retainer",
+            fields: [
+              { field: "unitPriceTaxIncl", before: 500, after: 450 },
+              { field: "totalPriceTaxIncl", before: 500, after: 450 },
+            ],
+          },
+          {
+            id: "line-switched",
+            description: "Switched currency item",
+            fields: [
+              { field: "currency", before: "GBP", after: "EUR" },
+              { field: "totalPriceTaxIncl", before: 200, after: 230 },
+            ],
+          },
+        ],
+      },
+      total: { before: 700, after: 680, currency: "USD" },
+      evidence: { added: [], removed: [] },
+    };
+
+    const result = buildCorrectionComparison(changes, [
+      makeLineItem({ id: "line-eur", currency: "EUR" }),
+      makeLineItem({ id: "line-switched", currency: "EUR" }),
+    ]);
+
+    expect(result.lineItemRows[0]?.fieldRows).toEqual([
+      {
+        field: "unitPriceTaxIncl",
+        label: "Unit price (incl. tax)",
+        before: "€500.00",
+        after: "€450.00",
+      },
+      {
+        field: "totalPriceTaxIncl",
+        label: "Total (incl. tax)",
+        before: "€500.00",
+        after: "€450.00",
+      },
+    ]);
+    expect(result.lineItemRows[1]?.fieldRows[1]).toEqual({
+      field: "totalPriceTaxIncl",
+      label: "Total (incl. tax)",
+      before: "£200.00",
+      after: "€230.00",
+    });
   });
 
   it("handles currency change without computing a misleading mixed-currency delta", () => {

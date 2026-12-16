@@ -5,9 +5,11 @@ import {
   CircleCheck,
   FileText,
   Inbox,
+  Loader2,
   LockKeyhole,
   Plus,
 } from "lucide-react";
+import { formatClosureReason } from "../lib/correctionComparison.js";
 import type {
   BillingEntry,
   BillingPage,
@@ -25,8 +27,8 @@ type SortKey =
   | "Highest amount"
   | "Lowest amount";
 
-type ReviewTab = "Waiting for review" | "Decided by you";
-type PaymentsTab = "Payment queue" | "Closed";
+export type ReviewTab = "Waiting for review" | "Decided by you";
+export type PaymentsTab = "Payment queue" | "Closed";
 
 const REVIEW_TABS: readonly ReviewTab[] = [
   "Waiting for review",
@@ -78,6 +80,20 @@ function pageSubtitle(
   }
 }
 
+function getEntrySortDateIso(
+  entry: BillingEntry,
+  isReviewQueue: boolean,
+): string {
+  if (
+    isReviewQueue &&
+    entry.kind === "submission" &&
+    entry.submission.chainStartedAt
+  ) {
+    return entry.submission.chainStartedAt;
+  }
+  return entry.dateIso;
+}
+
 export function InvoiceRegister({
   page,
   headerNote,
@@ -85,11 +101,16 @@ export function InvoiceRegister({
   pageEntries,
   decidedEntries = [],
   closedPaymentEntries = [],
+  reviewTab: controlledReviewTab,
+  onReviewTabChange,
+  paymentsTab: controlledPaymentsTab,
+  onPaymentsTabChange,
   isFinancePage,
   isFormerMember = false,
   showSummary,
   notice,
   canCreateDraft,
+  creatingDraft = false,
   loading,
   onOpen,
   onCreateDraft,
@@ -100,19 +121,31 @@ export function InvoiceRegister({
   pageEntries: readonly BillingEntry[];
   decidedEntries?: readonly SubmissionBillingEntry[];
   closedPaymentEntries?: readonly SubmissionBillingEntry[];
+  reviewTab?: ReviewTab;
+  onReviewTabChange?: (tab: ReviewTab) => void;
+  paymentsTab?: PaymentsTab;
+  onPaymentsTabChange?: (tab: PaymentsTab) => void;
   isFinancePage: boolean;
   isFormerMember?: boolean;
   showSummary: boolean;
   notice: string;
   canCreateDraft: boolean;
+  creatingDraft?: boolean;
   loading?: boolean;
   onOpen: (entry: BillingEntry) => void;
   onCreateDraft: () => void;
 }) {
   const [statusFilter, setStatusFilter] = useState<"All" | Stage>("All");
   const [sortChoice, setSortChoice] = useState<SortKey | null>(null);
-  const [reviewTab, setReviewTab] = useState<ReviewTab>("Waiting for review");
-  const [paymentsTab, setPaymentsTab] = useState<PaymentsTab>("Payment queue");
+  const [localReviewTab, setLocalReviewTab] =
+    useState<ReviewTab>("Waiting for review");
+  const [localPaymentsTab, setLocalPaymentsTab] =
+    useState<PaymentsTab>("Payment queue");
+
+  const reviewTab = controlledReviewTab ?? localReviewTab;
+  const setReviewTab = onReviewTabChange ?? setLocalReviewTab;
+  const paymentsTab = controlledPaymentsTab ?? localPaymentsTab;
+  const setPaymentsTab = onPaymentsTabChange ?? setLocalPaymentsTab;
 
   const activeEntries: readonly BillingEntry[] =
     page === "Review" && reviewTab === "Decided by you"
@@ -123,12 +156,14 @@ export function InvoiceRegister({
 
   const isReviewQueue = page === "Review" && reviewTab === "Waiting for review";
   const isDecidedList = page === "Review" && reviewTab === "Decided by you";
+  const isPaymentQueue = page === "Payments" && paymentsTab === "Payment queue";
   const isClosedList = page === "Payments" && paymentsTab === "Closed";
+  const isActiveQueue = isReviewQueue || isPaymentQueue;
 
-  const sortOptions = isFinancePage
+  const sortOptions = isActiveQueue
     ? FINANCE_SORT_OPTIONS
     : DEFAULT_SORT_OPTIONS;
-  const defaultSort: SortKey = isFinancePage ? "Queue order" : "Newest";
+  const defaultSort: SortKey = isActiveQueue ? "Queue order" : "Newest";
   const sort: SortKey =
     sortChoice && sortOptions.includes(sortChoice) ? sortChoice : defaultSort;
 
@@ -151,10 +186,13 @@ export function InvoiceRegister({
       : filtered.toSorted((a, b) => {
           if (sort === "Highest amount") return b.amount - a.amount;
           if (sort === "Lowest amount") return a.amount - b.amount;
-          const da = Date.parse(a.dateIso) || 0;
-          const db = Date.parse(b.dateIso) || 0;
+          const da = Date.parse(getEntrySortDateIso(a, isReviewQueue)) || 0;
+          const db = Date.parse(getEntrySortDateIso(b, isReviewQueue)) || 0;
           return sort === "Newest" ? db - da : da - db;
         });
+
+  const formerNoOrgName =
+    isFormerMember && activeEntries.every((e) => !e.organizationName);
 
   return (
     <>
@@ -211,7 +249,7 @@ export function InvoiceRegister({
           />
           <span className="bl-note">
             {paymentsTab === "Closed"
-              ? `${closedPaymentEntries.length} closed · Reopen any closed payment with Pay again`
+              ? `${closedPaymentEntries.length} closed · Use Pay again to return a closed payment to Accepted`
               : `${pageEntries.length} in queue · Oldest first`}
           </span>
         </div>
@@ -272,7 +310,13 @@ export function InvoiceRegister({
           <thead>
             <tr>
               <th>Invoice</th>
-              <th>{isFinancePage ? "Contributor" : "Organization"}</th>
+              <th>
+                {isFinancePage
+                  ? "Contributor"
+                  : formerNoOrgName
+                    ? "Issuer"
+                    : "Organization"}
+              </th>
               <th>Date</th>
               <th>Status</th>
               <th>Amount</th>
@@ -287,6 +331,9 @@ export function InvoiceRegister({
               const isCorrection = round > 1;
               const returned = submission?.returned ?? null;
               const changeNote = submission?.changeNote ?? null;
+              const closureReasonLabel = formatClosureReason(
+                submission?.closureReason,
+              );
               const showReviewMeta = isReviewQueue && isCorrection;
 
               return (
@@ -327,7 +374,9 @@ export function InvoiceRegister({
                     <span>
                       {isFinancePage
                         ? item.contributorName
-                        : item.organizationName}
+                        : formerNoOrgName
+                          ? submission?.issuerName || "—"
+                          : item.organizationName}
                     </span>
                     {item.isPrivate ? (
                       <span className="bl-cell-sub">{item.locationLabel}</span>
@@ -349,13 +398,14 @@ export function InvoiceRegister({
                   </td>
                   <td>
                     {formatDisplayDate(
-                      isReviewQueue && submission?.chainStartedAt
-                        ? submission.chainStartedAt
-                        : item.dateIso,
+                      getEntrySortDateIso(item, isReviewQueue),
                     )}
                   </td>
                   <td>
                     <Status value={item.status} />
+                    {closureReasonLabel ? (
+                      <span className="bl-cell-sub">{closureReasonLabel}</span>
+                    ) : null}
                   </td>
                   <td className="bl-money">
                     {formatMoney(item.amount, item.currency)}
@@ -398,7 +448,7 @@ export function InvoiceRegister({
                   : isDecidedList
                     ? "Invoices you accept, return for correction, or reject for good will appear here while you hold the reviewer role."
                     : isClosedList
-                      ? "Payments closed as underpaid, overpaid, or cancelled appear here. A payment operator can reopen them with Pay again."
+                      ? "Payments closed as underpaid, overpaid, or cancelled appear here. A payment operator can return them to Accepted with Pay again."
                       : page === "Review"
                         ? "New submissions will appear here."
                         : page === "Drafts"
@@ -409,9 +459,20 @@ export function InvoiceRegister({
               !isFinancePage &&
               !isFormerMember &&
               (page === "My invoices" || page === "Drafts") ? (
-                <Button kind="primary" onClick={onCreateDraft}>
-                  <Plus aria-hidden="true" />
-                  New invoice
+                <Button
+                  kind="primary"
+                  disabled={creatingDraft}
+                  aria-busy={creatingDraft || undefined}
+                  onClick={onCreateDraft}
+                >
+                  {creatingDraft ? (
+                    <span className="bl-spin" aria-hidden="true">
+                      <Loader2 aria-hidden="true" />
+                    </span>
+                  ) : (
+                    <Plus aria-hidden="true" />
+                  )}
+                  {creatingDraft ? "Creating…" : "New invoice"}
                 </Button>
               ) : null}
             </>

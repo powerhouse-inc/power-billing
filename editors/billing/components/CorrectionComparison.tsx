@@ -14,9 +14,11 @@ import { Button } from "./Primitives.js";
 
 /**
  * Second-review comparison card for a correction (ADR 0007).
- * Shows round badge, "Returned by you", previous return reason, contributor's
- * change note, total before and after, changed fields, line items added/removed/changed,
- * evidence added/removed, and a button to open the previous version.
+ * - Renders the full diff card only when the caller may read the previous version
+ *   (`detail.changes` or `detail.previous` is present).
+ * - When neither is readable but `detail.changeNote` is present, renders only a
+ *   compact Change note callout without the diff heading (M1).
+ * - Preserves ARIA table roles when stacked on narrow viewports (L6).
  */
 export function CorrectionComparison({
   detail,
@@ -25,19 +27,27 @@ export function CorrectionComparison({
   detail: SubmissionDetail;
   onOpenPrevious?: (submissionId: string) => void;
 }) {
-  const round = detail.round ?? 1;
-  const isCorrection =
-    round > 1 ||
-    Boolean(detail.changes) ||
-    Boolean(detail.returned) ||
-    Boolean(detail.previous);
+  const hasComparisonSource = Boolean(detail.changes || detail.previous);
 
   const comparison = useMemo(
-    () => (detail.changes ? buildCorrectionComparison(detail.changes) : null),
-    [detail.changes],
+    () =>
+      detail.changes
+        ? buildCorrectionComparison(detail.changes, detail.invoice.lineItems)
+        : null,
+    [detail.changes, detail.invoice.lineItems],
   );
 
-  if (!isCorrection) return null;
+  // M1: When the caller cannot read the previous version, do not render an empty diff card.
+  if (!hasComparisonSource) {
+    if (!detail.changeNote) return null;
+    return (
+      <div className="bl-callout" data-tone="blue">
+        <div>
+          <strong>Change note:</strong> {detail.changeNote}
+        </div>
+      </div>
+    );
+  }
 
   const previousId = detail.previous?.submissionId ?? null;
 
@@ -50,16 +60,6 @@ export function CorrectionComparison({
         <div className="bl-row bl-wrap">
           <FileDiff aria-hidden="true" />
           <h3>Changes since previous version</h3>
-          {round > 1 ? (
-            <span className="bl-badge" data-tone="blue">
-              Correction · round {round}
-            </span>
-          ) : null}
-          {detail.returned?.byYou ? (
-            <span className="bl-badge" data-tone="amber">
-              Returned by you
-            </span>
-          ) : null}
         </div>
         {previousId && onOpenPrevious ? (
           <Button onClick={() => onOpenPrevious(previousId)}>
@@ -138,22 +138,32 @@ export function CorrectionComparison({
           {comparison.fieldRows.length > 0 ? (
             <div className="bl-diff-section">
               <h4>Changed fields</h4>
-              <table className="bl-diff-table">
-                <thead>
-                  <tr>
-                    <th>Field</th>
-                    <th>Before</th>
-                    <th>After</th>
+              <table className="bl-diff-table" role="table">
+                <thead role="rowgroup">
+                  <tr role="row">
+                    <th role="columnheader">Field</th>
+                    <th role="columnheader">Before</th>
+                    <th role="columnheader">After</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody role="rowgroup">
                   {comparison.fieldRows.map((row) => (
-                    <tr key={row.field}>
-                      <td data-label="Field">{row.label}</td>
-                      <td data-label="Before" className="bl-diff-val-before">
+                    <tr key={row.field} role="row">
+                      <td role="cell" data-label="Field">
+                        {row.label}
+                      </td>
+                      <td
+                        role="cell"
+                        data-label="Before"
+                        className="bl-diff-val-before"
+                      >
                         {row.before}
                       </td>
-                      <td data-label="After" className="bl-diff-val-after">
+                      <td
+                        role="cell"
+                        data-label="After"
+                        className="bl-diff-val-after"
+                      >
                         {row.after}
                       </td>
                     </tr>
@@ -207,25 +217,32 @@ export function CorrectionComparison({
                     </div>
 
                     {row.fieldRows.length > 0 ? (
-                      <table className="bl-diff-table bl-diff-table-nested">
-                        <thead>
-                          <tr>
-                            <th>Field</th>
-                            <th>Before</th>
-                            <th>After</th>
+                      <table
+                        className="bl-diff-table bl-diff-table-nested"
+                        role="table"
+                      >
+                        <thead role="rowgroup">
+                          <tr role="row">
+                            <th role="columnheader">Field</th>
+                            <th role="columnheader">Before</th>
+                            <th role="columnheader">After</th>
                           </tr>
                         </thead>
-                        <tbody>
+                        <tbody role="rowgroup">
                           {row.fieldRows.map((f) => (
-                            <tr key={f.field}>
-                              <td data-label="Field">{f.label}</td>
+                            <tr key={f.field} role="row">
+                              <td role="cell" data-label="Field">
+                                {f.label}
+                              </td>
                               <td
+                                role="cell"
                                 data-label="Before"
                                 className="bl-diff-val-before"
                               >
                                 {f.before}
                               </td>
                               <td
+                                role="cell"
                                 data-label="After"
                                 className="bl-diff-val-after"
                               >
@@ -248,7 +265,7 @@ export function CorrectionComparison({
               <ul className="bl-diff-list">
                 {comparison.evidenceRows.map((ev) => (
                   <li
-                    key={`${ev.kind}:${ev.ref}`}
+                    key={`${ev.kind}:${ev.evidenceKind}:${ev.lineItemId ?? ""}:${ev.ref}`}
                     className="bl-diff-item"
                     data-change={ev.kind}
                   >

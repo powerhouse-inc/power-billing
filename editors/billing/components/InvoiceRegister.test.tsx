@@ -111,9 +111,75 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
     const decidedText = mounted.container.textContent;
     expect(decidedText).toContain("INV-007");
     expect(decidedText).not.toContain("INV-010");
+
+    // L7: Decided by you is not a queue, so "Queue order" is not offered
+    const sortSelect = mounted.container.findOne(
+      (el) =>
+        el.tagName === "SELECT" &&
+        el.getAttribute("aria-label") === "Sort invoices",
+    );
+    const optionTexts = sortSelect?.options.map((o) => o.textContent) ?? [];
+    expect(optionTexts).not.toContain("Queue order");
   });
 
-  it("shows a Closed list in Payments alongside the Payment queue", () => {
+  it("sorts the Review queue by chainStartedAt (the date displayed) when Oldest or Newest is selected (L7)", () => {
+    const olderChain = submissionToBillingEntry({
+      submission: makeSummary({
+        id: "sub-older-chain",
+        invoiceNo: "INV-OLDER-CHAIN",
+        status: "ISSUED",
+        submittedAt: "2026-12-16T10:00:00.000Z",
+        chainStartedAt: "2026-12-01T09:00:00.000Z",
+        round: 2,
+      }),
+      organizationName: "Powerhouse",
+      scope: "review",
+    });
+    const newerChain = submissionToBillingEntry({
+      submission: makeSummary({
+        id: "sub-newer-chain",
+        invoiceNo: "INV-NEWER-CHAIN",
+        status: "ISSUED",
+        submittedAt: "2026-12-12T09:00:00.000Z",
+        chainStartedAt: "2026-12-12T09:00:00.000Z",
+        round: 1,
+      }),
+      organizationName: "Powerhouse",
+      scope: "review",
+    });
+
+    mounted = mountReact(
+      <InvoiceRegister
+        page="Review"
+        headerNote="Powerhouse"
+        summaryEntries={[olderChain, newerChain]}
+        pageEntries={[olderChain, newerChain]}
+        isFinancePage={true}
+        showSummary={true}
+        notice=""
+        canCreateDraft={false}
+        onOpen={vi.fn()}
+        onCreateDraft={vi.fn()}
+      />,
+    );
+
+    const sortSelect = mounted.container.findOne(
+      (el) =>
+        el.tagName === "SELECT" &&
+        el.getAttribute("aria-label") === "Sort invoices",
+    );
+    act(() => {
+      sortSelect?.setInputValue("Newest");
+    });
+
+    const text = mounted.container.textContent;
+    // By chainStartedAt: Dec 12 (INV-NEWER-CHAIN) comes before Dec 01 (INV-OLDER-CHAIN)
+    expect(text.indexOf("INV-NEWER-CHAIN")).toBeLessThan(
+      text.indexOf("INV-OLDER-CHAIN"),
+    );
+  });
+
+  it("shows a Closed list in Payments with closureReason directly on each row (07k §4b)", () => {
     const activePayment = submissionToBillingEntry({
       submission: makeSummary({
         id: "sub-pay-1",
@@ -128,6 +194,7 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
         id: "sub-closed-1",
         invoiceNo: "INV-199",
         status: "PAYMENTCLOSED",
+        closureReason: "UNDERPAID",
       }),
       organizationName: "Powerhouse",
       scope: "payments",
@@ -161,18 +228,22 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
       closedTab?.click();
     });
 
-    expect(mounted.container.textContent).toContain("INV-199");
-    expect(mounted.container.textContent).not.toContain("INV-201");
+    const closedText = mounted.container.textContent;
+    expect(closedText).toContain("INV-199");
+    expect(closedText).toContain("Underpaid");
+    expect(closedText.toLowerCase()).not.toContain("reopen");
+    expect(closedText).not.toContain("INV-201");
   });
 
-  it("shows the former-member banner and hides New invoice for former members", () => {
+  it("shows Issuer column for former members when organization name is absent (L8) and hides New invoice", () => {
     const ownSent = submissionToBillingEntry({
       submission: makeSummary({
         id: "sub-former-1",
         invoiceNo: "INV-301",
+        issuerName: "Alice Consulting",
         status: "PAYMENTSENT",
       }),
-      organizationName: "Submitted invoice",
+      organizationName: "",
       scope: "contributor",
     });
 
@@ -194,7 +265,35 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
 
     const text = mounted.container.textContent;
     expect(text).toContain("You are a former member of this organization");
+    expect(text).toContain("Issuer");
+    expect(text).toContain("Alice Consulting");
+    expect(text).not.toContain("Submitted invoice");
     expect(text).toContain("INV-301");
     expect(text).not.toContain("New invoice");
+  });
+
+  it("gives the empty-state New invoice button a pending Creating state while a draft is created", () => {
+    mounted = mountReact(
+      <InvoiceRegister
+        page="Drafts"
+        headerNote="Alice · This device"
+        summaryEntries={[]}
+        pageEntries={[]}
+        isFinancePage={false}
+        showSummary={false}
+        notice=""
+        canCreateDraft={true}
+        creatingDraft={true}
+        onOpen={vi.fn()}
+        onCreateDraft={vi.fn()}
+      />,
+    );
+
+    const createBtn = mounted.container.findOne(
+      (el) => el.tagName === "BUTTON" && el.textContent.includes("Creating"),
+    );
+    expect(createBtn).not.toBeNull();
+    expect(createBtn?.disabled).toBe(true);
+    expect(createBtn?.getAttribute("aria-busy")).toBe("true");
   });
 });

@@ -1,17 +1,31 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { act } from "react";
 import { documentModelCreateDocument } from "document-model";
 import type { PHDocument } from "document-model";
+import { createInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
+import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BILLING_PROTOCOL_VERSION } from "../../billing/protocol.js";
-import type { Workspace } from "../../billing/protocol.js";
+import type {
+  BillingResult,
+  Command,
+  CommandOutput,
+  SubmissionSummary,
+  Workspace,
+} from "../../billing/protocol.js";
+import { mountReact } from "./components/testDom.js";
+import type { MountedTree } from "./components/testDom.js";
 
 const mockSelectedNode =
   vi.fn<() => { id: string; name: string } | undefined>();
 const mockSetSelectedNode = vi.fn();
 const mockCloseNode = vi.fn();
 const mockWorkspace = vi.fn<() => Workspace | null>();
+const mockRunCommand =
+  vi.fn<(command: Command) => Promise<BillingResult<CommandOutput>>>();
+const mockDrafts = vi.fn<() => InvoiceDocument[]>();
 
 vi.mock("@powerhousedao/reactor-browser", () => ({
   useSetPHAppConfig: vi.fn(),
@@ -38,13 +52,13 @@ vi.mock("./hooks/useBillingWorkspace.js", () => ({
     endpointUrl: "http://localhost:4001/graphql",
     lastRefreshedAt: Date.now(),
     refresh: vi.fn(),
-    runCommand: vi.fn(),
+    runCommand: mockRunCommand,
   }),
 }));
 
 vi.mock("./private/index.js", () => ({
   usePrivateWorkspace: () => ({
-    drafts: [],
+    drafts: mockDrafts(),
     locations: {},
     loading: false,
     error: null,
@@ -100,11 +114,21 @@ function makeActiveWorkspace(): Workspace {
 }
 
 describe("Billing Drive App Editor", () => {
+  let mounted: MountedTree | null = null;
+
   beforeEach(() => {
     mockSelectedNode.mockReset();
     mockSetSelectedNode.mockReset();
     mockCloseNode.mockReset();
+    mockRunCommand.mockReset();
+    mockDrafts.mockReset();
+    mockDrafts.mockReturnValue([]);
     mockWorkspace.mockReturnValue(makeActiveWorkspace());
+  });
+
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
   });
 
   it("renders Billing's own views inside the Billing shell when children is null", () => {
@@ -141,8 +165,33 @@ describe("Billing Drive App Editor", () => {
     expect(html).not.toContain("<style");
   });
 
-  it("renders the narrow former-member view with only their own submitted invoices (ADR 0008)", () => {
+  it("renders the narrow former-member view with only their own submitted invoices, excluding foreign rows, queues, and drafts (ADR 0008, M5)", () => {
     mockSelectedNode.mockReturnValue(undefined);
+    const privateDraft = createInvoiceDocument({
+      global: { invoiceNo: "INV-PRIVATE-DRAFT", currency: "USD" },
+    });
+    mockDrafts.mockReturnValue([privateDraft]);
+
+    const foreignSub: SubmissionSummary = {
+      id: "sub-foreign-1",
+      contributor: {
+        address: "0x2222222222222222222222222222222222222222",
+        name: "Bob Other",
+      },
+      invoiceNo: "INV-FOREIGN-99",
+      issuerName: "Bob Co",
+      currency: "USD",
+      total: 4200,
+      status: "ISSUED",
+      submittedAt: "2026-12-11T10:00:00.000Z",
+      updatedAt: "2026-12-12T10:00:00.000Z",
+      payAfter: null,
+      rejection: null,
+      replaces: null,
+      replacedBy: null,
+      can: ["accept"],
+    };
+
     mockWorkspace.mockReturnValue({
       protocol: BILLING_PROTOCOL_VERSION,
       driveId: "drive-org-1",
@@ -177,9 +226,19 @@ describe("Billing Drive App Editor", () => {
           can: ["confirmReceipt"],
           problemActions: ["reportPaymentIssue"],
         },
+        foreignSub,
       ],
-      review: [],
-      payments: [],
+      review: [{ ...foreignSub, id: "sub-rev-1", invoiceNo: "INV-REVIEW-Q" }],
+      decided: [{ ...foreignSub, id: "sub-dec-1", invoiceNo: "INV-DECIDED-Q" }],
+      payments: [{ ...foreignSub, id: "sub-pay-1", invoiceNo: "INV-PAY-Q" }],
+      closedPayments: [
+        {
+          ...foreignSub,
+          id: "sub-cls-1",
+          invoiceNo: "INV-CLOSED-Q",
+          status: "PAYMENTCLOSED",
+        },
+      ],
       serverTime: "2026-12-16T01:00:00.000Z",
     });
 
@@ -190,10 +249,106 @@ describe("Billing Drive App Editor", () => {
     expect(html).toContain("Former member");
     expect(html).toContain("You are a former member of this organization");
     expect(html).toContain("INV-FORMER-1");
+    expect(html).not.toContain("INV-FOREIGN-99");
+    expect(html).not.toContain("INV-PRIVATE-DRAFT");
+    expect(html).not.toContain("INV-REVIEW-Q");
+    expect(html).not.toContain("INV-DECIDED-Q");
+    expect(html).not.toContain("INV-PAY-Q");
+    expect(html).not.toContain("INV-CLOSED-Q");
     expect(html).not.toContain("New invoice");
     expect(html).not.toContain('aria-label="Drafts"');
     expect(html).not.toContain('aria-label="Review"');
     expect(html).not.toContain('aria-label="Payments"');
+  });
+
+  it("shows a neutral 'not available to you' screen on FORBIDDEN getSubmission and preserves Decided by you tab on Back (H1, M4)", async () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const decidedSummary: SubmissionSummary = {
+      id: "sub-dec-1",
+      contributor: {
+        address: "0x2222222222222222222222222222222222222222",
+        name: "Bob",
+      },
+      invoiceNo: "INV-DEC-1",
+      issuerName: "Bob Co",
+      currency: "USD",
+      total: 500,
+      status: "REJECTED",
+      submittedAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-11T10:00:00.000Z",
+      payAfter: null,
+      rejection: { reason: "Needs receipt", final: false },
+      replaces: null,
+      replacedBy: "sub-v2-unreadable",
+      can: [],
+    };
+    mockWorkspace.mockReturnValue({
+      ...makeActiveWorkspace(),
+      me: {
+        address: "0x1111111111111111111111111111111111111111",
+        name: "Alice Reviewer",
+        roles: ["reviewer"],
+        canBootstrap: false,
+      },
+      review: [],
+      decided: [decidedSummary],
+    });
+    mockRunCommand.mockResolvedValue({
+      ok: false,
+      error: {
+        code: "FORBIDDEN",
+        message: "You do not have access to this submission.",
+      },
+    });
+
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+
+    // Switch to Decided by you
+    const decidedTab = mounted.container.findOne(
+      (el) => el.tagName === "BUTTON" && el.textContent === "Decided by you",
+    );
+    expect(decidedTab).not.toBeNull();
+    act(() => {
+      decidedTab?.click();
+    });
+    expect(mounted.container.textContent).toContain("INV-DEC-1");
+
+    // Open the decided submission -> server refuses with FORBIDDEN
+    const openBtn = mounted.container.findOne(
+      (el) => el.tagName === "BUTTON" && el.textContent.includes("INV-DEC-1"),
+    );
+    await act(async () => {
+      openBtn?.click();
+      await Promise.resolve();
+    });
+
+    // H1: Neutral refusal screen (not red error alert)
+    expect(mounted.container.textContent).toContain(
+      "This invoice is not available to you.",
+    );
+    const redCallout = mounted.container.findOne(
+      (el) => el.getAttribute("data-tone") === "red",
+    );
+    expect(redCallout).toBeNull();
+
+    // M4: Click Back to list -> returns directly to Decided by you tab
+    const backBtn = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" && el.textContent.includes("Back to list"),
+    );
+    act(() => {
+      backBtn?.click();
+    });
+    const activeDecidedTab = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.textContent === "Decided by you" &&
+        el.getAttribute("aria-pressed") === "true",
+    );
+    expect(activeDecidedTab).not.toBeNull();
+    expect(mounted.container.textContent).toContain("INV-DEC-1");
   });
 });
 

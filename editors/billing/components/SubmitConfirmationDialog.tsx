@@ -182,6 +182,8 @@ function SubmitConfirmationDialogBody({
   const [locked, setLocked] = useState<LockedSubmission | null>(
     lockedSubmission ?? null,
   );
+  const changeNoteId = useId();
+  const changeNoteHintId = useId();
   const changeNoteErrId = useId();
   const [flow, setFlow] = useState(() => ({
     ...createInitialSubmitFlowState(),
@@ -762,12 +764,10 @@ function SubmitConfirmationDialogBody({
                 </div>
               </div>
             ) : null}
-            <label>
-              <span>
-                Change note{" "}
-                <span className="bl-note">(required, one line)</span>
-              </span>
+            <div className="bl-field">
+              <label htmlFor={changeNoteId}>Change note</label>
               <input
+                id={changeNoteId}
                 type="text"
                 maxLength={200}
                 value={locked?.changeNote ?? changeNote}
@@ -775,7 +775,12 @@ function SubmitConfirmationDialogBody({
                 placeholder="e.g. Updated hours from 10 to 8 and attached revised timesheet"
                 aria-required="true"
                 aria-invalid={Boolean(changeNoteError)}
-                aria-describedby={changeNoteError ? changeNoteErrId : undefined}
+                aria-describedby={[
+                  changeNoteHintId,
+                  changeNoteError ? changeNoteErrId : null,
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
                 onChange={(e) => {
                   resetIdleIfEditable();
                   const singleLine = e.target.value.replace(/[\r\n]+/g, " ");
@@ -783,9 +788,10 @@ function SubmitConfirmationDialogBody({
                   if (changeNoteError) setChangeNoteError(null);
                 }}
               />
-              <span className="bl-note">
-                Shown to reviewers alongside the previous version (
-                {(locked?.changeNote ?? changeNote).trim().length}/200).
+              <span id={changeNoteHintId} className="bl-note">
+                Required, one line. Shown to reviewers alongside the previous
+                version ({(locked?.changeNote ?? changeNote).trim().length}
+                /200).
               </span>
               {changeNoteError ? (
                 <span
@@ -796,7 +802,7 @@ function SubmitConfirmationDialogBody({
                   {changeNoteError}
                 </span>
               ) : null}
-            </label>
+            </div>
           </div>
         ) : null}
 
@@ -1113,6 +1119,14 @@ function SubmitConfirmationDialogBody({
                 !isLocked &&
                 changeNoteValidation !== null &&
                 !changeNoteValidation.ok)
+            }
+            aria-describedby={
+              isCorrection &&
+              !isLocked &&
+              changeNoteValidation !== null &&
+              !changeNoteValidation.ok
+                ? changeNoteHintId
+                : undefined
             }
             aria-disabled={isBusy || undefined}
             aria-busy={isBusy || undefined}

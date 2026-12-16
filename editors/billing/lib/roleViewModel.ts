@@ -391,7 +391,7 @@ export function buildWorkspaceCollections(params: {
 
   const orgName =
     workspace?.organization?.name ||
-    (viewModel?.isFormerMember ? "Submitted invoice" : "Organization");
+    (viewModel?.isFormerMember ? "" : "Organization");
   const normalizedAddress = address.toLowerCase();
 
   // Admin-only in active mode sees NO invoices at all

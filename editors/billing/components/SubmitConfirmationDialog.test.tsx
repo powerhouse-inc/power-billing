@@ -803,4 +803,81 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
     );
     expect(resubmitBtn?.disabled).toBe(true);
   });
+
+  it("shows server INVALID_INPUT on changeNote inline and keeps counter outside the label via aria-describedby (M5, L2)", async () => {
+    const onConfirm = vi.fn(() =>
+      Promise.reject(
+        new BillingCommandError({
+          code: "INVALID_INPUT",
+          field: "changeNote",
+          message: "Server refused change note format.",
+        }),
+      ),
+    );
+    const returnedSub = {
+      id: "sub-returned-3",
+      contributor: {
+        address: "0x1111111111111111111111111111111111111111",
+        name: "Alice",
+      },
+      invoiceNo: "INV-07G-1",
+      issuerName: "Alice Consulting",
+      currency: "USD",
+      total: 2500,
+      status: "REJECTED" as const,
+      submittedAt: "2026-12-14T10:00:00.000Z",
+      updatedAt: "2026-12-14T11:00:00.000Z",
+      payAfter: null,
+      rejection: { reason: "Clarify scope", final: false },
+      replaces: null,
+      replacedBy: null,
+      can: [],
+    };
+
+    mounted = mountReact(
+      <SubmitConfirmationDialog
+        draftId="draft-corr-err"
+        draftRevision={3}
+        state={makeDraftState()}
+        organizationName="Powerhouse"
+        sourceLabel="Saved on this device"
+        endpointUrl="https://org.example/graphql/billing-api"
+        rejectedSubmissions={[returnedSub]}
+        initialReplacesId="sub-returned-3"
+        onConfirm={onConfirm}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const noteInput = mounted.container.findOne(
+      (el) => el.tagName === "INPUT" && el.type === "text",
+    );
+    expect(noteInput).not.toBeNull();
+    const labelForNote = mounted.container.findOne(
+      (el) =>
+        el.tagName === "LABEL" && el.getAttribute("for") === noteInput?.id,
+    );
+    // L2: label does not include the dynamic counter
+    expect(labelForNote?.textContent).toBe("Change note");
+    expect(noteInput?.getAttribute("aria-describedby")).toBeTruthy();
+
+    act(() => {
+      noteInput?.setInputValue("Updated line item descriptions");
+    });
+
+    const resubmitBtn = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.textContent.includes("Resubmit correction"),
+    );
+    await act(async () => {
+      resubmitBtn?.click();
+      await flushAsync();
+    });
+
+    expect(noteInput?.getAttribute("aria-invalid")).toBe("true");
+    expect(mounted.container.textContent).toContain(
+      "Server refused change note format.",
+    );
+  });
 });

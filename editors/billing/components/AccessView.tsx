@@ -15,10 +15,20 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { ROLES, isValidAddress } from "../../../billing/protocol.js";
-import type { Directory, Member, Role } from "../../../billing/protocol.js";
+import type {
+  Directory,
+  DirectoryHistoryPage,
+  Member,
+  Policies,
+  Role,
+  WorkspaceAbility,
+} from "../../../billing/protocol.js";
 import { BillingCommandError } from "../lib/billingClient.js";
+import { canAdminChangeOwnRoles } from "../lib/policiesAndHistory.js";
 import { shortAddress } from "../vocabulary.js";
 import type { Tone } from "../vocabulary.js";
+import { DirectoryChangesPanel } from "./DirectoryChangesPanel.js";
+import { AdminPoliciesPanel } from "./PoliciesPanel.js";
 import { Button, Dialog, Segment } from "./Primitives.js";
 
 const ROLE_META: Record<
@@ -104,12 +114,14 @@ function EditMemberDialog({
   member,
   people,
   me,
+  canChangeOwnRoles,
   onSave,
   onClose,
 }: {
   member: Member;
   people: readonly Member[];
   me: string;
+  canChangeOwnRoles: boolean;
   onSave: (changed: Member | null) => Promise<void>;
   onClose: () => void;
 }) {
@@ -282,13 +294,16 @@ function EditMemberDialog({
             </p>
             <div aria-describedby={fieldErrors.roles ? rolesErrId : undefined}>
               {ROLES.map((role) => {
-                const lockedAdmin = role === "admin" && (isLastAdmin || isSelf);
+                const ownRolesLocked = isSelf && !canChangeOwnRoles;
+                const lockedRole =
+                  ownRolesLocked ||
+                  (role === "admin" && (isLastAdmin || isSelf));
                 return (
                   <label key={role} className="bl-check bm-option">
                     <input
                       type="checkbox"
                       checked={next.roles.includes(role)}
-                      disabled={lockedAdmin}
+                      disabled={lockedRole}
                       onChange={(e) => {
                         setNext((prev) => ({
                           ...prev,
@@ -318,7 +333,12 @@ function EditMemberDialog({
                 </span>
               ) : null}
             </div>
-            {isLastAdmin || isSelf ? (
+            {isSelf && !canChangeOwnRoles ? (
+              <p className="bl-note">
+                Only another administrator can change your roles. Ask another
+                administrator to do it.
+              </p>
+            ) : isLastAdmin || isSelf ? (
               <p className="bl-note">
                 {isLastAdmin
                   ? "Keep at least one administrator."
@@ -375,6 +395,8 @@ function EditMemberDialog({
   );
 }
 
+export type AccessTab = "People" | "Policies" | "Changes" | "Role permissions";
+
 /**
  * Organization team access & setup steps 2–3 (for administrators).
  * Matches `design-system/access.tsx` and commits via `saveDirectory`.
@@ -382,21 +404,54 @@ function EditMemberDialog({
 export function AccessView({
   directory,
   me,
+  policies = null,
+  can,
+  initialTab = "People",
   headerAccessory,
   onCommit,
+  onSetPolicies,
+  onLoadDirectoryHistory,
+  onReloadWorkspace,
 }: {
   directory: Directory;
   me: string;
+  policies?: Policies | null;
+  can?: readonly WorkspaceAbility[];
+  initialTab?: AccessTab;
   headerAccessory?: ReactNode;
   onCommit: (next: Directory) => Promise<void>;
+  onSetPolicies?: (revision: number, next: Policies) => Promise<void>;
+  onLoadDirectoryHistory?: (opts?: {
+    before?: string | null;
+    limit?: number;
+  }) => Promise<DirectoryHistoryPage>;
+  onReloadWorkspace?: () => Promise<void>;
 }) {
   const [editing, setEditing] = useState<Member | null>(null);
   const [query, setQuery] = useState("");
-  const [tab, setTab] = useState<"People" | "Role permissions">("People");
+  const [tab, setTab] = useState<AccessTab>(initialTab);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [reviewStep, setReviewStep] = useState(false);
+
+  const canSaveDirectory =
+    can === undefined ? true : can.includes("saveDirectory");
+  const canSetPolicies = Boolean(
+    can?.includes("setPolicies") && policies && onSetPolicies,
+  );
+  const canViewHistory = Boolean(
+    can?.includes("directoryHistory") && onLoadDirectoryHistory,
+  );
+  const canChangeOwnRoles = canAdminChangeOwnRoles(can);
+
+  const availableTabs: AccessTab[] = [
+    "People",
+    ...(canSetPolicies ? (["Policies"] as const) : []),
+    ...(canViewHistory ? (["Changes"] as const) : []),
+    "Role permissions",
+  ];
+  const effectiveTab: AccessTab = availableTabs.includes(tab) ? tab : "People";
 
   const { members, active } = directory;
   const missingRoles = ROLES.filter(
@@ -485,7 +540,7 @@ export function AccessView({
         </div>
         <div className="bl-row" style={{ flexWrap: "wrap" }}>
           {headerAccessory}
-          {!reviewStep ? (
+          {!reviewStep && canSaveDirectory ? (
             <Button kind="primary" onClick={() => setEditing(EMPTY_MEMBER)}>
               <UserPlus aria-hidden="true" />
               Add person
@@ -523,11 +578,11 @@ export function AccessView({
         <div className="bl-between">
           <Segment
             label="Access settings"
-            items={["People", "Role permissions"] as const}
-            value={tab}
+            items={availableTabs}
+            value={effectiveTab}
             change={setTab}
           />
-          {tab === "People" ? (
+          {effectiveTab === "People" ? (
             <div className="bm-search">
               <Search aria-hidden="true" />
               <input
@@ -542,14 +597,18 @@ export function AccessView({
         </div>
       ) : null}
 
-      {notice ? (
-        <p role="status" className="bl-callout" data-tone="green">
-          <Check aria-hidden="true" />
-          {notice}
-        </p>
+      {effectiveTab !== "Policies" ? (
+        <div role="status" aria-live="polite">
+          {notice ? (
+            <p className="bl-callout" data-tone="green">
+              <Check aria-hidden="true" />
+              {notice}
+            </p>
+          ) : null}
+        </div>
       ) : null}
 
-      {tab === "People" || reviewStep ? (
+      {effectiveTab === "People" || reviewStep ? (
         <div className="bm-list">
           <div className="bl-between">
             <b className="bl-row">
@@ -562,20 +621,39 @@ export function AccessView({
             <button
               type="button"
               key={member.address}
-              disabled={reviewStep}
+              disabled={reviewStep || !canSaveDirectory}
               className="bm-member"
               aria-label={`Edit ${member.name}`}
               onClick={() => setEditing(member)}
             >
               <PersonRow member={member} />
               <RoleBadges roles={member.roles} />
-              {!reviewStep ? <ChevronRight aria-hidden="true" /> : null}
+              {!reviewStep && canSaveDirectory ? (
+                <ChevronRight aria-hidden="true" />
+              ) : null}
             </button>
           ))}
           {displayedMembers.length === 0 && !reviewStep ? (
             <p>No members match your search.</p>
           ) : null}
         </div>
+      ) : effectiveTab === "Policies" &&
+        canSetPolicies &&
+        policies &&
+        onSetPolicies ? (
+        <AdminPoliciesPanel
+          policies={policies}
+          revision={directory.revision}
+          onSetPolicies={onSetPolicies}
+          onReloadWorkspace={onReloadWorkspace}
+        />
+      ) : effectiveTab === "Changes" &&
+        canViewHistory &&
+        onLoadDirectoryHistory ? (
+        <DirectoryChangesPanel
+          revision={directory.revision}
+          onLoadPage={onLoadDirectoryHistory}
+        />
       ) : (
         <div className="bm-list">
           {ROLES.map((role) => {
@@ -649,6 +727,7 @@ export function AccessView({
           member={editing}
           people={members}
           me={me}
+          canChangeOwnRoles={canChangeOwnRoles}
           onSave={handleSaveMember}
           onClose={() => setEditing(null)}
         />
