@@ -911,6 +911,14 @@ export const BillingApiCommandOutput: ObjectDescriptor<
   },
 });
 
+/** Data-free change notice emitted by `billingChanged(driveId)` (ADR 0023). */
+export const BillingApiChangeEvent = ph.object("BillingApiChangeEvent", {
+  fields: {
+    seq: ph.Int({ required: true }),
+    at: ph.String({ required: true }),
+  },
+});
+
 // ---------------------------------------------------------------------------
 // Command inputs: one per command, its fields but `type`
 // ---------------------------------------------------------------------------

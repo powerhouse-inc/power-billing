@@ -6,6 +6,7 @@
  */
 import {
   ROLES,
+  type BillingChangeEvent,
   type BillingErrorCode,
   type Command,
   type CommandOutput,
@@ -68,6 +69,7 @@ import {
   parseCommand,
   type SanitizedInvoice,
 } from "./validation.js";
+import { createLiveChangeHub } from "./live.js";
 import {
   AccessRemovalFailed,
   chainOf,
@@ -455,6 +457,10 @@ export type BillingApiOptions = {
    * earlier process and never runs (14 V1). Tests replace it.
    */
   processStartedAt?: () => number;
+  /** Coalescing window in ms for `billingChanged` bursts (default 300 ms). */
+  coalesceMs?: number;
+  /** Max concurrent `billingChanged` subscriptions per caller (default 5). */
+  maxSubscriptionsPerCaller?: number;
   onUnexpected?: (error: unknown) => void;
 };
 
@@ -521,6 +527,12 @@ export function createBillingApi(
 ) {
   const now = options.now ?? (() => new Date());
   const sleep = options.sleep ?? realSleep;
+  const live = createLiveChangeHub({
+    now,
+    coalesceMs: options.coalesceMs,
+    maxSubscriptionsPerCaller: options.maxSubscriptionsPerCaller,
+    onUnexpected: options.onUnexpected,
+  });
   // Write-through entries that cover processor lag (design D5), by app drive.
   const knownWorkspaces = new Map<string, KnownWorkspace>();
   const lagWindowMs = options.indexLagWindowMs ?? 120_000;
@@ -3372,6 +3384,9 @@ export function createBillingApi(
             stableJson(record),
         )
         .map((record) => record.id);
+      if (repaired.length > 0 && fresh.organization?.appDriveId) {
+        live.notifyDrive(fresh.organization.appDriveId);
+      }
       return { state: fresh, repaired };
     } catch (error) {
       options.onUnexpected?.(error);
@@ -3692,6 +3707,13 @@ export function createBillingApi(
     report.deferred = pass.deferred;
     return report;
   }
+  const ownPublishedSubmissions = (ws: WorkspaceState, address: string) =>
+    ws.submissions.filter(
+      (s) =>
+        s.phase === "PUBLISHED" &&
+        s.contributor.toLowerCase() === address.toLowerCase(),
+    );
+
   return {
     /** `billingWorkspace`; throws a GraphQLError on failure. */
     workspace: (
@@ -3719,8 +3741,102 @@ export function createBillingApi(
     ): Promise<CommandOutput> =>
       asGraphQL(async () => {
         const caller = await authorize(args.driveId, request, host, true);
-        return run(caller, parseCommand(args.command), request);
+        const parsed = parseCommand(args.command);
+        const output = await run(caller, parsed, request);
+        if (
+          parsed.type !== "getSubmission" &&
+          parsed.type !== "directoryHistory" &&
+          !(parsed.type === "submit" && output.duplicate === true)
+        ) {
+          live.notifyDrive(caller.driveId);
+        }
+        return output;
       }, options.onUnexpected),
+    /**
+     * `billingChanged`: opens a data-free live change stream for a current
+     * member (any role) or former member (ADR 0008, ADR 0023). Re-checks
+     * membership before every event and ends the stream on removal.
+     */
+    subscribe: (
+      args: { driveId: string },
+      request: BillingRequest,
+      host: BillingHost,
+    ): Promise<AsyncIterable<BillingChangeEvent>> =>
+      asGraphQL(async () => {
+        const caller = await authorize(args.driveId, request, host, false);
+        const loaded = await loadWorkspace(caller, request);
+        const ws = loaded?.state ?? null;
+        const liveOrg =
+          ws?.organization && !ws.organization.retired ? ws : null;
+        const isMember =
+          liveOrg !== null && viewerOf(caller, liveOrg).member !== null;
+        const isFormer =
+          liveOrg !== null &&
+          !isMember &&
+          ownPublishedSubmissions(liveOrg, caller.address).length > 0;
+        if (!loaded || !liveOrg || (!isMember && !isFormer)) {
+          fail("FORBIDDEN", "You do not have access to this drive.");
+        }
+        let lastFormerDigest = isFormer
+          ? stableJson(ownPublishedSubmissions(liveOrg, caller.address))
+          : null;
+        return live.open({
+          driveId: caller.driveId,
+          callerAddress: caller.address,
+          workspaceId: loaded.ref.workspaceId,
+          ledgerDriveId: loaded.ref.ledgerDriveId,
+          checkBeforeEmit: async () => {
+            if (isMember) {
+              try {
+                await host.assertCanRead(caller.driveId, request);
+              } catch (error) {
+                if (isDenial(error)) return { allowed: false };
+                options.onUnexpected?.(error);
+                return { allowed: true, emit: false };
+              }
+            }
+            let fresh: Awaited<ReturnType<typeof loadWorkspace>>;
+            try {
+              fresh = await loadWorkspace(
+                { ...caller, canWrite: false },
+                request,
+              );
+            } catch (error) {
+              if (
+                error instanceof BillingFailure &&
+                error.code === "FORBIDDEN"
+              ) {
+                return { allowed: false };
+              }
+              options.onUnexpected?.(error);
+              return { allowed: true, emit: false };
+            }
+            const freshWs = fresh?.state ?? null;
+            const freshOrg =
+              freshWs?.organization && !freshWs.organization.retired
+                ? freshWs
+                : null;
+            if (!freshOrg) return { allowed: false };
+            if (isMember) {
+              return viewerOf(caller, freshOrg).member !== null
+                ? { allowed: true, emit: true }
+                : { allowed: false };
+            }
+            const own = ownPublishedSubmissions(freshOrg, caller.address);
+            if (own.length === 0) return { allowed: false };
+            const nextDigest = stableJson(own);
+            if (nextDigest === lastFormerDigest) {
+              return { allowed: true, emit: false };
+            }
+            lastFormerDigest = nextDigest;
+            return { allowed: true, emit: true };
+          },
+        });
+      }, options.onUnexpected),
+    notifyWorkspaceDocument: live.notifyWorkspaceDocument,
+    notifyLedgerDocument: live.notifyLedgerDocument,
+    hasTrackedLedgers: live.hasTrackedLedgers,
+    dispose: live.dispose,
     sweep,
     now,
   };

@@ -27,8 +27,9 @@ For a separate client discovering a drive from its remote URL, use the following
 
 Typed GraphQL (ticket 13). The types are declared with `ph` builders in `subgraphs/billing-api/schema.ts`, all named `BillingApi*`, and mirror `billing/protocol.ts` field for field (a compile-time test keeps them equal).
 
-    query    billingWorkspace(driveId: String!): BillingApiWorkspace!
-    mutation billing<Command>(driveId: String!, input: BillingApi<Command>Input!): BillingApiCommandOutput!
+    query        billingWorkspace(driveId: String!): BillingApiWorkspace!
+    mutation     billing<Command>(driveId: String!, input: BillingApi<Command>Input!): BillingApiCommandOutput!
+    subscription billingChanged(driveId: String!): BillingApiChangeEvent!
 
 One mutation per command: `billingBootstrap`, `billingSaveDirectory`, `billingSubmit`, `billingGetSubmission`, `billingAccept`, `billingReject`, `billingSchedulePayment`, `billingRecordPayment`, `billingReportPaymentIssue`, `billingConfirmReceipt`, `billingPayAgain`, `billingClosePayment`, `billingSetPolicies`, `billingSetBillingDetails`, `billingRequestPolicyOff`, `billingConfirmPolicyOff`, `billingCancelPolicyOff`, `billingDirectoryHistory`, `billingReanchorWorkspace`. Its `input` is the protocol `Command` without `type`. `BillingApiDirectoryChange` (in `directoryHistory`) is a union with one member per `kind`; every member has `kind`.
 
@@ -131,6 +132,21 @@ Additive. Older servers leave out `billingDetails` and `"setBillingDetails"` in 
 - `workspace.can` adds `"setBillingDetails"` for administrators while the phase is `setup` or `active`.
 - `{type:"setBillingDetails", revision, billingDetails}` (mutation `billingSetBillingDetails`, input `{ revision, billingDetails }`). Administrators only, phase `setup` or `active`. `revision` is `directory.revision`; a stale one answers `STALE_REVISION`, and an accepted change increments it. `legalName` is required (1–200 characters); all other fields are optional, trimmed, length-bounded, and blank strings normalize to `null` (an all-blank `address` normalizes to `null`). `email`, when given, must look like an address (one `@`, no spaces, a dot in the domain). `address.country`, when given, must be a valid ISO 3166-1 alpha-2 country code (`isCountryCode`, no fuzzy lookup). Refusals: `FORBIDDEN` for non-administrators; `STALE_REVISION`; `INVALID_INPUT` naming `billingDetails.<field>`; `INVALID_STATE` before setup.
 - Directory history replays `SET_BILLING_DETAILS` alongside the other directory and policy operations and records `billingDetailsUpdated { fields }` naming every changed field (no-op saves are omitted).
+## 4e. Live updates (added 2026-12-16, ADR 0023)
+
+Additive. Clients subscribe over WebSocket (`graphql-ws`) at `/graphql/subscriptions` on the organization Switchboard's origin (the origin of its `/graphql/billing-api` URL, with `wss:`, or `ws:` for loopback; this path ignores any `BASE_PATH`), passing `{ authorization: "Bearer <Renown JWT>" }` in `connectionParams` (fetched fresh on every connect and reconnect).
+
+    subscription BillingChanged($driveId: String!) {
+      billingChanged(driveId: $driveId) {
+        seq
+        at
+      }
+    }
+
+- **Payload**: `{ seq, at }` only—a per-subscription monotonic counter and server ISO timestamp, with no invoice, member, policy, or organization data. On each event, the client reloads `billingWorkspace(driveId)` (respecting any in-flight request so fetches never overlap).
+- **Authorization**: checked on subscribe with the same bearer auth and drive rules as `billingWorkspace`, and admits only a current member (any role, with app-drive `READ`) or a former member with published submissions (ADR 0008). Unauthenticated callers get `UNAUTHENTICATED`; strangers, non-members, and unconfigured drives get `FORBIDDEN` and no events. Access is re-checked before every emitted event: a removed member receives no event and their subscription ends; a former member receives an event only when their own published submissions changed.
+- **Event sources, coalescing, and bounds**: mutating commands, background sweep repairs (ADR 0018), and reactor document events for verified `billing/workspace` and ledger `powerhouse/invoice` documents trigger notifications. Bursts on a drive coalesce into one event per 300 ms fixed window. Each caller may hold at most 5 open subscriptions (`LIMIT_REACHED` above that).
+- **Reconnect and fallback**: the client reconnects with capped exponential backoff (1 s to 30 s plus jitter) on transient socket drops and reloads once after reconnecting. When the server ends the subscription, or refuses it with `UNAVAILABLE` or `LIMIT_REACHED`, the client reloads and subscribes again after the same backoff; `FORBIDDEN`, `UNAUTHENTICATED` and a 4403 auth refusal (`authentication-required`, `bearer-rejected`) stop it. It closes the socket on sign-out, account switch, or unmount, and keeps focus/visibility (15 s throttle) and 60 s periodic refresh as the fallback, which also covers changes this Switchboard process never sees (see ADR 0023).
 
 ## 5. Submission notes for the client
 

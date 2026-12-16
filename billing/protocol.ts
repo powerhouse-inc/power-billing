@@ -11,6 +11,7 @@
  *   query    billingWorkspace(driveId: String!): BillingApiWorkspace!                 -> Workspace
  *   mutation billing<Command>(driveId: String!, input: BillingApi<Command>Input!):
  *              BillingApiCommandOutput!                                                -> CommandOutput
+ *   subscription billingChanged(driveId: String!): BillingApiChangeEvent!             -> BillingChangeEvent
  *
  * One mutation per command: `billingSubmit`, `billingSaveDirectory`, ... (see
  * `billingCommandField`); its input is the command without `type`. Use
@@ -192,6 +193,15 @@ export const BILLING_WORKSPACE_QUERY = /* GraphQL */ `
   ${WORKSPACE_FRAGMENTS}
 `;
 
+export const BILLING_CHANGED_SUBSCRIPTION = /* GraphQL */ `
+  subscription BillingChanged($driveId: String!) {
+    billingChanged(driveId: $driveId) {
+      seq
+      at
+    }
+  }
+`;
+
 const COMMAND_OUTPUT_FRAGMENT = /* GraphQL */ `
   fragment BillingApiCommandOutputFields on BillingApiCommandOutput {
     workspace { ...BillingApiWorkspaceFields }
@@ -257,6 +267,11 @@ export type BillingRequestBody = {
 /** The request body for `billingWorkspace`; read the answer with `readBillingResponse(body, "billingWorkspace")`. */
 export function billingWorkspaceRequest(driveId: string): BillingRequestBody {
   return { query: BILLING_WORKSPACE_QUERY, variables: { driveId } };
+}
+
+/** The subscription payload for `billingChanged(driveId)` over `graphql-ws` (ADR 0023). */
+export function billingChangedRequest(driveId: string): BillingRequestBody {
+  return { query: BILLING_CHANGED_SUBSCRIPTION, variables: { driveId } };
 }
 
 /**
@@ -1170,6 +1185,18 @@ export type CommandOutput = {
   duplicate?: boolean;
   /** Added 2026-12-16 (07i): `directoryHistory` only. */
   directoryHistory?: DirectoryHistoryPage;
+};
+
+/**
+ * Added 2026-12-16 (ADR 0023): a data-free change notice emitted by
+ * `billingChanged(driveId)` so open clients reload `billingWorkspace`.
+ * Carries no invoice, member, or organization data.
+ */
+export type BillingChangeEvent = {
+  /** Monotonic per-subscription counter starting at 1. */
+  seq: number;
+  /** Server time when the coalesced change notice was emitted, ISO 8601. */
+  at: string;
 };
 
 // ---------------------------------------------------------------------------

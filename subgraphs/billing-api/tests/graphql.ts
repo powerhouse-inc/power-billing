@@ -65,6 +65,28 @@ export function compileBillingSchema<TRequest>(
           info,
           subgraph: target,
         });
+    } else if (binding.kind === "subscription") {
+      if (!isObjectType(type)) throw new Error(binding.typeName);
+      const field = type.getFields()[binding.fieldName];
+      field.subscribe = (_parent, args, request: TRequest, info) =>
+        binding.subscribe({
+          parent: undefined,
+          args,
+          request,
+          info,
+          subgraph: target,
+        });
+      if (binding.resolve) {
+        const resolve = binding.resolve;
+        field.resolve = (event, args, request: TRequest, info) =>
+          resolve({
+            parent: event,
+            args,
+            request,
+            info,
+            subgraph: target,
+          });
+      }
     } else if (binding.kind === "resolve-type") {
       if (!isUnionType(type)) throw new Error(binding.typeName);
       type.resolveType = (value, request: TRequest, info) =>

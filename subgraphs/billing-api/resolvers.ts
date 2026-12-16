@@ -12,11 +12,13 @@ import {
 import {
   billingCommandField,
   COMMAND_TYPES,
+  type BillingChangeEvent,
   type CommandOutput,
   type CommandType,
   type Workspace,
 } from "../../billing/protocol.js";
 import {
+  BillingApiChangeEvent,
   BillingApiCommandInputs,
   BillingApiCommandOutput,
   BillingApiDirectoryChange,
@@ -32,6 +34,11 @@ export interface BillingResolverTarget<TRequest> {
     command: unknown,
     request: TRequest,
   ): Promise<CommandOutput>;
+  /** `billingChanged`: authorized member or former member stream (ADR 0023). */
+  subscribeChanged(
+    driveId: string,
+    request: TRequest,
+  ): Promise<AsyncIterable<BillingChangeEvent>>;
 }
 
 const COMMAND_DESCRIPTIONS: Record<CommandType, string> = {
@@ -120,5 +127,14 @@ export function billingSchemaEntries<
       BillingApiDirectoryChange,
       ({ value }) => BillingApiDirectoryChangeMembers[value.kind].name,
     ),
+    schema.subscription("billingChanged", {
+      description:
+        "Emits a data-free change notice when the drive's billing workspace changes (ADR 0023).",
+      args: { driveId },
+      type: ph.ref(BillingApiChangeEvent, { required: true }),
+      subscribe: ({ args, request, subgraph }) =>
+        subgraph.subscribeChanged(args.driveId, request),
+      resolve: ({ parent }) => parent,
+    }),
   ];
 }
