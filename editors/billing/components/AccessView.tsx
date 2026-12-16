@@ -423,6 +423,8 @@ export function AccessView({
   onCancelPolicyOff,
   onLoadDirectoryHistory,
   onReloadWorkspace,
+  setupNotice = "",
+  onActivated,
 }: {
   directory: Directory;
   me: string;
@@ -441,6 +443,13 @@ export function AccessView({
     limit?: number;
   }) => Promise<DirectoryHistoryPage>;
   onReloadWorkspace?: () => Promise<void>;
+  /** A setup step's result from the screen before this one (D12). */
+  setupNotice?: string;
+  /**
+   * Called once Billing is active. The view is replaced by the screen the
+   * administrator lands on, so that screen shows the message (D12).
+   */
+  onActivated?: (message: string) => void;
 }) {
   const [editing, setEditing] = useState<{
     member: Member;
@@ -538,8 +547,11 @@ export function AccessView({
         ...directory,
         active: true,
       });
-      setNotice("Billing is active. Contributors can now submit invoices.");
+      const message =
+        "Billing is active. Contributors can now submit invoices.";
       setReviewStep(false);
+      if (onActivated) onActivated(message);
+      else setNotice(message);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Unable to activate Billing.",
@@ -665,10 +677,10 @@ export function AccessView({
 
       {effectiveTab !== "Policies" ? (
         <div role="status" aria-live="polite">
-          {notice ? (
+          {notice || setupNotice ? (
             <p className="bl-callout" data-tone="green">
               <Check aria-hidden="true" />
-              {notice}
+              {notice || setupNotice}
             </p>
           ) : null}
         </div>
@@ -683,24 +695,31 @@ export function AccessView({
             </b>
             <span className="bl-note">Assigned roles</span>
           </div>
-          {displayedMembers.map((member) => (
-            <button
-              type="button"
-              key={member.address}
-              disabled={reviewStep || !canSaveDirectory}
-              className="bm-member"
-              aria-label={`Edit ${member.name}`}
-              onClick={() =>
-                setEditing({ member, revision: directory.revision })
-              }
-            >
-              <PersonRow member={member} />
-              <RoleBadges roles={member.roles} />
-              {!reviewStep && canSaveDirectory ? (
+          {displayedMembers.map((member) =>
+            // Step 3 review rows and read-only lists are not controls. An
+            // editable row's name is its text: person, wallet and roles
+            // (WCAG 2.5.3, design-system/access.tsx).
+            reviewStep || !canSaveDirectory ? (
+              <div key={member.address} className="bm-member">
+                <PersonRow member={member} />
+                <RoleBadges roles={member.roles} />
+              </div>
+            ) : (
+              <button
+                type="button"
+                key={member.address}
+                className="bm-member"
+                onClick={() =>
+                  setEditing({ member, revision: directory.revision })
+                }
+              >
+                <span className="bl-sr-only">Edit access: </span>
+                <PersonRow member={member} />
+                <RoleBadges roles={member.roles} />
                 <ChevronRight aria-hidden="true" />
-              ) : null}
-            </button>
-          ))}
+              </button>
+            ),
+          )}
           {displayedMembers.length === 0 && !reviewStep ? (
             <p>No members match your search.</p>
           ) : null}

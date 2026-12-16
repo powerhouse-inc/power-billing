@@ -44,34 +44,46 @@ interface StatTile {
 export function SummaryCards({
   entries,
   mode,
+  financeQueues = { review: true, payments: true },
 }: {
   entries: readonly BillingEntry[];
   mode: "contributor" | "finance";
+  /** The finance queues this user holds a role for; others get no tile (D13). */
+  financeQueues?: { review: boolean; payments: boolean };
 }) {
   const stats: StatTile[] =
     mode === "finance"
       ? [
-          {
-            name: "In review",
-            list: entries.filter((e) => e.status === "ISSUED"),
-            Icon: ClipboardCheck,
-            tone: "blue",
-          },
-          {
-            name: "To schedule",
-            list: entries.filter((e) => e.status === "ACCEPTED"),
-            Icon: Clock3,
-            tone: "purple",
-          },
-          {
-            name: "In transit",
-            list: entries.filter(
-              (e) =>
-                e.status === "PAYMENTSCHEDULED" || e.status === "PAYMENTSENT",
-            ),
-            Icon: Send,
-            tone: "green",
-          },
+          ...(financeQueues.review
+            ? [
+                {
+                  name: "In review",
+                  list: entries.filter((e) => e.status === "ISSUED"),
+                  Icon: ClipboardCheck,
+                  tone: "blue" as const,
+                },
+              ]
+            : []),
+          ...(financeQueues.payments
+            ? [
+                {
+                  name: "To schedule",
+                  list: entries.filter((e) => e.status === "ACCEPTED"),
+                  Icon: Clock3,
+                  tone: "purple" as const,
+                },
+                {
+                  name: "In transit",
+                  list: entries.filter(
+                    (e) =>
+                      e.status === "PAYMENTSCHEDULED" ||
+                      e.status === "PAYMENTSENT",
+                  ),
+                  Icon: Send,
+                  tone: "green" as const,
+                },
+              ]
+            : []),
         ]
       : [
           {
@@ -97,6 +109,7 @@ export function SummaryCards({
   return (
     <section
       className="bl-summary"
+      data-tiles={stats.length}
       aria-label={
         mode === "finance"
           ? "Finance queue totals grouped by currency"

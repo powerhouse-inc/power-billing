@@ -661,8 +661,11 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
         counts={{ Review: 0 }}
         page="Review"
         crumbTitle="Review"
-        sourceLabel="Saved on this device"
-        isSyncedStorage={false}
+        sync={{
+          label: "Device only",
+          detail: "Saved on this device",
+          tone: "device",
+        }}
         scopeLabel="Bob · Finance"
         hasContributorAccess={false}
         hasFinanceAccess={true}

@@ -138,12 +138,16 @@ function GuardedDraft({
         onBack={onBack}
         onSubmit={onSubmit}
       />
-      {location === "device" ? (
-        <div className="bp-draft-warning">
-          <DeviceOnlyWarning scope="draft" />
-        </div>
-      ) : null}
-      <InvoiceEditor document={document} dispatch={guarded} />
+      {/* Scrolls sideways on narrow screens below the toolbar, so the
+          toolbar's sticky position still follows the page scroll (C14). */}
+      <div className="bp-draft-body">
+        {location === "device" ? (
+          <div className="bp-draft-warning">
+            <DeviceOnlyWarning scope="draft" />
+          </div>
+        ) : null}
+        <InvoiceEditor document={document} dispatch={guarded} />
+      </div>
     </EditorDocumentProvider>
   );
 }

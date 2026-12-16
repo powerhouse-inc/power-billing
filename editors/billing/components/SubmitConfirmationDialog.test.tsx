@@ -773,6 +773,11 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
       "Reduce hours from 10 to 8",
     );
     expect(mounted.container.textContent).toContain("Change note");
+    // D14: the file disclosure names the button the contributor will press.
+    expect(mounted.container.textContent).toContain(
+      "only when you select Resubmit correction",
+    );
+    expect(mounted.container.textContent).not.toContain("Submit for payment");
 
     const resubmitBtn = mounted.container.findOne(
       (el) =>

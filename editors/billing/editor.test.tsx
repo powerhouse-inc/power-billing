@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act } from "react";
+import { act, useState, useSyncExternalStore } from "react";
+import type { ComponentProps } from "react";
 import { documentModelCreateDocument } from "document-model";
 import type { PHDocument } from "document-model";
 import { createInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
@@ -17,7 +18,8 @@ import type {
 } from "../../billing/protocol.js";
 import { buildSubmissionPayload } from "./lib/draftLinks.js";
 import { mountReact } from "./components/testDom.js";
-import type { MountedTree } from "./components/testDom.js";
+import type { FakeElement, MountedTree } from "./components/testDom.js";
+import type * as DraftPageShellModule from "./components/DraftPageShell.js";
 import type { DraftSubmissionLink } from "./types.js";
 
 const mockSelectedNode =
@@ -30,6 +32,58 @@ const mockRunCommand =
 const mockDrafts = vi.fn<() => InvoiceDocument[]>();
 const mockLinks = vi.fn<() => ReadonlyMap<string, DraftSubmissionLink>>();
 const mockCreateDraft = vi.fn<() => Promise<string>>();
+const mockBillingError = vi.fn<
+  () => { code: "UNAUTHENTICATED" | "UNAVAILABLE"; message: string } | null
+>(() => null);
+const draftShellMounts: string[] = [];
+
+/** Connect's query params, as the host navigation keeps them, with history. */
+const routeStore = {
+  entries: [{}] as Record<string, string>[],
+  index: 0,
+  listeners: new Set<() => void>(),
+  get params(): Record<string, string> {
+    return this.entries[this.index];
+  },
+  go(next: Record<string, string>, replace = false) {
+    if (replace) {
+      this.entries[this.index] = next;
+    } else {
+      this.entries = [...this.entries.slice(0, this.index + 1), next];
+      this.index += 1;
+    }
+    for (const listener of this.listeners) listener();
+  },
+  back() {
+    this.index = Math.max(0, this.index - 1);
+    for (const listener of this.listeners) listener();
+  },
+  reset(initial: Record<string, string> = {}) {
+    this.entries = [initial];
+    this.index = 0;
+  },
+};
+
+function mergeSearch(
+  prev: Record<string, string>,
+  update: Record<string, string | undefined>,
+): Record<string, string> {
+  const next = { ...prev };
+  for (const [key, value] of Object.entries(update)) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  return next;
+}
+
+const mockSetSearchParams = vi.fn(
+  (
+    update: Record<string, string | undefined>,
+    options?: { replace?: boolean },
+  ) => {
+    routeStore.go(mergeSearch(routeStore.params, update), options?.replace);
+  },
+);
 
 vi.mock("@powerhousedao/reactor-browser", () => ({
   useSetPHAppConfig: vi.fn(),
@@ -43,8 +97,29 @@ vi.mock("@powerhousedao/reactor-browser", () => ({
     login: vi.fn(),
   }),
   useSelectedNode: () => mockSelectedNode(),
-  useSetSelectedNode: () => mockSetSelectedNode,
+  useSetSelectedNode:
+    () =>
+    (
+      node: unknown,
+      options?: { search?: Record<string, string>; replace?: boolean },
+    ) => {
+      mockSetSelectedNode(node, options);
+      if (options?.search) routeStore.go(options.search, options.replace);
+    },
   useCloseNode: () => mockCloseNode,
+  useSearchParams: () =>
+    useSyncExternalStore(
+      (listener) => {
+        routeStore.listeners.add(listener);
+        return () => routeStore.listeners.delete(listener);
+      },
+      () => routeStore.params,
+      () => routeStore.params,
+    ),
+  useSetSearchParams: () => mockSetSearchParams,
+  useConnectionStates: () => new Map(),
+  getPHStore: () => ({}),
+  setAttachmentService: vi.fn(),
   useDispatch: () => [undefined, vi.fn()],
   useUserPermissions: () => ({ isAllowedToEditDocuments: false }),
   useSyncList: () => [],
@@ -56,7 +131,7 @@ vi.mock("./hooks/useBillingWorkspace.js", () => ({
     workspace: mockWorkspace(),
     loading: false,
     refreshing: false,
-    error: null,
+    error: mockBillingError(),
     endpointUrl: "http://localhost:4001/graphql",
     lastRefreshedAt: Date.now(),
     refresh: vi.fn(),
@@ -66,12 +141,13 @@ vi.mock("./hooks/useBillingWorkspace.js", () => ({
 
 vi.mock("./components/SubmissionDetailView.js", () => ({
   SubmissionDetailView: (props: {
-    detail: { id: string };
+    detail: { id: string; status: string };
     hasLinkedDraft?: boolean;
     onStartCorrectionDraft?: (id: string, returnedBy?: string | null) => void;
   }) => (
-    <div>
+    <div data-testid="submission-detail">
       Published invoice details
+      <span>Status {props.detail.status}</span>
       {props.onStartCorrectionDraft ? (
         <button
           type="button"
@@ -95,6 +171,7 @@ vi.mock("./private/index.js", () => ({
     loading: false,
     error: null,
     sourceLabel: "Saved on this device",
+    personalDriveId: null,
     create: mockCreateDraft,
     links: mockLinks(),
     recordSubmission: vi.fn(),
@@ -102,6 +179,19 @@ vi.mock("./private/index.js", () => ({
   }),
   DraftEditor: () => <div>Private draft editor</div>,
 }));
+
+vi.mock("./components/DraftPageShell.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof DraftPageShellModule>();
+  return {
+    DraftPageShell: (props: ComponentProps<typeof actual.DraftPageShell>) => {
+      // Runs once per mount: a remount for another draft records again.
+      useState(() => {
+        draftShellMounts.push(props.draftId);
+      });
+      return <actual.DraftPageShell {...props} />;
+    },
+  };
+});
 
 import Editor from "./editor.js";
 
@@ -153,6 +243,11 @@ describe("Billing Drive App Editor", () => {
     mockLinks.mockReturnValue(NO_LINKS);
     mockCreateDraft.mockReset();
     mockWorkspace.mockReturnValue(makeActiveWorkspace());
+    mockBillingError.mockReturnValue(null);
+    mockSetSearchParams.mockClear();
+    routeStore.reset();
+    routeStore.listeners.clear();
+    draftShellMounts.length = 0;
   });
 
   afterEach(() => {
@@ -575,6 +670,517 @@ describe("Billing Drive App Editor", () => {
       "Published invoice details",
     );
     expect(mounted.container.textContent).not.toContain("INV-DEC-1");
+  });
+
+  function summary(
+    id: string,
+    invoiceNo: string,
+    overrides?: Partial<SubmissionSummary>,
+  ): SubmissionSummary {
+    return {
+      id,
+      contributor: {
+        address: "0x1111111111111111111111111111111111111111",
+        name: "Alice Chen",
+      },
+      invoiceNo,
+      issuerName: "Alice Co",
+      currency: "USD",
+      total: 500,
+      status: "ISSUED",
+      submittedAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-11T10:00:00.000Z",
+      payAfter: null,
+      rejection: null,
+      replaces: null,
+      replacedBy: null,
+      can: [],
+      ...overrides,
+    };
+  }
+
+  function detailResult(row: SubmissionSummary): BillingResult<CommandOutput> {
+    const { invoice } = buildSubmissionPayload(
+      createInvoiceDocument().state.global,
+      [],
+    );
+    return {
+      ok: true,
+      data: {
+        workspace: mockWorkspace()!,
+        submission: {
+          ...row,
+          documentId: "doc",
+          payments: [],
+          history: [],
+          evidence: [],
+          invoice: {
+            ...invoice,
+            totalPriceTaxExcl: 500,
+            totalPriceTaxIncl: 500,
+          },
+        },
+      },
+    };
+  }
+
+  function findByLabel(label: string) {
+    return mounted!.container.findOne(
+      (el) => el.getAttribute("aria-label") === label,
+    );
+  }
+
+  function activeElement() {
+    return (
+      mounted!.container.ownerDocument as unknown as { activeElement: unknown }
+    ).activeElement;
+  }
+
+  function pressEscape(target: FakeElement) {
+    const EventCtor = (
+      globalThis as unknown as {
+        Event: new (
+          type: string,
+          init: { bubbles: boolean; cancelable: boolean },
+        ) => { key?: string };
+      }
+    ).Event;
+    const event = new EventCtor("keydown", { bubbles: true, cancelable: true });
+    event.key = "Escape";
+    act(() => {
+      target.dispatchEvent(
+        event as unknown as Parameters<FakeElement["dispatchEvent"]>[0],
+      );
+    });
+  }
+
+  it("keeps the page, tab and open invoice in the URL: Back closes the invoice, and a deep link or reload reopens it (C10)", async () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const row = summary("sub-1", "INV-URL-1");
+    mockWorkspace.mockReturnValue({ ...makeActiveWorkspace(), mine: [row] });
+    mockRunCommand.mockResolvedValue(detailResult(row));
+
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    await act(async () => {
+      findByLabel("Open INV-URL-1")?.click();
+      await Promise.resolve();
+    });
+    expect(routeStore.params).toEqual({
+      page: "my-invoices",
+      invoice: "sub-1",
+    });
+    expect(mounted.container.textContent).toContain(
+      "Published invoice details",
+    );
+
+    // Browser Back: the register returns.
+    act(() => routeStore.back());
+    expect(mounted.container.textContent).not.toContain(
+      "Published invoice details",
+    );
+    expect(findByLabel("Open INV-URL-1")).not.toBeNull();
+
+    // Forward / reload / deep link: the same invoice opens from the URL.
+    mounted.unmount();
+    mounted = null;
+    mockRunCommand.mockClear();
+    routeStore.reset({ page: "my-invoices", invoice: "sub-1" });
+    await act(async () => {
+      mounted = mountReact(
+        <Editor document={makeDriveDocument()}>{null}</Editor>,
+      );
+      await Promise.resolve();
+    });
+    expect(mockRunCommand).toHaveBeenCalledWith({
+      type: "getSubmission",
+      submissionId: "sub-1",
+    });
+    expect(mounted!.container.textContent).toContain(
+      "Published invoice details",
+    );
+  });
+
+  it("opens a finance tab from a deep link and writes tab changes to the URL (C10)", () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const decided = summary("sub-d", "INV-DECIDED-URL", {
+      status: "ACCEPTED",
+    });
+    mockWorkspace.mockReturnValue({
+      ...makeActiveWorkspace(),
+      me: { ...makeActiveWorkspace().me, roles: ["reviewer"] },
+      review: [],
+      decided: [decided],
+    });
+    routeStore.reset({ page: "review", tab: "decided" });
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    const decidedTab = mounted.container.findOne(
+      (el) => el.tagName === "BUTTON" && el.textContent === "Decided by you",
+    );
+    expect(decidedTab?.getAttribute("aria-pressed")).toBe("true");
+    expect(mounted.container.textContent).toContain("INV-DECIDED-URL");
+
+    act(() =>
+      mounted!.container
+        .findOne(
+          (el) =>
+            el.tagName === "BUTTON" && el.textContent === "Waiting for review",
+        )
+        ?.click(),
+    );
+    expect(routeStore.params).toEqual({ page: "review" });
+    // A tab change replaces the history entry instead of adding one.
+    expect(routeStore.entries).toHaveLength(1);
+  });
+
+  it("returns from an open drive document to the Billing page with the page in the URL (C10)", () => {
+    mockSelectedNode.mockReturnValue({ id: "doc-9", name: "Note" });
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>
+        <div>Document Editor Body</div>
+      </Editor>,
+    );
+    act(() => findByLabel("Drafts")?.click());
+    expect(mockSetSelectedNode).toHaveBeenCalledWith(undefined, {
+      search: { page: "drafts" },
+    });
+  });
+
+  it("starts each page with its own default status filter and sort (D6)", () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    mockWorkspace.mockReturnValue({
+      ...makeActiveWorkspace(),
+      me: { ...makeActiveWorkspace().me, roles: ["reviewer", "payments"] },
+      review: [
+        summary("r1", "INV-R1", { total: 900 }),
+        summary("r2", "INV-R2", { total: 100 }),
+      ],
+      payments: [
+        summary("p1", "INV-P1", { status: "ACCEPTED", total: 900 }),
+        summary("p2", "INV-P2", { status: "PAYMENTSCHEDULED", total: 100 }),
+      ],
+    });
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    const rows = () =>
+      mounted!.container
+        .findAll(
+          (el) =>
+            el.tagName === "BUTTON" &&
+            (el.getAttribute("aria-label") ?? "").startsWith("Open INV-"),
+        )
+        .map((el) => el.getAttribute("aria-label"));
+    expect(rows()).toEqual(["Open INV-R1", "Open INV-R2"]);
+    act(() => findByLabel("Sort invoices")?.setInputValue("Lowest amount"));
+    expect(rows()).toEqual(["Open INV-R2", "Open INV-R1"]);
+
+    // Payments opens in queue order, not the sort chosen on Review.
+    act(() => findByLabel("Payments")?.click());
+    expect(rows()).toEqual(["Open INV-P1", "Open INV-P2"]);
+    act(() => findByLabel("Filter by status")?.setInputValue("ACCEPTED"));
+    expect(rows()).toEqual(["Open INV-P1"]);
+
+    // Leaving and coming back clears the status filter.
+    act(() => findByLabel("Review")?.click());
+    act(() => findByLabel("Payments")?.click());
+    expect(rows()).toEqual(["Open INV-P1", "Open INV-P2"]);
+  });
+
+  it("mounts a fresh draft page for each draft, so switching drafts never mixes state (D10)", () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const a = createInvoiceDocument({
+      global: { invoiceNo: "INV-A", currency: "USD" },
+    });
+    const b = createInvoiceDocument({
+      global: { invoiceNo: "INV-B", currency: "USD" },
+    });
+    mockDrafts.mockReturnValue([a, b]);
+    routeStore.reset({ page: "drafts", draft: a.header.id });
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    act(() => routeStore.go({ page: "drafts", draft: b.header.id }));
+    expect(draftShellMounts).toEqual([a.header.id, b.header.id]);
+  });
+
+  it("closes a read-only invoice with Escape and with Back to list, returning focus to its row (A10)", async () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const row = summary("sub-esc", "INV-ESC");
+    mockWorkspace.mockReturnValue({
+      ...makeActiveWorkspace(),
+      mine: [row, summary("sub-other", "INV-OTHER")],
+    });
+    mockRunCommand.mockResolvedValue(detailResult(row));
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    await act(async () => {
+      findByLabel("Open INV-ESC")?.click();
+      await Promise.resolve();
+    });
+    const detail = mounted.container.findOne(
+      (el) => el.getAttribute("data-testid") === "submission-detail",
+    );
+    expect(detail).not.toBeNull();
+    pressEscape(detail!);
+    expect(mounted.container.textContent).not.toContain(
+      "Published invoice details",
+    );
+    expect(activeElement()).toBe(findByLabel("Open INV-ESC"));
+
+    // Browser Back after opening again: focus returns to the row as well.
+    await act(async () => {
+      findByLabel("Open INV-ESC")?.click();
+      await Promise.resolve();
+    });
+    act(() => routeStore.back());
+    expect(activeElement()).toBe(findByLabel("Open INV-ESC"));
+  });
+
+  it("ignores Escape typed into a field of the open invoice (A10)", async () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const row = summary("sub-typing", "INV-TYPING");
+    mockWorkspace.mockReturnValue({ ...makeActiveWorkspace(), mine: [row] });
+    mockRunCommand.mockResolvedValue(detailResult(row));
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    await act(async () => {
+      findByLabel("Open INV-TYPING")?.click();
+      await Promise.resolve();
+    });
+    const detail = mounted.container.findOne(
+      (el) => el.getAttribute("data-testid") === "submission-detail",
+    )!;
+    const input = mounted.container.ownerDocument!.createElement("input");
+    detail.appendChild(input);
+    pressEscape(input);
+    expect(mounted.container.textContent).toContain(
+      "Published invoice details",
+    );
+  });
+
+  it("fetches the open invoice again when its updatedAt changes in the workspace (A9)", async () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const row = summary("sub-live", "INV-LIVE", { status: "ACCEPTED" });
+    mockWorkspace.mockReturnValue({ ...makeActiveWorkspace(), mine: [row] });
+    mockRunCommand.mockResolvedValue(detailResult(row));
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    await act(async () => {
+      findByLabel("Open INV-LIVE")?.click();
+      await Promise.resolve();
+    });
+    expect(mounted.container.textContent).toContain("Status ACCEPTED");
+    expect(mockRunCommand).toHaveBeenCalledTimes(1);
+
+    // A background refresh: same rows, but this invoice changed.
+    const paid = {
+      ...row,
+      status: "PAYMENTSCHEDULED" as const,
+      updatedAt: "2026-12-12T09:00:00.000Z",
+    };
+    mockWorkspace.mockReturnValue({ ...makeActiveWorkspace(), mine: [paid] });
+    mockRunCommand.mockResolvedValue(detailResult(paid));
+    await act(async () => {
+      mounted!.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
+      await Promise.resolve();
+    });
+    expect(mockRunCommand).toHaveBeenCalledTimes(2);
+    expect(mounted.container.textContent).toContain("Status PAYMENTSCHEDULED");
+
+    // A refresh with no change to this invoice does not fetch it again.
+    await act(async () => {
+      mockWorkspace.mockReturnValue({
+        ...makeActiveWorkspace(),
+        mine: [paid],
+      });
+      mounted!.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
+      await Promise.resolve();
+    });
+    expect(mockRunCommand).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the sign-in prompt on every view, including Settings and an open invoice (B4)", async () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const row = summary("sub-b4", "INV-B4");
+    mockWorkspace.mockReturnValue({ ...makeActiveWorkspace(), mine: [row] });
+    mockRunCommand.mockResolvedValue(detailResult(row));
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    await act(async () => {
+      findByLabel("Open INV-B4")?.click();
+      await Promise.resolve();
+    });
+    mockBillingError.mockReturnValue({
+      code: "UNAUTHENTICATED",
+      message: "Your Renown session expired.",
+    });
+    mockWorkspace.mockReturnValue(null);
+    mounted.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
+    const signIn = () =>
+      mounted!.container.findOne(
+        (el) =>
+          el.tagName === "BUTTON" && el.textContent === "Sign in with Renown",
+      );
+    expect(signIn()).not.toBeNull();
+    expect(mounted.container.textContent).toContain(
+      "Your Renown session expired.",
+    );
+
+    act(() => findByLabel("Settings")?.click());
+    expect(mounted.container.textContent).toContain(
+      "Device-only storage settings",
+    );
+    expect(signIn()).not.toBeNull();
+    // The top bar says so too (D7).
+    expect(mounted.container.textContent).toContain("Signed out");
+  });
+
+  it("keeps cached data on Settings when Billing is unavailable, with the last refresh time (B4, D7)", () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    mockBillingError.mockReturnValue({
+      code: "UNAVAILABLE",
+      message: "Billing could not be reached.",
+    });
+    routeStore.reset({ page: "settings" });
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    const text = mounted.container.textContent;
+    expect(text).toContain("Showing cached data from");
+    expect(text).toContain("Retry");
+    const sync = mounted.container.findOne((el) => el.className === "ba-sync");
+    expect(sync?.getAttribute("data-tone")).toBe("warn");
+    expect(sync?.textContent).toContain("Offline");
+  });
+
+  it("tells the administrator to add the team after setup step 1, on the screen they land on (D12)", async () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const me = makeActiveWorkspace().me;
+    mockWorkspace.mockReturnValue({
+      ...makeActiveWorkspace(),
+      phase: "unconfigured",
+      me: { ...me, roles: [], canBootstrap: true },
+      organization: null,
+    });
+    mockRunCommand.mockResolvedValue({
+      ok: true,
+      data: { workspace: mockWorkspace()! },
+    });
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    act(() =>
+      mounted!.container
+        .findOne((el) => el.getAttribute("placeholder") === "e.g. Powerhouse")
+        ?.setInputValue("Powerhouse"),
+    );
+    await act(async () => {
+      mounted!.container
+        .findOne(
+          (el) =>
+            el.tagName === "BUTTON" &&
+            el.textContent.includes("Assign administrator"),
+        )
+        ?.click();
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+
+    // The refreshed workspace: setup phase, this account is the administrator.
+    mockWorkspace.mockReturnValue({
+      ...makeActiveWorkspace(),
+      phase: "setup",
+      me: { ...me, roles: ["admin"], canBootstrap: true },
+      organization: { name: "Powerhouse", active: false },
+      directory: {
+        name: "Powerhouse",
+        active: false,
+        revision: 1,
+        members: [
+          { address: me.address, name: "Alice Chen", roles: ["admin"] },
+        ],
+      },
+      can: ["saveDirectory"],
+    });
+    mounted.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
+    expect(mounted.container.textContent).toContain(
+      "Administrator assigned for Powerhouse. Now add your team and activate Billing.",
+    );
+  });
+
+  it("tells another member who continues setup when a different wallet was made administrator (D12)", async () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const me = makeActiveWorkspace().me;
+    mockWorkspace.mockReturnValue({
+      ...makeActiveWorkspace(),
+      phase: "unconfigured",
+      me: { ...me, roles: [], canBootstrap: true },
+      organization: null,
+    });
+    mockRunCommand.mockResolvedValue({
+      ok: true,
+      data: { workspace: mockWorkspace()! },
+    });
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    const field = (placeholder: string) =>
+      mounted!.container.findOne(
+        (el) => el.getAttribute("placeholder") === placeholder,
+      );
+    act(() => field("e.g. Powerhouse")?.setInputValue("Powerhouse"));
+    act(() => field("Full name")?.setInputValue("Rita Admin"));
+    act(() =>
+      field("0x…")?.setInputValue("0x3333333333333333333333333333333333333333"),
+    );
+    await act(async () => {
+      mounted!.container
+        .findOne(
+          (el) =>
+            el.tagName === "BUTTON" &&
+            el.textContent.includes("Assign administrator"),
+        )
+        ?.click();
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+    mockWorkspace.mockReturnValue({
+      ...makeActiveWorkspace(),
+      phase: "setup",
+      me: { ...me, roles: [], canBootstrap: true },
+      organization: { name: "Powerhouse", active: false },
+    });
+    mounted.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
+    const text = mounted.container.textContent;
+    expect(text).toContain(
+      "Administrator assigned for Powerhouse. Rita Admin can now sign in to add the team and activate Billing.",
+    );
+    expect(text).not.toContain("Continue setup in People and access");
+  });
+
+  it("shows only the finance summary tiles for the queues a reviewer holds (D13)", () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    mockWorkspace.mockReturnValue({
+      ...makeActiveWorkspace(),
+      me: { ...makeActiveWorkspace().me, roles: ["reviewer"] },
+      review: [summary("r1", "INV-R1")],
+    });
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    const tiles = mounted.container.findOne(
+      (el) => el.className === "bl-summary",
+    );
+    expect(tiles?.getAttribute("data-tiles")).toBe("1");
+    expect(tiles?.textContent).toContain("In review");
+    expect(tiles?.textContent).not.toContain("To schedule");
+    expect(tiles?.textContent).not.toContain("In transit");
   });
 });
 

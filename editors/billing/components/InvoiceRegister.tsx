@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpDown,
   ChevronRight,
@@ -139,6 +139,8 @@ export function InvoiceRegister({
   onOpen,
   onOpenSubmission,
   onCreateDraft,
+  financeQueues,
+  restoreFocusKey = null,
 }: {
   page: BillingPage;
   headerNote: string;
@@ -161,7 +163,31 @@ export function InvoiceRegister({
   /** Open a submission's detail by id (Drafts "View submission"). */
   onOpenSubmission?: (submissionId: string) => void;
   onCreateDraft: () => void;
+  /** The finance queues this user holds a role for (summary tiles, D13). */
+  financeQueues?: { review: boolean; payments: boolean };
+  /**
+   * The opener to focus when the register appears again after an invoice
+   * closes (A10): an entry key, or `view:<submissionId>` for View submission.
+   */
+  restoreFocusKey?: string | null;
 }) {
+  const openers = useRef(new Map<string, HTMLElement>());
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const initialFocusKey = useRef(restoreFocusKey);
+  const opener = (key: string) => (el: HTMLElement | null) => {
+    if (el) openers.current.set(key, el);
+    else openers.current.delete(key);
+  };
+
+  // Escape or Back from an invoice returns focus to the row that opened it,
+  // or to the page heading when that row is gone (design README: "Escape
+  // returns to the opener when it remains available").
+  useEffect(() => {
+    const key = initialFocusKey.current;
+    if (!key) return;
+    (openers.current.get(key) ?? headingRef.current)?.focus();
+  }, []);
+
   const [statusFilter, setStatusFilter] = useState<StatusFilterKey>("All");
   const [sortChoice, setSortChoice] = useState<SortKey | null>(null);
   const [localReviewTab, setLocalReviewTab] =
@@ -237,7 +263,9 @@ export function InvoiceRegister({
   return (
     <>
       <div className="bl-between bl-title">
-        <h1 tabIndex={-1}>{page}</h1>
+        <h1 tabIndex={-1} ref={headingRef}>
+          {page}
+        </h1>
         <span className="bl-note">{headerNote}</span>
       </div>
 
@@ -254,6 +282,7 @@ export function InvoiceRegister({
         <SummaryCards
           entries={summaryEntries}
           mode={isFinancePage ? "finance" : "contributor"}
+          financeQueues={financeQueues}
         />
       ) : null}
 
@@ -397,6 +426,7 @@ export function InvoiceRegister({
                     <button
                       type="button"
                       className="bl-row"
+                      ref={opener(item.key)}
                       onClick={() => onOpen(item)}
                       aria-label={
                         item.isPrivate
@@ -568,6 +598,7 @@ export function InvoiceRegister({
                   ) : null}
                   <Button
                     kind="quiet"
+                    ref={opener(draft.key)}
                     onClick={() => onOpen(draft)}
                     aria-label={`Open draft ${draft.invoiceNo}`}
                   >
@@ -575,6 +606,7 @@ export function InvoiceRegister({
                   </Button>
                   {draft.linkedSubmissionId && onOpenSubmission ? (
                     <Button
+                      ref={opener(`view:${draft.linkedSubmissionId}`)}
                       onClick={() =>
                         onOpenSubmission(draft.linkedSubmissionId!)
                       }

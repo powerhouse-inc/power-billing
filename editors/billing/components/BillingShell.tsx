@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
+  CircleAlert,
   ClipboardCheck,
   Clock3,
   CloudCheck,
+  CloudOff,
   FilePenLine,
   FileText,
   ListChecks,
@@ -13,16 +15,18 @@ import {
   PanelLeft,
   Plus,
   ReceiptText,
+  RefreshCw,
   Search,
   Settings,
   Sparkles,
   Wallet,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import type { SyncIndicator, SyncTone } from "../lib/syncIndicator.js";
 import { GuardedConnectDocument } from "../private/editor-guards.js";
 import type { BillingEntry, BillingPage } from "../types.js";
 import { BillingAssistant, Mark } from "./BillingAssistant.js";
-import type { Exchange } from "./BillingAssistant.js";
+import type { AgentRoles, Exchange } from "./BillingAssistant.js";
 import { Dialog } from "./Primitives.js";
 import { SearchDialog } from "./SearchDialog.js";
 import type { SearchAction } from "./SearchDialog.js";
@@ -39,6 +43,14 @@ const PAGE_ICONS: Record<BillingPage | "Agent", LucideIcon> = {
   Agent: Sparkles,
 };
 
+const SYNC_ICONS: Record<SyncTone, LucideIcon> = {
+  ok: CloudCheck,
+  device: Monitor,
+  busy: RefreshCw,
+  warn: CloudOff,
+  error: CircleAlert,
+};
+
 export interface NavSection {
   title?: string;
   items: BillingPage[];
@@ -51,9 +63,11 @@ export function BillingShell({
   page,
   crumbTitle,
   documentTitle,
-  sourceLabel,
-  isSyncedStorage,
+  sync,
   scopeLabel,
+  chatScopeKey = scopeLabel,
+  agentRoles,
+  banner,
   locked = false,
   hasContributorAccess,
   hasFinanceAccess,
@@ -73,9 +87,18 @@ export function BillingShell({
   page: BillingPage;
   crumbTitle?: string;
   documentTitle?: string;
-  sourceLabel: string;
-  isSyncedStorage: boolean;
+  /** The top-bar sync state, from the real connection and errors (D7). */
+  sync: SyncIndicator;
   scopeLabel: string;
+  /**
+   * Changing it clears the agent conversation: the exact roles and the
+   * private storage connection, not only the label (D2). Defaults to the label.
+   */
+  chatScopeKey?: string;
+  /** The user's actual roles, for the agent's suggested prompts (D13). */
+  agentRoles?: AgentRoles;
+  /** Shown above every view and open document (sign-in or offline, B4). */
+  banner?: ReactNode;
   locked?: boolean;
   hasContributorAccess: boolean;
   hasFinanceAccess: boolean;
@@ -107,27 +130,27 @@ export function BillingShell({
     scope: string;
     history: Exchange[];
     text: string;
-  }>({ scope: scopeLabel, history: [], text: "" });
+  }>({ scope: chatScopeKey, history: [], text: "" });
   const askButtonRef = useRef<HTMLButtonElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // Derive scoped conversation and locked shell states during render
-  const history = chatSession.scope === scopeLabel ? chatSession.history : [];
-  const text = chatSession.scope === scopeLabel ? chatSession.text : "";
+  const history = chatSession.scope === chatScopeKey ? chatSession.history : [];
+  const text = chatSession.scope === chatScopeKey ? chatSession.text : "";
   const effectiveChat = locked ? "closed" : chat;
   const effectiveSearchOpen = !locked && searchOpen;
 
   const setHistory = (next: Exchange[]) =>
     setChatSession((prev) => ({
-      scope: scopeLabel,
+      scope: chatScopeKey,
       history: next,
-      text: prev.scope === scopeLabel ? prev.text : "",
+      text: prev.scope === chatScopeKey ? prev.text : "",
     }));
 
   const setText = (next: string) =>
     setChatSession((prev) => ({
-      scope: scopeLabel,
-      history: prev.scope === scopeLabel ? prev.history : [],
+      scope: chatScopeKey,
+      history: prev.scope === chatScopeKey ? prev.history : [],
       text: next,
     }));
 
@@ -274,7 +297,7 @@ export function BillingShell({
   const collapseLabel = isCollapsedDesktop
     ? "Expand Billing sidebar"
     : "Collapse Billing sidebar";
-  const syncText = isSyncedStorage ? "Up to date" : "Device only";
+  const SyncIcon = SYNC_ICONS[sync.tone];
   const isMac =
     typeof navigator !== "undefined" &&
     /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
@@ -400,13 +423,14 @@ export function BillingShell({
               </button>
             ) : null}
             {!locked ? (
-              <span className="ba-sync" title={sourceLabel}>
-                {isSyncedStorage ? (
-                  <CloudCheck aria-hidden="true" />
-                ) : (
-                  <Monitor aria-hidden="true" />
-                )}
-                <span>{syncText}</span>
+              <span
+                className="ba-sync"
+                data-tone={sync.tone}
+                title={sync.detail}
+              >
+                <SyncIcon aria-hidden="true" />
+                <span>{sync.label}</span>
+                <span className="bl-sr-only">. {sync.detail}</span>
               </span>
             ) : null}
             {!locked ? (
@@ -428,6 +452,7 @@ export function BillingShell({
 
         <div className="ba-panes">
           <div className="ba-scroll" ref={scrollRef} hidden={fullAgent}>
+            {banner ? <div className="bl-shell-banner">{banner}</div> : null}
             {hasOpenDocument ? (
               <div className="bl-drive-document">
                 <GuardedConnectDocument>{children}</GuardedConnectDocument>
@@ -442,6 +467,7 @@ export function BillingShell({
               scopeLabel={scopeLabel}
               hasContributorAccess={hasContributorAccess}
               hasFinanceAccess={hasFinanceAccess}
+              roles={agentRoles}
               open={(entry) => {
                 if (fullAgent) setChat("closed");
                 onOpenEntry(entry);

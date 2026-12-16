@@ -234,11 +234,70 @@ export function answerBillingQuestion(
   return respond(`${countLabel} · ${totalsLabel} ${qualifiers}.`, rows);
 }
 
+/** The roles that decide which suggested prompts the agent offers. */
+export interface AgentRoles {
+  isContributor: boolean;
+  isReviewer: boolean;
+  isPayments: boolean;
+  isFormerMember: boolean;
+}
+
+const REVIEWER_PROMPTS = [
+  "What needs review?",
+  "Which invoices were returned?",
+] as const;
+const PAYMENTS_PROMPTS = [
+  "Which invoices can I schedule?",
+  "Show scheduled payments",
+  "Which payments have a problem?",
+] as const;
+const CONTRIBUTOR_PROMPTS = [
+  "How much is outstanding?",
+  "Show my private drafts",
+  "Which payments need confirmation?",
+] as const;
+const FORMER_MEMBER_PROMPTS = [
+  "How much is outstanding?",
+  "Which payments need confirmation?",
+  "Which payments have a problem?",
+] as const;
+const PRIVATE_ONLY_PROMPTS = ["Show my private drafts"] as const;
+
+/**
+ * Up to three prompts, each about records this user can actually see (D13):
+ * review prompts only for reviewers, payment prompts only for payment
+ * operators, no drafts for a former member.
+ */
+export function suggestedAgentPrompts(roles: AgentRoles): string[] {
+  if (roles.isFormerMember) return [...FORMER_MEMBER_PROMPTS];
+  const own: readonly string[] = roles.isContributor ? CONTRIBUTOR_PROMPTS : [];
+  if (!roles.isReviewer && !roles.isPayments) {
+    return own.length > 0 ? [...own] : [...PRIVATE_ONLY_PROMPTS];
+  }
+  if (own.length === 0) {
+    return [
+      ...(roles.isReviewer ? REVIEWER_PROMPTS : []),
+      ...(roles.isPayments ? PAYMENTS_PROMPTS : []),
+    ].slice(0, 3);
+  }
+  return [
+    ...(roles.isReviewer ? [REVIEWER_PROMPTS[0]] : []),
+    ...(roles.isPayments ? [PAYMENTS_PROMPTS[0]] : []),
+    ...own,
+  ].slice(0, 3);
+}
+
 export function BillingAssistant({
   entries,
   scopeLabel,
   hasContributorAccess,
   hasFinanceAccess,
+  roles = {
+    isContributor: hasContributorAccess,
+    isReviewer: hasFinanceAccess,
+    isPayments: hasFinanceAccess,
+    isFormerMember: false,
+  },
   open,
   full,
   onToggleFull,
@@ -252,6 +311,8 @@ export function BillingAssistant({
   scopeLabel: string;
   hasContributorAccess: boolean;
   hasFinanceAccess: boolean;
+  /** The user's actual roles; defaults from the two access flags. */
+  roles?: AgentRoles;
   open: (item: BillingEntry) => void;
   full: boolean;
   onToggleFull: () => void;
@@ -282,24 +343,7 @@ export function BillingAssistant({
     return map;
   }, [entries]);
 
-  const prompts =
-    hasFinanceAccess && !hasContributorAccess
-      ? [
-          "What needs review?",
-          "Which invoices can I schedule?",
-          "Show scheduled payments",
-        ]
-      : hasFinanceAccess && hasContributorAccess
-        ? [
-            "What needs review?",
-            "How much is outstanding?",
-            "Show my private drafts",
-          ]
-        : [
-            "How much is outstanding?",
-            "Show my private drafts",
-            "Which payments need confirmation?",
-          ];
+  const prompts = suggestedAgentPrompts(roles);
 
   function send(message: string) {
     const clean = message.trim();

@@ -66,6 +66,8 @@ export interface PrivateWorkspace {
   create: () => Promise<string>;
   /** Where new drafts are saved, e.g. "This device" or "Personal Switchboard · alice.example". */
   sourceLabel: string;
+  /** The connected personal Switchboard drive, or null (top-bar sync state). */
+  personalDriveId: string | null;
   /** The Settings > Private workspace panel (no heading: the shell owns it). */
   settings: ReactNode;
   /** Each private draft's latest submission to this app drive, by draft id. */
@@ -361,6 +363,7 @@ export function usePrivateWorkspace({
       error: view?.kind === "refused" ? view.reason : null,
       create,
       sourceLabel: ready ? destinationLabel(ready) : LOADING_LABEL,
+      personalDriveId: ready?.record.personal?.driveId ?? null,
       settings: <PrivateWorkspaceSettings model={model} />,
       links,
       recordSubmission,
