@@ -1,18 +1,23 @@
 /**
- * Ticket 30 (ADR 0018): the background sweep repairs interrupted steps in an
- * organization where nobody acts. It only finishes or rolls back steps that
- * were already started, through the same repair a member's command runs,
- * and reports per workspace what was due and what it repaired.
+ * ADR 0018: the background sweep repairs interrupted steps in an organization
+ * where nobody acts. It only finishes or rolls back steps that were already
+ * started, through the same repair a member's command runs, and reports per
+ * workspace what was due and what it repaired.
  */
 import { describe, expect, it } from "vitest";
-import type { WorkspaceAction } from "../documents.js";
 import type { BillingRequest } from "../api.js";
+import {
+  RITA2,
+  ROLES_APART,
+  STALE,
+  sorted,
+  team as accessTeam,
+} from "./access-fixtures.js";
 import {
   ADMIN,
   ALICE,
   BOB,
   DRIVE,
-  OPERATOR,
   PAYER,
   REVIEWER,
   advance,
@@ -20,20 +25,7 @@ import {
   ok,
   setup,
   submitCommand,
-  wallet,
 } from "./harness.js";
-import { testBillingSigner } from "./billing-signer.js";
-
-const RITA2 = wallet(7);
-const ROLES_APART = [
-  { address: ADMIN, name: "Ada Admin", roles: ["admin"] },
-  { address: ALICE, name: "Alice", roles: ["contributor"] },
-  { address: BOB, name: "Bob", roles: ["contributor"] },
-  { address: REVIEWER, name: "Rita", roles: ["reviewer", "contributor"] },
-  { address: RITA2, name: "Rex", roles: ["reviewer"] },
-  { address: PAYER, name: "Paul", roles: ["payments"] },
-];
-const STALE = 11 * 60_000;
 
 /** Repair actions: each finishes or rolls back a step already started. */
 const REPAIR_ACTIONS = new Set([
@@ -46,73 +38,14 @@ const REPAIR_ACTIONS = new Set([
 ]);
 
 async function team(options: Parameters<typeof setup>[1] = {}) {
-  const t = setup(undefined, options);
-  ok(
-    await t.command(OPERATOR, {
-      type: "bootstrap",
-      name: "Acme",
-      admin: { name: "Ada Admin", address: ADMIN },
-    }),
-  );
-  ok(
-    await t.command(ADMIN, {
-      type: "saveDirectory",
-      directory: {
-        name: "Acme",
-        members: ROLES_APART,
-        active: true,
-        revision: 1,
-      },
-    }),
-  );
-  const [ref] = await t.documents.liveWorkspaces(DRIVE);
-  const k = (await testBillingSigner()).did.toLowerCase();
-  const readers = (documentId: string) =>
-    (t.documents.hostView(documentId)?.grants ?? [])
-      .filter((g) => g.grantedBy === k)
-      .map((g) => g.address)
-      .sort();
-  const record = (id: string) =>
-    t.documents
-      .workspaceState(ref.workspaceId)!
-      .submissions.find((s) => s.id === id)!;
-  const submit = async (who: string, key: string) => {
-    const out = ok(
-      await t.command(who, submitCommand(key, { invoiceNo: key })),
-    );
-    return {
-      id: out.submission!.id,
-      documentId: out.submission!.documentId!,
-    };
-  };
-  /** Makes the next workspace dispatch of `type` fail before it is applied. */
-  const lose = (type: string) => {
-    t.documents.beforeWorkspaceDispatch = (actions) => {
-      if (!actions.some((a: WorkspaceAction) => a.type === type)) {
-        return Promise.resolve();
-      }
-      t.documents.beforeWorkspaceDispatch = undefined;
-      return Promise.reject(new Error(`Injected: ${type} was lost.`));
-    };
-  };
-  const workspaceOps = () => t.documents.operationLog(ref.workspaceId);
+  const t = await accessTeam(options);
+  const workspaceOps = () => t.documents.operationLog(t.ref.workspaceId);
   /** The idle sweep, with a request whose clients can write documents. */
   const idleSweep = (repair: BillingRequest = {}) => t.api.sweep({ repair });
-  return {
-    ...t,
-    ref,
-    readers,
-    record,
-    submit,
-    lose,
-    workspaceOps,
-    idleSweep,
-  };
+  return { ...t, workspaceOps, idleSweep };
 }
 
-const sorted = (...addresses: string[]) => [...addresses].sort();
-
-describe("30: background repair of an idle organization (ADR 0018)", () => {
+describe("background repair of an idle organization (ADR 0018)", () => {
   it("completes an interrupted decision nobody touches, reports it, and a second run does nothing", async () => {
     const t = await team();
     const { id, documentId } = await t.submit(ALICE, "INV-1");
@@ -337,7 +270,7 @@ describe("30: background repair of an idle organization (ADR 0018)", () => {
     expect(t.record(id)).toMatchObject({ status: "ACCEPTED", pending: null });
   });
 
-  it("holds the drive while it repairs: a directory save meanwhile answers 'try again' (ticket 23 locks)", async () => {
+  it("holds the drive while it repairs: a directory save meanwhile answers 'try again'", async () => {
     const t = await team();
     const { id } = await t.submit(ALICE, "INV-1");
     t.lose("COMPLETE_TRANSITION");

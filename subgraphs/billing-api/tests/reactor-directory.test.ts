@@ -1,5 +1,5 @@
 /**
- * 07i review L7: the directory history's operation read against a real
+ * The directory history's operation read against a real
  * in-process reactor (its operation store, gate, filter and cursor), not a
  * fake `getOperations`. No host, no `.ph/`.
  */
@@ -108,7 +108,7 @@ beforeAll(async () => {
   ]);
 }, 60_000);
 
-describe("directory operations from a real reactor (07i L7)", () => {
+describe("directory operations from a real reactor", () => {
   it("reads every directory operation in one page, refused ones marked, and replays them to the stored state", async () => {
     pages.length = 0;
     const read = await documents.readDirectoryOperations(workspaceId, {}, 50);
@@ -120,7 +120,7 @@ describe("directory operations from a real reactor (07i L7)", () => {
       ["SAVE_DIRECTORY", true],
       ["SET_POLICIES", false],
     ]);
-    // Real operation ids: the entry ids a reshuffle keeps (L4).
+    // Real operation ids: the entry ids a reshuffle keeps.
     expect(new Set(read.operations.map((o) => o.id)).size).toBe(4);
     expect(read.operations.every((o) => o.id.length > 0)).toBe(true);
 

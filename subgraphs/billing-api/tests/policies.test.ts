@@ -1,6 +1,7 @@
 /**
- * 07i: the two policy switches (ADR 0002, 0003; design 07 A1) and the
- * administrators' directory history (A11), at the resolver seam.
+ * The two policy switches (ADR 0002, 0003), turning one off with a second
+ * administrator (ADR 0013), and the administrators' directory history, at the
+ * resolver seam.
  */
 import { describe, expect, it } from "vitest";
 import type {
@@ -103,7 +104,40 @@ const confirmOff = (t: Team, requestId: string, who = BOB) =>
 const cancelOff = (t: Team, requestId: string, who = ADMIN) =>
   t.command(who, { type: "cancelPolicyOff", requestId });
 
-describe("07i: policies are read-only for members", () => {
+const history = async (
+  t: Team,
+  who = ADMIN,
+  page: { before?: string | null; limit?: number } = {},
+) => t.command(who, { type: "directoryHistory", ...page });
+
+/** Counts the operation reads; `during` runs before each read is answered. */
+function countReads(t: Team, during?: () => Promise<void>) {
+  const read = t.documents.readDirectoryOperations.bind(t.documents);
+  const counter = { reads: 0 };
+  t.documents.readDirectoryOperations = async (...args) => {
+    counter.reads++;
+    await during?.();
+    return read(...args);
+  };
+  return counter;
+}
+
+describe("every policy and history command needs an organization", () => {
+  it.each([
+    { type: "setPolicies", revision: 0, policies: OFF },
+    { type: "directoryHistory" },
+    {
+      type: "requestPolicyOff",
+      turnOff: { ...OFF, separateApproverAndPayer: true },
+    },
+  ])("$type answers INVALID_STATE before setup", async (command) => {
+    expect(code(await setup().command(OPERATOR, command))).toBe(
+      "INVALID_STATE",
+    );
+  });
+});
+
+describe("policies are read-only for members", () => {
   it("both start off, and every member reads them", async () => {
     const t = await activeTeam();
     for (const who of [ADMIN, ALICE, REVIEWER, PAYER]) {
@@ -133,7 +167,7 @@ describe("07i: policies are read-only for members", () => {
   });
 });
 
-describe("07i: setPolicies (A1)", () => {
+describe("setPolicies", () => {
   it("lets an administrator switch them, recorded with actor and server time", async () => {
     const t = await activeTeam();
     const before = await revisionOf(t);
@@ -221,22 +255,9 @@ describe("07i: setPolicies (A1)", () => {
       }),
     ).toMatchObject({ ok: false, error: { field: "revision" } });
   });
-
-  it("needs an organization", async () => {
-    const t = setup();
-    expect(
-      code(
-        await t.command(OPERATOR, {
-          type: "setPolicies",
-          revision: 0,
-          policies: OFF,
-        }),
-      ),
-    ).toBe("INVALID_STATE");
-  });
 });
 
-describe("07i: separateApproverAndPayer (ADR 0002)", () => {
+describe("separateApproverAndPayer (ADR 0002)", () => {
   /** ALICE's invoice, accepted by PAYER (who also reviews). */
   async function acceptedByPayer(policy: boolean) {
     const t = await activeTeam();
@@ -453,11 +474,10 @@ describe("07i: separateApproverAndPayer (ADR 0002)", () => {
   });
 });
 
-describe("07i: adminRoleChangesNeedAnotherAdmin (ADR 0003)", () => {
-  /** BOB becomes a second administrator. */
+describe("adminRoleChangesNeedAnotherAdmin (ADR 0003)", () => {
   async function twoAdmins() {
     const t = await activeTeam();
-    ok(await saveTeam(t, withRoles(BOB, ["admin", "contributor"])));
+    await addBobAsAdmin(t);
     return t;
   }
 
@@ -510,13 +530,7 @@ describe("07i: adminRoleChangesNeedAnotherAdmin (ADR 0003)", () => {
   });
 });
 
-describe("07i: directory history (A11)", () => {
-  const history = async (
-    t: Team,
-    who = ADMIN,
-    page: { before?: string | null; limit?: number } = {},
-  ) => t.command(who, { type: "directoryHistory", ...page });
-
+describe("directory history", () => {
   /**
    * Bootstrap and activation (activeTeam), a refused save and policy change
    * written straight to the document, a save with a rename, a role change, a
@@ -594,10 +608,12 @@ describe("07i: directory history (A11)", () => {
     return { ...t, setUpAt, renamedAt, separatedAt, bothAt };
   }
 
-  it("lists who changed what and when, newest first, from applied operations only", async () => {
+  it("lists who changed what and when, newest first, from applied operations only, never with the host operator's wallet", async () => {
+    // Privacy regression: L6.
     const t = await changedTeam();
     const page = ok(await history(t)).directoryHistory!;
     expect(page.nextBefore).toBeNull();
+    expect(JSON.stringify(page)).not.toContain(OPERATOR);
     const entries = page.entries.map(({ id: _id, ...entry }) => entry);
     expect(entries).toEqual([
       {
@@ -700,7 +716,7 @@ describe("07i: directory history (A11)", () => {
       },
       {
         at: t.setUpAt,
-        // The host operator is not a member: no wallet, just the role (L6).
+        // The host operator is not a member: no wallet, just the role.
         actor: null,
         actorName: "Host operator",
         changes: [
@@ -749,12 +765,13 @@ describe("07i: directory history (A11)", () => {
     );
   });
 
-  it("validates paging input", async () => {
-    const t = await activeTeam();
+  it("validates paging input, and refuses a `before` that names no entry", async () => {
+    const t = await changedTeam();
     for (const [page, field] of [
       [{ limit: 0 }, "limit"],
       [{ limit: 201 }, "limit"],
       [{ before: 5 }, "before"],
+      [{ before: "no-such-entry" }, "before"],
     ] as const) {
       expect(
         await t.command(ADMIN, { type: "directoryHistory", ...page }),
@@ -783,7 +800,7 @@ describe("07i: directory history (A11)", () => {
     const moved = { ...last, index: last.index + 100 };
     const once = directoryHistory(operations, state)!;
     const twice = directoryHistory([...operations, moved], state)!;
-    // Entry ids are operation ids, so a reshuffle keeps them (L4).
+    // Entry ids are operation ids, so a reshuffle keeps them.
     expect(twice.map((e) => e.id)).toEqual(once.map((e) => e.id));
     // Without the reshuffle rule the second copy would not replay.
     expect(
@@ -821,7 +838,7 @@ describe("07i: directory history (A11)", () => {
     expect(directoryHistory(operations, reordered)).not.toBeNull();
   });
 
-  it("records a policy switched off and on, and the change made in between, each with its actor (L1)", async () => {
+  it("records a policy switched off and on, and the change made in between, each with its actor", async () => {
     const t = await activeTeam();
     await addBobAsAdmin(t);
     ok(await setPolicies(t, { adminRoleChangesNeedAnotherAdmin: true }));
@@ -909,37 +926,7 @@ describe("07i: directory history (A11)", () => {
     );
   });
 
-  it("never shows the host operator's wallet (L6)", async () => {
-    const t = await changedTeam();
-    const page = ok(await history(t)).directoryHistory!;
-    expect(JSON.stringify(page)).not.toContain(OPERATOR);
-    expect(page.entries.at(-1)).toMatchObject({
-      actor: null,
-      actorName: "Host operator",
-    });
-  });
-
-  it("refuses a `before` that names no entry (L4)", async () => {
-    const t = await changedTeam();
-    expect(await history(t, ADMIN, { before: "no-such-entry" })).toMatchObject({
-      ok: false,
-      error: { code: "INVALID_INPUT", field: "before" },
-    });
-  });
-
-  /** Counts the operation reads; `during` runs before each read is answered. */
-  function countReads(t: Team, during?: () => Promise<void>) {
-    const read = t.documents.readDirectoryOperations.bind(t.documents);
-    const counter = { reads: 0 };
-    t.documents.readDirectoryOperations = async (...args) => {
-      counter.reads++;
-      await during?.();
-      return read(...args);
-    };
-    return counter;
-  }
-
-  it("reads and replays the operations once per directory revision (M2)", async () => {
+  it("reads and replays the operations once per directory revision", async () => {
     const t = await changedTeam();
     const counter = countReads(t);
     const all = ok(await history(t)).directoryHistory!;
@@ -947,7 +934,7 @@ describe("07i: directory history (A11)", () => {
     ok(await history(t, ADMIN, { before: all.entries[1].id, limit: 2 }));
     expect(counter.reads).toBe(1);
     // Any other workspace operation moves the revision: one re-read, then
-    // cached again (review 16 M1 keys the cache on the operation revision).
+    // cached again (the cache is keyed on the operation revision).
     ok(await t.command(ALICE, submitCommand("draft-a:1")));
     const unchanged = ok(await history(t)).directoryHistory!;
     expect(unchanged).toEqual(all);
@@ -971,7 +958,7 @@ describe("07i: directory history (A11)", () => {
     expect(after.entries.slice(1)).toEqual(all.entries);
   });
 
-  it("retries once when a change lands while it reads, without an alarm (L2)", async () => {
+  it("retries once when a change lands while it reads, without an alarm", async () => {
     const unexpected: unknown[] = [];
     const t = await activeTeam(undefined, DRIVE, {
       onUnexpected: (error) => unexpected.push(error),
@@ -1005,7 +992,7 @@ describe("07i: directory history (A11)", () => {
     expect(counter.reads).toBe(2);
   });
 
-  it("says so when the history is too long to show (L3)", async () => {
+  it("says so when the history is too long to show", async () => {
     const unexpected: unknown[] = [];
     const t = await activeTeam(undefined, DRIVE, {
       onUnexpected: (error) => unexpected.push(error),
@@ -1021,13 +1008,6 @@ describe("07i: directory history (A11)", () => {
       },
     });
     expect(unexpected).toHaveLength(1);
-  });
-
-  it("needs an organization", async () => {
-    const t = setup();
-    expect(code(await t.command(OPERATOR, { type: "directoryHistory" }))).toBe(
-      "INVALID_STATE",
-    );
   });
 });
 
@@ -1305,7 +1285,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     });
   });
 
-  it("validates its input and needs an organization", async () => {
+  it("validates its input", async () => {
     const t = await activeTeam();
     expect(
       await t.command(ADMIN, {
@@ -1327,15 +1307,6 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
         error: { code: "INVALID_INPUT", field: "requestId" },
       });
     }
-    const empty = setup();
-    expect(
-      code(
-        await empty.command(OPERATOR, {
-          type: "requestPolicyOff",
-          turnOff: { ...OFF, separateApproverAndPayer: true },
-        }),
-      ),
-    ).toBe("INVALID_STATE");
   });
 
   it("names a requester who left the directory as a former member", async () => {
@@ -1373,15 +1344,10 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
 
   it("keeps the history cache for two administrators with a policy on, until any operation", async () => {
     const t = await twoAdminsBothOn();
-    const read = t.documents.readDirectoryOperations.bind(t.documents);
-    let reads = 0;
-    t.documents.readDirectoryOperations = (...args) => {
-      reads++;
-      return read(...args);
-    };
+    const counter = countReads(t);
     ok(await history(t));
     ok(await history(t));
-    expect(reads).toBe(1);
+    expect(counter.reads).toBe(1);
     // Request then cancel leaves the same snapshot; the revision still moves.
     const id = await requestOff(t, ALL_ON);
     ok(await cancelOff(t, id, BOB));
@@ -1390,9 +1356,9 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
         .directoryHistory!.entries.slice(0, 2)
         .map((e) => e.changes[0].kind),
     ).toEqual(["policyOffCancelled", "policyOffRequested"]);
-    expect(reads).toBe(2);
+    expect(counter.reads).toBe(2);
     ok(await history(t));
-    expect(reads).toBe(2);
+    expect(counter.reads).toBe(2);
   });
 
   it("records who asked, who declined, withdrew or confirmed, and when", async () => {
@@ -1489,8 +1455,4 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
       },
     ]);
   });
-
-  async function history(t: Team) {
-    return t.command(ADMIN, { type: "directoryHistory" });
-  }
 });
