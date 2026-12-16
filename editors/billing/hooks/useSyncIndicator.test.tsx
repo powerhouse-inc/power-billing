@@ -35,7 +35,7 @@ function remote(name: string, driveId: string) {
   };
 }
 
-describe("useSyncIndicator (D7)", () => {
+describe("useSyncIndicator", () => {
   it("reads the personal drive's remote connection state", () => {
     mockRemotes.mockReturnValue([remote("other", "x"), remote("mine", "p1")]);
     mockStates.mockReturnValue(

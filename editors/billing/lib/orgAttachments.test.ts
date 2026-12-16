@@ -17,42 +17,40 @@ import type { AttachmentServiceSlot } from "../private/attachments.js";
 const HASH_A = "a".repeat(64);
 const REF_A = `attachment://v1:${HASH_A}`;
 
-describe("deriveOrgAttachmentBaseUrl (spec decision 2)", () => {
-  it("strips /graphql/billing-api and preserves host and proxy path prefix", () => {
-    expect(
-      deriveOrgAttachmentBaseUrl("https://org.example/graphql/billing-api"),
-    ).toBe("https://org.example");
-
-    expect(
-      deriveOrgAttachmentBaseUrl(
-        "https://org.example/api/reactor/graphql/billing-api",
-      ),
-    ).toBe("https://org.example/api/reactor");
-
-    expect(
-      deriveOrgAttachmentBaseUrl("http://127.0.0.1:7392/graphql/billing-api"),
-    ).toBe("http://127.0.0.1:7392");
+const serviceFor = (fetchImpl: OrgAttachmentFetch, token: string) =>
+  createOrgAttachmentService({
+    baseUrl: "https://org.example",
+    getToken: () => Promise.resolve(token),
+    fetchImpl,
   });
 
-  it("refuses null, non-loopback HTTP, credentialed, query/hash, or non-billing-api URLs", () => {
-    expect(deriveOrgAttachmentBaseUrl(null)).toBeNull();
-    expect(deriveOrgAttachmentBaseUrl("")).toBeNull();
-    expect(
-      deriveOrgAttachmentBaseUrl("http://org.example/graphql/billing-api"),
-    ).toBeNull();
-    expect(
-      deriveOrgAttachmentBaseUrl(
-        "https://user:pass@org.example/graphql/billing-api",
-      ),
-    ).toBeNull();
-    expect(
-      deriveOrgAttachmentBaseUrl(
-        "https://org.example/graphql/billing-api?foo=bar",
-      ),
-    ).toBeNull();
-    expect(
-      deriveOrgAttachmentBaseUrl("https://org.example/graphql/other"),
-    ).toBeNull();
+describe("deriveOrgAttachmentBaseUrl", () => {
+  it.each([
+    ["https://org.example/graphql/billing-api", "https://org.example"],
+    [
+      "https://org.example/api/reactor/graphql/billing-api",
+      "https://org.example/api/reactor",
+    ],
+    ["http://127.0.0.1:7392/graphql/billing-api", "http://127.0.0.1:7392"],
+  ])(
+    "strips /graphql/billing-api, keeping host and proxy path: %s",
+    (url, base) => {
+      expect(deriveOrgAttachmentBaseUrl(url)).toBe(base);
+    },
+  );
+
+  it.each([
+    ["null", null],
+    ["an empty string", ""],
+    ["non-loopback HTTP", "http://org.example/graphql/billing-api"],
+    [
+      "credentials in the URL",
+      "https://user:pass@org.example/graphql/billing-api",
+    ],
+    ["a query string", "https://org.example/graphql/billing-api?foo=bar"],
+    ["a path other than billing-api", "https://org.example/graphql/other"],
+  ])("refuses %s", (_name, url) => {
+    expect(deriveOrgAttachmentBaseUrl(url)).toBeNull();
   });
 });
 
@@ -107,11 +105,7 @@ describe("createOrgAttachmentService", () => {
       },
     );
 
-    const service = createOrgAttachmentService({
-      baseUrl: "https://org.example",
-      getToken: () => Promise.resolve("org-jwt-token"),
-      fetchImpl,
-    });
+    const service = serviceFor(fetchImpl, "org-jwt-token");
 
     const handle = await service.reserve({
       clientHash: HASH_A,
@@ -135,36 +129,6 @@ describe("createOrgAttachmentService", () => {
     );
     expect(calls[1]?.init.headers).toMatchObject({
       Authorization: "Bearer org-jwt-token",
-    });
-  });
-
-  it("throws AttachmentAlreadyExists on HTTP 409 dedup so Connect skips byte transfer", async () => {
-    const fetchImpl: OrgAttachmentFetch = vi.fn(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ error: "already_exists", ref: REF_A }), {
-          status: 409,
-          headers: { "Content-Type": "application/json" },
-        }),
-      ),
-    );
-
-    const service = createOrgAttachmentService({
-      baseUrl: "https://org.example",
-      getToken: () => Promise.resolve("org-jwt-token"),
-      fetchImpl,
-    });
-
-    await expect(
-      service.reserve({
-        clientHash: HASH_A,
-        sizeBytes: 9,
-        mimeType: "application/pdf",
-        fileName: "Invoice.pdf",
-      }),
-    ).rejects.toMatchObject({
-      name: "AttachmentAlreadyExists",
-      hash: HASH_A,
-      ref: REF_A,
     });
   });
 
@@ -194,11 +158,7 @@ describe("createOrgAttachmentService", () => {
       },
     );
 
-    const service = createOrgAttachmentService({
-      baseUrl: "https://org.example",
-      getToken: () => Promise.resolve("secret-org-jwt"),
-      fetchImpl,
-    });
+    const service = serviceFor(fetchImpl, "secret-org-jwt");
 
     const handle = await service.reserve({
       clientHash: HASH_A,
@@ -222,11 +182,7 @@ describe("createOrgAttachmentService", () => {
       return Promise.resolve(new Response("ok", { status: 200 }));
     });
 
-    const service = createOrgAttachmentService({
-      baseUrl: "https://org.example",
-      getToken: () => Promise.resolve("org-jwt"),
-      fetchImpl,
-    });
+    const service = serviceFor(fetchImpl, "org-jwt");
 
     await expect(
       service.get(REF_A as `attachment://v${number}:${string}`, {
@@ -267,11 +223,7 @@ describe("createOrgAttachmentService", () => {
       },
     );
 
-    const service = createOrgAttachmentService({
-      baseUrl: "https://org.example",
-      getToken: () => Promise.resolve("secret-org-jwt"),
-      fetchImpl,
-    });
+    const service = serviceFor(fetchImpl, "secret-org-jwt");
 
     const res = await service.get(
       REF_A as `attachment://v${number}:${string}`,
@@ -350,11 +302,7 @@ describe("organization transport hardening", () => {
       if (init.method === "POST") return Promise.resolve(reserveResponse());
       return Promise.reject(new TypeError("redirect mode is set to error"));
     };
-    const service = createOrgAttachmentService({
-      baseUrl: "https://org.example",
-      getToken: () => Promise.resolve("org-jwt"),
-      fetchImpl,
-    });
+    const service = serviceFor(fetchImpl, "org-jwt");
     const handle = await service.reserve({
       clientHash: HASH_A,
       sizeBytes: 3,
@@ -379,11 +327,7 @@ describe("organization transport hardening", () => {
               },
             ),
       );
-    const service = createOrgAttachmentService({
-      baseUrl: "https://org.example",
-      getToken: () => Promise.resolve("org-jwt"),
-      fetchImpl,
-    });
+    const service = serviceFor(fetchImpl, "org-jwt");
     const handle = await service.reserve({
       clientHash: HASH_A,
       sizeBytes: 3,
@@ -395,7 +339,7 @@ describe("organization transport hardening", () => {
     );
   });
 
-  it("derives the dedup ref from the local hash, ignoring the ref in a 409 body", async () => {
+  it("throws AttachmentAlreadyExists on a 409 dedup, with the ref derived from the local hash and not the 409 body, so Connect skips the byte transfer", async () => {
     const fetchImpl: OrgAttachmentFetch = () =>
       Promise.resolve(
         new Response(
@@ -406,11 +350,7 @@ describe("organization transport hardening", () => {
           { status: 409 },
         ),
       );
-    const service = createOrgAttachmentService({
-      baseUrl: "https://org.example",
-      getToken: () => Promise.resolve("org-jwt"),
-      fetchImpl,
-    });
+    const service = serviceFor(fetchImpl, "org-jwt");
     await expect(
       service.reserve({
         clientHash: HASH_A,
@@ -418,7 +358,73 @@ describe("organization transport hardening", () => {
         mimeType: "application/pdf",
         fileName: "a.pdf",
       }),
-    ).rejects.toMatchObject({ name: "AttachmentAlreadyExists", ref: REF_A });
+    ).rejects.toMatchObject({
+      name: "AttachmentAlreadyExists",
+      hash: HASH_A,
+      ref: REF_A,
+    });
+  });
+
+  it("downloads a same-origin switchboard target with the bearer token and never follows a redirect", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl: OrgAttachmentFetch = (url, init) => {
+      calls.push({ url, init });
+      if (url.includes("/download-target")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              kind: "switchboard",
+              url: "https://org.example/attachments/bytes/a",
+              expiresAtUtc: "2026-12-16T00:00:00.000Z",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response("file-bytes", {
+          status: 200,
+          headers: { "Content-Type": "application/pdf" },
+        }),
+      );
+    };
+    const service = serviceFor(fetchImpl, "org-jwt");
+    await service.get(REF_A as `attachment://v1:${string}`, {
+      documentId: "doc-1",
+    });
+    // The request for the target carries the token too.
+    expect(calls[0]?.init.redirect).toBe("error");
+    expect(calls[0]?.init.headers).toMatchObject({
+      Authorization: "Bearer org-jwt",
+    });
+    expect(calls[1]?.url).toBe("https://org.example/attachments/bytes/a");
+    expect(calls[1]?.init.redirect).toBe("error");
+    expect(calls[1]?.init.headers).toMatchObject({
+      Authorization: "Bearer org-jwt",
+    });
+  });
+
+  it("asks whether a file exists with the bearer token and never follows a redirect", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fetchImpl: OrgAttachmentFetch = (url, init) => {
+      calls.push({ url, init });
+      return Promise.resolve(new Response(null, { status: 404 }));
+    };
+    const service = serviceFor(fetchImpl, "org-jwt");
+    await expect(
+      service.stat(REF_A as `attachment://v1:${string}`, {
+        documentId: "doc-1",
+      }),
+    ).rejects.toMatchObject({ name: "AttachmentNotFound" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(
+      `https://org.example/attachments/${HASH_A}?documentId=doc-1`,
+    );
+    expect(calls[0]?.init.method).toBe("HEAD");
+    expect(calls[0]?.init.redirect).toBe("error");
+    expect(calls[0]?.init.headers).toMatchObject({
+      Authorization: "Bearer org-jwt",
+    });
   });
 
   it("refuses to send the bearer token to a switchboard download target on another origin", async () => {
@@ -439,11 +445,7 @@ describe("organization transport hardening", () => {
       }
       return Promise.resolve(new Response("bytes", { status: 200 }));
     };
-    const service = createOrgAttachmentService({
-      baseUrl: "https://org.example",
-      getToken: () => Promise.resolve("org-jwt"),
-      fetchImpl,
-    });
+    const service = serviceFor(fetchImpl, "org-jwt");
     await expect(
       service.get(REF_A as `attachment://v1:${string}`, {
         documentId: "doc-1",
@@ -456,25 +458,27 @@ describe("organization transport hardening", () => {
 });
 
 describe("uploadEvidencePlan", () => {
+  const planFor = (file: File): EvidenceUploadPlan => ({
+    uploads: [
+      {
+        itemId: "slot-1",
+        kind: "baseInvoice",
+        label: "Invoice.pdf",
+        file,
+        fileName: "Invoice.pdf",
+        mimeType: "application/pdf",
+      },
+    ],
+    ready: [],
+    missingFileItems: [],
+    skippedCount: 0,
+  });
+
   it("hashes and uploads every selected file through Connect's attachment client and reports progress", async () => {
     const file = new File(["pdf-bytes"], "Invoice.pdf", {
       type: "application/pdf",
     });
-    const plan: EvidenceUploadPlan = {
-      uploads: [
-        {
-          itemId: "slot-1",
-          kind: "baseInvoice",
-          label: "Invoice.pdf",
-          file,
-          fileName: "Invoice.pdf",
-          mimeType: "application/pdf",
-        },
-      ],
-      ready: [],
-      missingFileItems: [],
-      skippedCount: 0,
-    };
+    const plan = planFor(file);
 
     const progressEvents: Array<{
       itemId: string;
@@ -570,21 +574,7 @@ describe("uploadEvidencePlan", () => {
     const file = new File(["pdf-bytes"], "Invoice.pdf", {
       type: "application/pdf",
     });
-    const plan: EvidenceUploadPlan = {
-      uploads: [
-        {
-          itemId: "slot-1",
-          kind: "baseInvoice",
-          label: "Invoice.pdf",
-          file,
-          fileName: "Invoice.pdf",
-          mimeType: "application/pdf",
-        },
-      ],
-      ready: [],
-      missingFileItems: [],
-      skippedCount: 0,
-    };
+    const plan = planFor(file);
     const client = {
       preprocess: vi.fn(() =>
         Promise.resolve({ ref: REF_A, hash: HASH_A, sizeBytes: 9, blob: file }),
@@ -603,16 +593,12 @@ describe("uploadEvidencePlan", () => {
   });
 });
 
-describe("organization attachment refs (23 B6)", () => {
+describe("organization attachment refs", () => {
   it("refuses to stat a ref of any version but v1, before any request", async () => {
     const fetchImpl: OrgAttachmentFetch = vi.fn(() =>
       Promise.resolve(new Response("Not found", { status: 404 })),
     );
-    const service = createOrgAttachmentService({
-      baseUrl: "https://org.example",
-      getToken: () => Promise.resolve("org-jwt-token"),
-      fetchImpl,
-    });
+    const service = serviceFor(fetchImpl, "org-jwt-token");
     for (const version of ["v0", "v2"]) {
       await expect(
         service.stat(`attachment://${version}:${HASH_A}` as never, {

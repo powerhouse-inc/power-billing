@@ -11,7 +11,7 @@ const base = {
   usesOrganizationData: false,
 };
 
-describe("top-bar sync state (D7)", () => {
+describe("top-bar sync state", () => {
   it("says Device only for device drafts and Up to date for finance data", () => {
     expect(deriveSyncIndicator(base)).toMatchObject({
       label: "Device only",

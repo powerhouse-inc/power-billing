@@ -38,26 +38,15 @@ describe("ensureBillingDriveIcon", () => {
     });
   });
 
-  it("does nothing when an icon exists, another editor is preferred, editing is not allowed, or the drive is synced", () => {
+  it.each([
+    ["an icon already exists", drive("b", "billing", "x"), true, false],
+    ["another editor is preferred", drive("c", "drive-explorer"), true, false],
+    ["no editor is preferred", drive("d", undefined), true, false],
+    ["editing is not allowed", drive("e", "billing"), false, false],
+    ["the drive is synced", drive("f", "billing"), true, true],
+  ])("does not set an icon when %s", (_name, doc, canEdit, synced) => {
     const setIcon = vi.fn(() => Promise.resolve());
-    const seen = new Set<string>();
-    ensureBillingDriveIcon(
-      drive("b", "billing", "x"),
-      true,
-      false,
-      setIcon,
-      seen,
-    );
-    ensureBillingDriveIcon(
-      drive("c", "drive-explorer"),
-      true,
-      false,
-      setIcon,
-      seen,
-    );
-    ensureBillingDriveIcon(drive("d", undefined), true, false, setIcon, seen);
-    ensureBillingDriveIcon(drive("e", "billing"), false, false, setIcon, seen);
-    ensureBillingDriveIcon(drive("f", "billing"), true, true, setIcon, seen);
+    ensureBillingDriveIcon(doc, canEdit, synced, setIcon, new Set<string>());
     expect(setIcon).not.toHaveBeenCalled();
   });
 
@@ -86,7 +75,7 @@ describe("ensureBillingDriveIcon", () => {
   });
 });
 
-describe("Billing editor runtime imports (C9)", () => {
+describe("Billing editor runtime imports", () => {
   it("never imports @powerhousedao/shared at runtime: it is a dev dependency only", () => {
     const root = resolve(import.meta.dirname, "..");
     const offenders: string[] = [];

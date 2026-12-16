@@ -28,7 +28,7 @@ function draftWithWallets() {
   return state;
 }
 
-describe("buildSubmissionPayload (14 M3)", () => {
+describe("buildSubmissionPayload", () => {
   it("drops the wallet rpc URL of both parties and keeps chain and address", () => {
     const state = draftWithWallets();
     const { invoice } = buildSubmissionPayload(state, []);
@@ -71,7 +71,7 @@ describe("buildSubmissionPayload (14 M3)", () => {
   });
 });
 
-describe("buildSubmissionPayload evidence refs (23 B6)", () => {
+describe("buildSubmissionPayload evidence refs", () => {
   it("links only attachment://v1 receipts to their line item", () => {
     const state = draftWithWallets();
     state.lineItems = [
