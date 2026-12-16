@@ -7,7 +7,9 @@ import rawConnectHost from "../../../hosts/connect/host.js";
 import { BILLING_DRIVE_ICON, BILLING_ICON_SVG } from "./billing-icon.js";
 
 const host = rawHost as unknown as {
-  reactor: { drives: { icon: string }[] };
+  reactor: {
+    drives: { icon: string; slug: string; preferredEditor: string }[];
+  };
 };
 const connectHost = rawConnectHost as unknown as {
   reactor: { drives: Record<string, unknown>[] };
@@ -38,6 +40,17 @@ describe("billing drive icon", () => {
     expect(BILLING_DRIVE_ICON).toBe(declared.icon);
     expect(BILLING_DRIVE_ICON.startsWith("data:image/svg+xml;base64,")).toBe(
       true,
+    );
+  });
+
+  it("gives the Billing drive its own slug, never Connect's default drive's", () => {
+    // Connect routes /d/<slug> to the first drive with that slug, so two
+    // drives sharing one open as the same drive.
+    const billing = host.reactor.drives[0];
+    expect(billing.slug).toBe("billing");
+    expect(billing.preferredEditor).toBe("billing");
+    expect(connectHost.reactor.drives.map((d) => d.slug)).not.toContain(
+      billing.slug,
     );
   });
 

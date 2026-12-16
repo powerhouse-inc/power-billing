@@ -49,7 +49,9 @@ export default {
     // the drive is OWNED in exactly one place.
     drives: [
       {
-        slug: "powerhouse",
+        // Its own slug: Connect's local default drive is "powerhouse", and
+        // Connect routes /d/<slug> to the first drive with that slug.
+        slug: "billing",
         name: "Billing",
         icon: BILLING_DRIVE_ICON,
         preferredEditor: "billing",
