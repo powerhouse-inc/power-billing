@@ -396,6 +396,58 @@ export function isDraftEntry(entry: BillingEntry): boolean {
 }
 
 /**
+ * A private draft whose published submission is known is shown once, as that
+ * submission (design-system/README.md "a linked draft and submission as a
+ * single visible row"). Its private copy stays in the Drafts page.
+ */
+export function isShownAsSubmission(entry: BillingEntry): boolean {
+  return entry.kind === "draft" && entry.linkedSubmission !== null;
+}
+
+/**
+ * The returned submission a private draft corrects (ADR 0007 §2): the
+ * draft's linked submission while it is returned for correction (not
+ * rejected for good, not yet replaced). Null otherwise.
+ */
+export function findReturnedSubmission(
+  linkedSubmissionId: string | null | undefined,
+  rejectedSubmissions: readonly SubmissionSummary[],
+): SubmissionSummary | null {
+  if (!linkedSubmissionId) return null;
+  const linked = rejectedSubmissions.find((s) => s.id === linkedSubmissionId);
+  if (
+    !linked ||
+    linked.status !== "REJECTED" ||
+    linked.rejection === null ||
+    isFinalRejection(linked) ||
+    linked.replacedBy
+  ) {
+    return null;
+  }
+  return linked;
+}
+
+/** Who returned an invoice: their name, else their short address. */
+export function formatReturner(
+  rejection: SubmissionSummary["rejection"],
+): string | null {
+  const name = rejection?.byName?.trim();
+  if (name) return name;
+  return rejection?.by ? shortAddress(rejection.by) : null;
+}
+
+/** The private draft on this device that was submitted as `submissionId`. */
+export function findDraftForSubmission(
+  draftLinks: ReadonlyMap<string, DraftSubmissionLink>,
+  submissionId: string,
+): string | null {
+  for (const [draftId, link] of draftLinks) {
+    if (link.submissionId === submissionId) return draftId;
+  }
+  return null;
+}
+
+/**
  * Format a single draft's true storage location from `privateWs.locations`.
  */
 export function formatDraftLocation(
@@ -560,9 +612,12 @@ export function buildWorkspaceCollections(params: {
         )
       : [];
 
-  // Deduplicate by submission id for global search & agent while keeping all drafts
+  // Deduplicate by submission id for global search & agent. A submitted draft
+  // is found as its submission, never as a second "Draft" row.
   const seenSubmissionIds = new Set<string>();
-  const allVisibleEntries: BillingEntry[] = [...draftEntries];
+  const allVisibleEntries: BillingEntry[] = draftEntries.filter(
+    (e) => !isShownAsSubmission(e),
+  );
   for (const entry of [
     ...mineEntries,
     ...reviewEntries,
@@ -617,7 +672,9 @@ export function getEntriesForPage(
 ): BillingEntry[] {
   switch (page) {
     case "My invoices":
-      return collections.contributorEntries;
+      return collections.contributorEntries.filter(
+        (e) => !isShownAsSubmission(e),
+      );
     case "Drafts":
       return collections.contributorEntries.filter(isPrivateDraftEntry);
     case "Outstanding":

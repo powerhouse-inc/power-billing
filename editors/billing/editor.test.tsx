@@ -18,6 +18,7 @@ import type {
 import { buildSubmissionPayload } from "./lib/draftLinks.js";
 import { mountReact } from "./components/testDom.js";
 import type { MountedTree } from "./components/testDom.js";
+import type { DraftSubmissionLink } from "./types.js";
 
 const mockSelectedNode =
   vi.fn<() => { id: string; name: string } | undefined>();
@@ -27,6 +28,8 @@ const mockWorkspace = vi.fn<() => Workspace | null>();
 const mockRunCommand =
   vi.fn<(command: Command) => Promise<BillingResult<CommandOutput>>>();
 const mockDrafts = vi.fn<() => InvoiceDocument[]>();
+const mockLinks = vi.fn<() => ReadonlyMap<string, DraftSubmissionLink>>();
+const mockCreateDraft = vi.fn<() => Promise<string>>();
 
 vi.mock("@powerhousedao/reactor-browser", () => ({
   useSetPHAppConfig: vi.fn(),
@@ -62,7 +65,27 @@ vi.mock("./hooks/useBillingWorkspace.js", () => ({
 }));
 
 vi.mock("./components/SubmissionDetailView.js", () => ({
-  SubmissionDetailView: () => <div>Published invoice details</div>,
+  SubmissionDetailView: (props: {
+    detail: { id: string };
+    hasLinkedDraft?: boolean;
+    onStartCorrectionDraft?: (id: string, returnedBy?: string | null) => void;
+  }) => (
+    <div>
+      Published invoice details
+      {props.onStartCorrectionDraft ? (
+        <button
+          type="button"
+          onClick={() =>
+            props.onStartCorrectionDraft?.(props.detail.id, "Rita Reviewer")
+          }
+        >
+          {props.hasLinkedDraft
+            ? "Open draft to correct"
+            : "Create corrected draft"}
+        </button>
+      ) : null}
+    </div>
+  ),
 }));
 
 vi.mock("./private/index.js", () => ({
@@ -72,14 +95,17 @@ vi.mock("./private/index.js", () => ({
     loading: false,
     error: null,
     sourceLabel: "Saved on this device",
-    create: vi.fn(),
-    links: new Map(),
+    create: mockCreateDraft,
+    links: mockLinks(),
     recordSubmission: vi.fn(),
     settings: <span>Device-only storage settings</span>,
   }),
+  DraftEditor: () => <div>Private draft editor</div>,
 }));
 
 import Editor from "./editor.js";
+
+const NO_LINKS: ReadonlyMap<string, DraftSubmissionLink> = new Map();
 
 function makeDriveDocument(): PHDocument {
   const base = documentModelCreateDocument();
@@ -124,6 +150,8 @@ describe("Billing Drive App Editor", () => {
     mockRunCommand.mockReset();
     mockDrafts.mockReset();
     mockDrafts.mockReturnValue([]);
+    mockLinks.mockReturnValue(NO_LINKS);
+    mockCreateDraft.mockReset();
     mockWorkspace.mockReturnValue(makeActiveWorkspace());
   });
 
@@ -323,6 +351,98 @@ describe("Billing Drive App Editor", () => {
     expect(html).not.toContain('aria-label="Drafts"');
     expect(html).not.toContain('aria-label="Review"');
     expect(html).not.toContain('aria-label="Payments"');
+  });
+
+  it("reopens the linked private draft to correct a returned invoice, listing it once (ADR 0007 §2, C5, ticket 21)", async () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const draft = createInvoiceDocument({
+      global: { invoiceNo: "INV-RET", currency: "USD" },
+    });
+    const returned: SubmissionSummary = {
+      id: "sub-ret",
+      contributor: {
+        address: "0x1111111111111111111111111111111111111111",
+        name: "Alice Chen",
+      },
+      invoiceNo: "INV-RET",
+      issuerName: "Alice Co",
+      currency: "USD",
+      total: 500,
+      status: "REJECTED",
+      submittedAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: "2026-12-11T10:00:00.000Z",
+      payAfter: null,
+      rejection: { reason: "Fix the hours", final: false },
+      replaces: null,
+      replacedBy: null,
+      can: [],
+    };
+    mockWorkspace.mockReturnValue({
+      ...makeActiveWorkspace(),
+      mine: [returned],
+    });
+    mockDrafts.mockReturnValue([draft]);
+    const links: ReadonlyMap<string, DraftSubmissionLink> = new Map([
+      [
+        draft.header.id,
+        {
+          draftId: draft.header.id,
+          submissionId: "sub-ret",
+          submissionKey: "k",
+          submittedAt: "2026-12-10T10:00:00.000Z",
+          revision: 1,
+        },
+      ],
+    ]);
+    mockLinks.mockReturnValue(links);
+    const { invoice } = buildSubmissionPayload(draft.state.global, []);
+    mockRunCommand.mockResolvedValue({
+      ok: true,
+      data: {
+        workspace: mockWorkspace()!,
+        submission: {
+          ...returned,
+          documentId: "doc",
+          payments: [],
+          history: [],
+          evidence: [],
+          invoice: {
+            ...invoice,
+            totalPriceTaxExcl: 500,
+            totalPriceTaxIncl: 500,
+          },
+        },
+      },
+    });
+
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    const rows = mounted.container.findAll(
+      (el) => el.tagName === "BUTTON" && el.textContent.includes("INV-RET"),
+    );
+    // One row: the submission, not a second "Draft" row.
+    expect(rows).toHaveLength(1);
+
+    await act(async () => {
+      rows[0]?.click();
+      await Promise.resolve();
+    });
+    const correct = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" && el.textContent === "Open draft to correct",
+    );
+    expect(correct).not.toBeNull();
+    await act(async () => {
+      correct?.click();
+      await Promise.resolve();
+    });
+
+    expect(mockCreateDraft).not.toHaveBeenCalled();
+    const text = mounted.container.textContent;
+    expect(text).toContain("Private draft editor");
+    expect(text).toContain("returned by Rita Reviewer");
+    expect(text).toContain("Fix the hours");
   });
 
   it("shows a neutral 'not available to you' screen on FORBIDDEN getSubmission and preserves Decided by you tab on Back (H1, M4)", async () => {

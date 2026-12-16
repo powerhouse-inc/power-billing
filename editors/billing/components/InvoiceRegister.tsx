@@ -384,6 +384,12 @@ export function InvoiceRegister({
                 submission?.closureReason,
               );
               const showReviewMeta = isReviewQueue && isCorrection;
+              // A private draft whose invoice was returned is shown as
+              // Returned until its correction is submitted (ADR 0007 §2).
+              const draftReturned =
+                item.kind === "draft" &&
+                item.needsWork &&
+                item.linkedSubmission?.status === "REJECTED";
 
               return (
                 <tr key={item.key}>
@@ -394,7 +400,7 @@ export function InvoiceRegister({
                       onClick={() => onOpen(item)}
                       aria-label={
                         item.isPrivate
-                          ? `Open ${item.invoiceNo} (private draft)`
+                          ? `Open ${item.invoiceNo} (private draft${draftReturned ? ", returned" : ""})`
                           : showReviewMeta
                             ? `Open ${item.invoiceNo} (Correction, round ${round}${returned?.byYou ? ", returned by you" : ""})`
                             : `Open ${item.invoiceNo}`
@@ -452,7 +458,7 @@ export function InvoiceRegister({
                   </td>
                   <td>
                     <Status
-                      value={item.status}
+                      value={draftReturned ? "REJECTED" : item.status}
                       finalRejection={isFinalRejection(item)}
                     />
                     {closureReasonLabel ? (
@@ -560,6 +566,13 @@ export function InvoiceRegister({
                       finalRejection={isFinalRejection(linked)}
                     />
                   ) : null}
+                  <Button
+                    kind="quiet"
+                    onClick={() => onOpen(draft)}
+                    aria-label={`Open draft ${draft.invoiceNo}`}
+                  >
+                    Open draft
+                  </Button>
                   {draft.linkedSubmissionId && onOpenSubmission ? (
                     <Button
                       onClick={() =>

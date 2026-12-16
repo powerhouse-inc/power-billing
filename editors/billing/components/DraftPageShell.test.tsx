@@ -1,3 +1,4 @@
+import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import type { SubmissionSummary } from "../../../billing/protocol.js";
@@ -116,6 +117,73 @@ describe("DraftPageShell (closed private space title & returner name)", () => {
     expect(text).toContain("INV-042");
     expect(text).toContain("returned by Fiona Reviewer");
     expect(text).toContain("Hours should match the timesheet.");
+  });
+
+  it("reopens a draft whose invoice was returned as Returned, with reason, returner and the correction pre-selected (ADR 0007 §2, ticket 21)", async () => {
+    const doc = createInvoiceDocument({
+      global: { invoiceNo: "INV-042", currency: "USD" },
+    });
+    const onOpenSubmission = vi.fn();
+    const returned: SubmissionSummary = {
+      ...makeReturnedSubmission(),
+      rejection: {
+        reason: "Hours should match the timesheet.",
+        final: false,
+        by: "0x4444444444444444444444444444444444444444",
+        byName: "Rita Reviewer",
+      },
+    };
+
+    mounted = mountReact(
+      <DraftPageShell
+        draftId={doc.header.id}
+        draftDoc={doc}
+        draftLocationLabel="This device"
+        organizationName="Powerhouse"
+        endpointUrl="https://org.example/graphql/billing-api"
+        canSubmitToOrg={true}
+        linkedSubmission={{
+          draftId: doc.header.id,
+          submissionId: "sub-ret-1",
+          submissionKey: "sub-key-1",
+          submittedAt: "2026-12-14T10:00:00.000Z",
+          revision: 1,
+        }}
+        rejectedSubmissions={[returned]}
+        onBack={vi.fn()}
+        onOpenSubmission={onOpenSubmission}
+        onSubmitDraft={vi.fn(() => Promise.resolve())}
+      />,
+    );
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("Returned");
+    expect(text).toContain("returned by Rita Reviewer");
+    expect(text).toContain("Hours should match the timesheet.");
+    // Not the "already submitted" notice of a live submission.
+    expect(text).not.toContain("This draft was submitted on");
+
+    mounted.container
+      .findOne(
+        (el) =>
+          el.tagName === "BUTTON" &&
+          el.textContent.includes("View returned invoice"),
+      )
+      ?.click();
+    expect(onOpenSubmission).toHaveBeenCalledWith("sub-ret-1");
+
+    await act(async () => {
+      mounted?.container
+        .findOne(
+          (el) =>
+            el.tagName === "BUTTON" &&
+            el.textContent.includes("Review submission"),
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    // The dialog submits a correction of the returned invoice.
+    expect(mounted.container.textContent).toContain("Resubmit correction");
   });
 
   it("uses sentence-cased 'Stays on this device' and 'View published invoice' copy (issue 8)", () => {

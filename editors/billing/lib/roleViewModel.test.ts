@@ -7,11 +7,16 @@ import type {
   Workspace,
   WorkspacePhase,
 } from "../../../billing/protocol.js";
+import { answerBillingQuestion } from "../components/BillingAssistant.js";
+import type { DraftSubmissionLink } from "../types.js";
 import { buildSubmissionPayload, computeSubmissionKey } from "./draftLinks.js";
 import {
   buildWorkspaceCollections,
   deriveRoleViewModel,
   draftToBillingEntry,
+  findDraftForSubmission,
+  findReturnedSubmission,
+  formatReturner,
   getEntriesForPage,
   getSubmissionActions,
   isDraftEntry,
@@ -856,5 +861,148 @@ describe("submitted drafts leave the To submit count", () => {
     expect(toSubmit).toHaveLength(1);
     expect(cardEntries).toHaveLength(1);
     expect(toSubmit[0].invoiceNo).toBe("INV-NEW");
+  });
+});
+
+describe("a submitted private draft is shown once, as its submission (C5, D3, ticket 21)", () => {
+  const link = (
+    draftId: string,
+    submissionId: string,
+  ): DraftSubmissionLink => ({
+    draftId,
+    submissionId,
+    submissionKey: `k-${submissionId}`,
+    submittedAt: "2026-12-15T10:00:00.000Z",
+    revision: 1,
+  });
+
+  function setup() {
+    const sent = createInvoiceDocument({
+      global: { invoiceNo: "INV-SENT", currency: "USD" },
+    });
+    const returned = createInvoiceDocument({
+      global: { invoiceNo: "INV-RET", currency: "USD" },
+    });
+    const fresh = createInvoiceDocument({
+      global: { invoiceNo: "INV-NEW", currency: "USD" },
+    });
+    const workspace = makeWorkspace({
+      phase: "active",
+      roles: ["contributor"],
+      mine: [
+        makeSubmission({ id: "sub-sent", invoiceNo: "INV-SENT" }),
+        makeSubmission({
+          id: "sub-ret",
+          invoiceNo: "INV-RET",
+          status: "REJECTED",
+          rejection: { reason: "Fix hours", final: false },
+        }),
+      ],
+    });
+    return buildWorkspaceCollections({
+      workspace,
+      viewModel: deriveRoleViewModel(workspace),
+      drafts: [sent, returned, fresh],
+      locations: {},
+      draftLinks: new Map([
+        [sent.header.id, link(sent.header.id, "sub-sent")],
+        [returned.header.id, link(returned.header.id, "sub-ret")],
+      ]),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "This device",
+    });
+  }
+
+  const rows = (entries: readonly { kind: string; invoiceNo: string }[]) =>
+    entries.map((e) => `${e.kind}:${e.invoiceNo}`).sort();
+
+  it("lists each invoice once on My invoices and in search", () => {
+    const collections = setup();
+    const expected = [
+      "draft:INV-NEW",
+      "submission:INV-RET",
+      "submission:INV-SENT",
+    ];
+    expect(rows(getEntriesForPage("My invoices", collections))).toEqual(
+      expected,
+    );
+    expect(rows(collections.allVisibleEntries)).toEqual(expected);
+  });
+
+  it("keeps every private draft on the Drafts page", () => {
+    const collections = setup();
+    expect(rows(getEntriesForPage("Drafts", collections))).toEqual([
+      "draft:INV-NEW",
+      "draft:INV-RET",
+      "draft:INV-SENT",
+    ]);
+    // The returned draft still needs work.
+    expect(collections.counts.Drafts).toBe(2);
+  });
+
+  it("does not count a submitted draft as a draft in the agent", () => {
+    const collections = setup();
+    const reply = answerBillingQuestion(
+      "Which invoices are drafts?",
+      collections.allVisibleEntries,
+      false,
+    );
+    expect(reply.entryKeys).toHaveLength(1);
+  });
+});
+
+describe("returned draft helpers (ADR 0007 §2, ticket 21)", () => {
+  const returned = makeSubmission({
+    id: "sub-ret",
+    status: "REJECTED",
+    rejection: {
+      reason: "Fix hours",
+      final: false,
+      by: JEROEN,
+      byName: "Rita Reviewer",
+    },
+  });
+
+  it("finds the returned submission a draft is linked to", () => {
+    expect(findReturnedSubmission("sub-ret", [returned])).toBe(returned);
+    expect(findReturnedSubmission(null, [returned])).toBeNull();
+    expect(findReturnedSubmission("other", [returned])).toBeNull();
+    expect(
+      findReturnedSubmission("sub-ret", [
+        { ...returned, replacedBy: "sub-next" },
+      ]),
+    ).toBeNull();
+    expect(
+      findReturnedSubmission("sub-ret", [
+        { ...returned, rejection: { reason: "No", final: true } },
+      ]),
+    ).toBeNull();
+  });
+
+  it("names who returned it, else their short address", () => {
+    expect(formatReturner(returned.rejection)).toBe("Rita Reviewer");
+    expect(
+      formatReturner({ reason: "x", final: false, by: JEROEN, byName: null }),
+    ).toBe("0x22222…22222");
+    expect(formatReturner({ reason: "x", final: false })).toBeNull();
+    expect(formatReturner(null)).toBeNull();
+  });
+
+  it("finds the private draft a submission came from", () => {
+    const links = new Map<string, DraftSubmissionLink>([
+      [
+        "draft-a",
+        {
+          draftId: "draft-a",
+          submissionId: "sub-ret",
+          submissionKey: "k",
+          submittedAt: "2026-12-15T10:00:00.000Z",
+          revision: 2,
+        },
+      ],
+    ]);
+    expect(findDraftForSubmission(links, "sub-ret")).toBe("draft-a");
+    expect(findDraftForSubmission(links, "sub-other")).toBeNull();
   });
 });

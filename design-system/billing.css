@@ -920,6 +920,10 @@
   margin-left: auto;
 }
 
+.billing .bl-submitted-list li > button + button {
+  margin-left: 0;
+}
+
 .billing .bl-toolbar .ba-status,
 .billing .bl-toolbar .bl-sort select {
   width: auto;

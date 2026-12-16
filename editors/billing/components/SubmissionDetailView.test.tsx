@@ -771,6 +771,56 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
     expect(button(mounted, "Create corrected draft")).toBeNull();
   });
 
+  it("offers to reopen the linked private draft for a returned invoice, passing who returned it (ADR 0007 §2, ticket 21)", () => {
+    const onStartCorrectionDraft = vi.fn();
+    const returnedDetail: SubmissionDetail = {
+      ...makeDetail(),
+      status: "REJECTED",
+      rejection: { reason: "Fix the hours.", final: false },
+      history: [
+        {
+          at: "2026-12-16T03:00:00.000Z",
+          actor: FIONA,
+          actorName: "Rosa",
+          action: "REJECTED",
+          kind: "REJECTED",
+          detail: "Fix the hours.",
+          status: "REJECTED",
+          final: false,
+        },
+      ],
+    };
+    const render = (hasLinkedDraft: boolean) => (
+      <SubmissionDetailView
+        detail={returnedDetail}
+        organizationName="Acme Operations"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={ALICE}
+        meRoles={["contributor"]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={vi.fn(() => Promise.resolve())}
+        onStartCorrectionDraft={onStartCorrectionDraft}
+        hasLinkedDraft={hasLinkedDraft}
+      />
+    );
+
+    mounted = mountReact(render(true));
+    expect(button(mounted, "Create corrected draft")).toBeNull();
+    act(() => {
+      button(mounted as MountedTree, "Open draft to correct")?.click();
+    });
+    expect(onStartCorrectionDraft).toHaveBeenCalledWith(
+      returnedDetail.id,
+      "Rosa",
+    );
+
+    // No private draft for it on this device: a new one is made.
+    mounted.rerender(render(false));
+    expect(button(mounted, "Open draft to correct")).toBeNull();
+    expect(button(mounted, "Create corrected draft")).not.toBeNull();
+  });
+
   it("formats Activity Pay after timestamps consistently with no raw ISO strings (issue 5)", () => {
     const detail: SubmissionDetail = {
       ...makeDetail(),

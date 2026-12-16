@@ -456,6 +456,71 @@ describe("InvoiceRegister Drafts groups", () => {
     expect(onOpenSubmission).toHaveBeenCalledWith("sub-live");
   });
 
+  it("opens the private draft from the Submitted group and shows a returned draft as Returned (D11, ticket 21)", () => {
+    const mkDraft = (no: string, linked: SubmissionSummary | null) =>
+      draftToBillingEntry({
+        doc: createInvoiceDocument({
+          global: { invoiceNo: no, currency: "USD" },
+        }),
+        address: ALICE,
+        displayName: "Alice",
+        sourceLabel: "This device",
+        linkedSubmissionId: linked?.id ?? null,
+        mine: linked ? [linked] : [],
+      });
+    const sent = mkDraft(
+      "INV-SENT",
+      makeSummary({ id: "sub-live", status: "ISSUED" }),
+    );
+    const returned = mkDraft(
+      "INV-RET",
+      makeSummary({
+        id: "sub-ret",
+        invoiceNo: "INV-RET",
+        status: "REJECTED",
+        rejection: { reason: "Fix hours", final: false },
+      }),
+    );
+    const onOpen = vi.fn();
+
+    mounted = mountReact(
+      <InvoiceRegister
+        page="Drafts"
+        headerNote="Alice"
+        summaryEntries={[sent, returned]}
+        pageEntries={[sent, returned]}
+        isFinancePage={false}
+        showSummary={false}
+        notice=""
+        canCreateDraft={true}
+        onOpen={onOpen}
+        onOpenSubmission={vi.fn()}
+        onCreateDraft={vi.fn()}
+      />,
+    );
+
+    const openDraft = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.getAttribute("aria-label") === "Open draft INV-SENT",
+    );
+    expect(openDraft?.textContent).toBe("Open draft");
+    act(() => {
+      openDraft?.click();
+    });
+    expect(onOpen).toHaveBeenCalledWith(sent);
+
+    const returnedRow = mounted.container.findOne(
+      (el) => el.tagName === "TR" && el.textContent.includes("INV-RET"),
+    );
+    expect(returnedRow?.textContent).toContain(
+      getStageMeta("REJECTED", false)[0],
+    );
+    expect(returnedRow?.textContent).not.toContain(
+      getStageMeta("DRAFT", false)[0],
+    );
+  });
+
   it("marks both Drafts group headings with bl-group-heading when the Submitted group is shown", () => {
     const fresh = draftToBillingEntry({
       doc: createInvoiceDocument({ global: { invoiceNo: "INV-NEW" } }),
