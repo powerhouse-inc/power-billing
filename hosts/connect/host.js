@@ -68,9 +68,10 @@ export default {
     backends: {
       main: { kind: "worker" },
     },
-    // Connect's own default drive stays the plain drive `ph init` declared.
-    // Billing opens from the Switchboard's Billing drive
-    // (hosts/switchboard/host.js), which carries the app and its icon.
-    drives: [{ slug: "powerhouse", name: "billing" }],
+    // Connect's own default drive is a plain "Powerhouse" drive that opens
+    // the generic Drive Explorer. Billing opens from the Switchboard's
+    // Billing drive (hosts/switchboard/host.js), which carries the app and
+    // its icon.
+    drives: [{ slug: "powerhouse", name: "Powerhouse" }],
   },
 };

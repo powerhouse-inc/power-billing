@@ -43,9 +43,9 @@ describe("billing drive icon", () => {
 
   it("leaves Connect's own default drive a plain drive", () => {
     // Billing opens from the Switchboard's Billing drive; Connect's local
-    // default drive is the one `ph init` declared, with no app or icon.
+    // default drive is a plain "Powerhouse" drive with no app or icon.
     expect(connectHost.reactor.drives).toEqual([
-      { slug: "powerhouse", name: "billing" },
+      { slug: "powerhouse", name: "Powerhouse" },
     ]);
   });
 });
