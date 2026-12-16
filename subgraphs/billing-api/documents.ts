@@ -165,6 +165,19 @@ export interface BillingDocuments {
   ): Promise<InvoiceState>;
 
   /**
+   * What became of these invoice actions, by action id, read from the
+   * invoice's stored operations on branch `main` (14 M1): `applied`, or
+   * `refused` when the operation was stored with a reducer error or an
+   * authorization denial. An action id with no operation is left out: its
+   * job has not run, and may still.
+   */
+  invoiceActionOutcomes(
+    documentId: string,
+    actionIds: readonly string[],
+    request: BillingRequest,
+  ): Promise<Map<string, "applied" | "refused">>;
+
+  /**
    * Makes the document's billing-managed READ rows (`grantedBy` in
    * `granter.managed`) exactly `readers` (07e), revoking first. Never grants
    * WRITE or ADMIN and leaves another granter's row as it finds it right
@@ -218,6 +231,14 @@ export interface BillingDocuments {
     address: string,
     signal?: AbortSignal,
   ): Promise<{ status: string }>;
+
+  /**
+   * Whether `address` may read the app drive by the host's own rules (its
+   * policy, protection, grants and listed admins), as `assertCanRead` decides
+   * for a caller. A host read, so it also runs outside a request (the
+   * sweep). Host READ on invoices follows it (14 L6).
+   */
+  canReadDrive(appDriveId: string, address: string): Promise<boolean>;
 
   /** Ids of the documents under a ledger drive (`child` edges), for the orphan check (07e). */
   listLedger(ledgerDriveId: string): Promise<string[]>;
@@ -542,6 +563,11 @@ export type SwitchboardDocumentsDeps = {
    * service skips protection instead of failing closed (07c review M1).
    */
   requireProtection: boolean;
+  /**
+   * The host's read decision for `address` on the app drive
+   * (IAuthorizationService.canRead), outside any request (14 L6).
+   */
+  canReadDrive: (appDriveId: string, address: string) => Promise<boolean>;
 };
 
 const NO_CHANGE = (): ReaderChange => ({
@@ -741,6 +767,39 @@ export function createSwitchboardDocuments(
       return document.state.global;
     },
 
+    async invoiceActionOutcomes(documentId, actionIds, request) {
+      // IReactorReadClient.getOperations, as readDirectoryOperations reads:
+      // an operation keeps its action, id included (reactor signAction keeps
+      // `action.id`), and a refused one is stored with `error` or
+      // `deniedReason` (ph-cli docs 03-documents-and-drives/01, "Job stages").
+      const wanted = new Set(actionIds);
+      const found = new Map<string, "applied" | "refused">();
+      if (wanted.size === 0) return found;
+      const read = deps.clientsOf(request).read;
+      const view = { branch: "main", scopes: ["global"] };
+      let paging = { cursor: "0", limit: 500 };
+      for (;;) {
+        const page = await read.getOperations(
+          documentId,
+          view,
+          undefined,
+          paging,
+        );
+        for (const operation of page.results) {
+          if (!wanted.has(operation.action.id)) continue;
+          const refused =
+            operation.error !== undefined ||
+            operation.deniedReason !== undefined;
+          // A refused copy never undoes an applied one.
+          if (found.get(operation.action.id) !== "applied") {
+            found.set(operation.action.id, refused ? "refused" : "applied");
+          }
+        }
+        if (!page.nextCursor) return found;
+        paging = { cursor: page.nextCursor, limit: page.options.limit };
+      }
+    },
+
     async setReaders(documentId, readers, granter) {
       const permissions = permissionsOrThrow();
       if (!permissions) return NO_CHANGE();
@@ -793,6 +852,10 @@ export function createSwitchboardDocuments(
 
     listAppDrives() {
       return indexedAppDrives(deps.relationalDb);
+    },
+
+    canReadDrive(appDriveId, address) {
+      return deps.canReadDrive(appDriveId, address);
     },
   };
 }

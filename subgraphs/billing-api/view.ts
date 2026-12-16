@@ -25,6 +25,7 @@ import type { WorkspaceState } from "./documents.js";
 import type { InvoiceState } from "./invoice.js";
 
 export type SubmissionRecord = WorkspaceState["submissions"][number];
+type TransitionAction = NonNullable<SubmissionRecord["pending"]>["action"];
 
 export const PAYMENT_QUEUE: readonly SubmissionStatus[] = [
   "ACCEPTED",
@@ -152,6 +153,37 @@ const approvedByViewer = (viewer: Viewer, s: SubmissionRecord) =>
       event.actor.toLowerCase() === viewer.address,
   );
 
+/** The command that takes each decision (TRANSITION_RULES, both lists). */
+const COMMAND_OF: Readonly<
+  Record<TransitionAction, SubmissionAction | PaymentProblemAction>
+> = {
+  ACCEPT: "accept",
+  REJECT: "reject",
+  SCHEDULE: "schedulePayment",
+  RECORD: "recordPayment",
+  ISSUE: "reportPaymentIssue",
+  PAY_AGAIN: "payAgain",
+  CLOSE: "closePayment",
+  CONFIRM: "confirmReceipt",
+  REPORT_ISSUE: "reportPaymentIssue",
+};
+
+/**
+ * While a failed decision is unsettled, BEGIN_TRANSITION admits only its
+ * actor taking the same decision again (14 M1): everyone else is offered
+ * nothing on the record.
+ */
+function whileFailed<T extends SubmissionAction | PaymentProblemAction>(
+  viewer: Viewer,
+  s: SubmissionRecord,
+  offered: T[],
+): T[] {
+  const held = s.failed;
+  if (!held) return offered;
+  if (held.actor.toLowerCase() !== viewer.address) return [];
+  return offered.filter((command) => command === COMMAND_OF[held.action]);
+}
+
 export function actions(
   viewer: Viewer,
   s: SubmissionRecord,
@@ -170,7 +202,7 @@ export function actions(
       out.push("reportPaymentIssue");
   }
   if (mine && s.status === "PAYMENTSENT") out.push("confirmReceipt");
-  return out;
+  return whileFailed(viewer, s, out);
 }
 
 /** The payment-problem commands (ADR 0004), listed apart from `can`. */
@@ -182,7 +214,7 @@ export function problemActions(
   if (!published(s) || s.replacedBy !== null || s.pending !== null) return out;
   if (own(viewer, s)) {
     if (s.status === "PAYMENTSENT") out.push("reportPaymentIssue");
-    return out;
+    return whileFailed(viewer, s, out);
   }
   if (!has(viewer, "payments") || approvedByViewer(viewer, s)) return out;
   if (s.status === "PAYMENTISSUE" || s.status === "PAYMENTCLOSED")
@@ -193,7 +225,7 @@ export function problemActions(
     s.status === "PAYMENTISSUE"
   )
     out.push("closePayment");
-  return out;
+  return whileFailed(viewer, s, out);
 }
 
 const nameOf = (members: readonly Member[], address: string) =>

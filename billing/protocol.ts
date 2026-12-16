@@ -75,7 +75,7 @@ const LEGAL_ENTITY_FIELDS = `
   country
   paymentRouting {
     bank { ${BANK_FIELDS} intermediaryBank { ${BANK_FIELDS} } }
-    wallet { rpc chainName chainId address }
+    wallet { chainName chainId address }
   }
 `;
 const TAG_FIELDS = `dimension value label`;
@@ -263,7 +263,8 @@ const LEGAL_ENTITY_INPUT = {
   country: true,
   paymentRouting: {
     bank: { ...BANK_INPUT, intermediaryBank: BANK_INPUT },
-    wallet: { rpc: true, chainName: true, chainId: true, address: true },
+    // No `rpc`: the URL often carries the contributor's API key (14 M3).
+    wallet: { chainName: true, chainId: true, address: true },
   },
 } as const;
 const TAG_INPUT = { dimension: true, value: true, label: true } as const;
@@ -590,7 +591,9 @@ export type SubmissionStatus = InvoiceStatus;
 /**
  * Allow-listed invoice fields a contributor publishes. Anything else on the
  * private invoice (notes, exported data, private tags, payments, rejections,
- * status, unselected attachments, the wallet `rpc` URL) is dropped. Text is
+ * status, unselected attachments, the wallet `rpc` URL) is dropped; the wallet
+ * `rpc` URL is not part of the protocol at all, so the client never sends it
+ * and the typed schema refuses it (14 M3). Text is
  * NFKC-normalized with zero-width, bidi and control characters removed; a
  * wallet `address`, when given, must be a 0x wallet. Attachment refs inside
  * `lineItems[].receipts`, `baseInvoice` and `timeTrackingReport` are kept
@@ -602,13 +605,32 @@ export type InvoiceSnapshot = {
   dateIssued?: string | null;
   dateDue?: string | null;
   dateDelivered?: string | null;
-  issuer: LegalEntity;
-  payer: LegalEntity;
+  issuer: Party;
+  payer: Party;
   currency: string;
   lineItems: InvoiceLineItem[];
   invoiceTags?: InvoiceTag[];
   baseInvoice?: string | null;
   timeTrackingReport?: string | null;
+};
+
+type PaymentRouting = NonNullable<LegalEntity["paymentRouting"]>;
+
+/**
+ * An invoice party as submitted and shown: the invoice model's legal entity
+ * with a wallet that has no `rpc` URL, which often carries the contributor's
+ * API key and which the organization never needs (14 M3).
+ */
+export type Party = Omit<LegalEntity, "paymentRouting"> & {
+  paymentRouting:
+    | (Omit<PaymentRouting, "wallet"> & {
+        wallet:
+          | Omit<NonNullable<PaymentRouting["wallet"]>, "rpc">
+          | null
+          | undefined;
+      })
+    | null
+    | undefined;
 };
 
 export type EvidenceKind = "baseInvoice" | "timeTrackingReport" | "receipt";

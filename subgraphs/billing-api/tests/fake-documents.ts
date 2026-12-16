@@ -67,13 +67,15 @@ type InvoiceDocument = ReturnType<typeof Invoice.utils.createDocument>;
  * `{ refuseAt }` makes action N a reducer error (negative counts from the
  * end) while the rest of the job still runs, as the reactor does, and
  * `apply-later` fails at once but holds the job until
- * `releaseHeldInvoiceJobs()` applies it (a late apply).
+ * `releaseHeldInvoiceJobs()` applies it (a late apply), and `refuse-later`
+ * holds it the same way but the invoice model then refuses its first action.
  */
 export type InvoiceFault =
   | "throw"
   | "throw-after-apply"
   | "refuse"
   | "apply-later"
+  | "refuse-later"
   | { refuseAt: number };
 
 export type FakeGrant = {
@@ -131,6 +133,11 @@ export type FakeBillingDocuments = BillingDocuments & {
   ) => Promise<void>;
   /** The next `dispatchInvoice` fails this way once (then resets to null). */
   invoiceFault: InvoiceFault | null;
+  /**
+   * The host's app-drive READ decision behind `canReadDrive` (14 L6); the
+   * harness points it at the fake host's drive readers. Default: everyone.
+   */
+  driveReaders: (appDriveId: string, address: string) => boolean;
   /** Host permission writes made by `setReaders`, in order ("+addr@doc", "-addr@doc"). */
   permissionWrites: string[];
   /** Host permission row reads, by document id (the sweep's work bound). */
@@ -560,6 +567,7 @@ export function createFakeBillingDocuments(
     indexLag: false,
     refusedQueryWrites: 0,
     invoiceFault: null,
+    driveReaders: () => true,
     permissionWrites: [],
     permissionReads: [],
     failPermissionWrites: null,
@@ -678,9 +686,12 @@ export function createFakeBillingDocuments(
       if (fault === "throw") {
         throw new Error("Injected: the invoice job was lost.");
       }
-      if (fault === "apply-later") {
+      if (fault === "apply-later" || fault === "refuse-later") {
+        const refuseLater = fault === "refuse-later" ? 0 : null;
         held.push(() =>
-          serialize(documentId, () => applyInvoice(documentId, actions, null)),
+          serialize(documentId, () =>
+            applyInvoice(documentId, actions, refuseLater),
+          ),
         );
         throw new Error("Injected: the invoice job is late.");
       }
@@ -697,6 +708,23 @@ export function createFakeBillingDocuments(
         throw new Error("Injected: the invoice job's answer was lost.");
       }
       return outcomes;
+    },
+
+    invoiceActionOutcomes(documentId, actionIds) {
+      const found = new Map<string, "applied" | "refused">();
+      for (const entry of logs.get(documentId) ?? []) {
+        if (!actionIds.includes(entry.action.id)) continue;
+        if (found.get(entry.action.id) === "applied") continue;
+        found.set(
+          entry.action.id,
+          entry.outcome.kind === "applied" ? "applied" : "refused",
+        );
+      }
+      return Promise.resolve(found);
+    },
+
+    canReadDrive(appDriveId, address) {
+      return Promise.resolve(fake.driveReaders(appDriveId, address));
     },
 
     readInvoice(documentId) {

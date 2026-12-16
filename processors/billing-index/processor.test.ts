@@ -519,6 +519,32 @@ describe("BillingIndex host key and housekeeping", () => {
     expect(await BillingIndex.hostKeyDid(db!)).toBeNull();
   });
 
+  // Final review 14, L5: without the host key's did the index cannot tell K
+  // from a copy of the host key, so it trusts nothing rather than K blindly.
+  it("trusts no key when the host reports none, and says why (14 L5)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const loader = vi.fn(() => Promise.resolve([K.app.key]));
+      const { processor, lookup } = await createIndex({
+        host: null,
+        trusted: loader,
+      });
+      expect(loader).not.toHaveBeenCalled();
+      await processor.onOperations([await bootstrap("ws-1")]);
+      expect(await lookup("app-1")).toEqual({
+        available: false,
+        reason: "SIGNER_MISSING",
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toContain("(HOST_KEY_UNKNOWN)");
+      // Once the host reports its key, K counts again without a replay.
+      const withHost = await createIndex({ database: db });
+      expect(await withHost.lookup("app-1")).toEqual(found(candidate("ws-1")));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("never trusts the host did, even when the loader lists it", async () => {
     const { processor, lookup } = await createIndex({
       trusted: () => Promise.resolve([K.app.key, HOST.app.key]),

@@ -650,15 +650,21 @@ describe("Billing Workspace registry: ATTACH, PUBLISH, ABANDON", () => {
 
 describe("Billing Workspace registry: SYNC_STATUS", () => {
   const sync = (
-    status: "DRAFT" | "CANCELLED" | "REJECTED" | "ACCEPTED" | "ISSUED",
+    status:
+      | "DRAFT"
+      | "CANCELLED"
+      | "REJECTED"
+      | "ACCEPTED"
+      | "ISSUED"
+      | "PAYMENTCLOSED",
     id = "sub_1",
   ) => actions.syncStatus({ id, status, actor: ALICE, at: at(30) });
 
   it("repairs the mirror to the invoice document's status", () => {
-    const document = apply(submitted(activeTeam()), sync("ACCEPTED"));
+    const document = apply(submitted(activeTeam()), sync("PAYMENTCLOSED"));
     expectApplied(document);
     expect(record(document)).toMatchObject({
-      status: "ACCEPTED",
+      status: "PAYMENTCLOSED",
       updatedAt: at(30),
     });
   });
@@ -703,12 +709,23 @@ describe("Billing Workspace registry: SYNC_STATUS", () => {
     );
   });
 
-  it("refuses REJECTED unless the record already holds a rejection", () => {
+  // 14 M1: ACCEPTED and REJECTED are decisions; only a COMPLETE or a
+  // SETTLE_LATE_TRANSITION, with the decision's own actor, records them.
+  it("refuses ACCEPTED and REJECTED, even when the record holds a rejection", () => {
     const document = submitted(activeTeam());
+    expectRefused(apply(document, sync("ACCEPTED")), "INVALID_INPUT", "status");
     expectRefused(apply(document, sync("REJECTED")), "INVALID_INPUT", "status");
     const returned = decide(document, "REJECT", BOB, "ISSUED", {
       rejection: RETURN,
     });
+    const reinstated = structuredClone(returned);
+    reinstated.state.global.submissions[0].status = "ISSUED";
+    expectRefused(
+      apply(reinstated, sync("REJECTED")),
+      "INVALID_INPUT",
+      "status",
+    );
+    // The mirror already there is still a no-op.
     const synced = apply(returned, sync("REJECTED"));
     expectApplied(synced);
     expect(record(synced)?.status).toBe("REJECTED");

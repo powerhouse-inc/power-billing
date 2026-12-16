@@ -370,7 +370,12 @@ describe("Billing Workspace transitions: COMPLETE_TRANSITION", () => {
     );
 
   it("FAILED clears the pending decision without an event or a status change", () => {
-    const document = apply(pending(), complete("t-1", { outcome: "FAILED" }));
+    // Refused by the invoice model, so nothing waits (an unsettled FAILED
+    // holds the record: "a job that applied after FAILED" below, 14 M1).
+    const document = apply(
+      pending(),
+      complete("t-1", { outcome: "FAILED", refused: true }),
+    );
     expectApplied(document);
     expect(record(document)).toMatchObject({ status: "ISSUED", pending: null });
     expect(record(document)?.events).toHaveLength(1);
@@ -552,11 +557,15 @@ describe("Billing Workspace transitions: a job that applied after FAILED (07e re
   ) =>
     apply(
       document,
-      begin(action, actor, "ISSUED", { transitionId: "t-1", at: at(20) }),
+      begin(action, actor, "ISSUED", {
+        transitionId: "t-1",
+        at: at(20),
+        invoiceActionId: "inv-1",
+      }),
       complete("t-1", { outcome: "FAILED" }),
     );
 
-  it("FAILED keeps the decision with its actor; the next BEGIN drops it", () => {
+  it("FAILED keeps the decision with its actor and its invoice job", () => {
     const document = failed();
     expectApplied(document);
     expect(record(document)).toMatchObject({
@@ -567,14 +576,125 @@ describe("Billing Workspace transitions: a job that applied after FAILED (07e re
         action: "ACCEPT",
         actor: BOB,
         at: at(20),
+        invoiceActionIds: ["inv-1"],
       },
     });
-    const again = apply(
-      document,
-      begin("ACCEPT", DAVE, "ISSUED", { transitionId: "t-2" }),
+  });
+
+  // 14 M1: a newer BEGIN no longer drops the failed decision, so its job,
+  // landing later, is still recorded as that decision with its own actor.
+  it("refuses another decision while a failed one is unsettled", () => {
+    const document = failed();
+    expectRefused(
+      apply(document, begin("ACCEPT", DAVE, "ISSUED", { transitionId: "t-2" })),
+      "INVALID_STATE",
     );
-    expectApplied(again);
-    expect(record(again)?.failed).toBeNull();
+    expectRefused(
+      apply(document, begin("REJECT", BOB, "ISSUED", { transitionId: "t-2" })),
+      "INVALID_STATE",
+    );
+    expect(record(document)?.failed?.transitionId).toBe("t-1");
+  });
+
+  it("lets the same actor retry the same decision, and keeps the failed one until it is settled", () => {
+    const retried = apply(
+      failed(),
+      begin("ACCEPT", BOB, "ISSUED", {
+        transitionId: "t-2",
+        invoiceActionId: "inv-2",
+      }),
+    );
+    expectApplied(retried);
+    expect(record(retried)?.failed?.transitionId).toBe("t-1");
+    // The retry fails too: both jobs are kept on the failed decision.
+    const twice = apply(retried, complete("t-2", { outcome: "FAILED" }));
+    expectApplied(twice);
+    expect(record(twice)?.failed).toMatchObject({
+      transitionId: "t-1",
+      actor: BOB,
+      invoiceActionIds: ["inv-1", "inv-2"],
+    });
+    // The retry applies: the failed decision is the same one, now recorded.
+    const done = apply(retried, complete("t-2", { payAfter: at(60) }));
+    expectApplied(done);
+    expect(record(done)).toMatchObject({ status: "ACCEPTED", failed: null });
+    expect(record(done)?.events.at(-1)).toMatchObject({
+      action: "ACCEPTED",
+      actor: BOB,
+    });
+  });
+
+  it("a refused retry keeps the failed decision as it was", () => {
+    const document = apply(
+      failed(),
+      begin("ACCEPT", BOB, "ISSUED", {
+        transitionId: "t-2",
+        invoiceActionId: "inv-2",
+      }),
+      complete("t-2", { outcome: "FAILED", refused: true }),
+    );
+    expectApplied(document);
+    expect(record(document)?.failed).toMatchObject({
+      transitionId: "t-1",
+      invoiceActionIds: ["inv-1"],
+    });
+  });
+
+  it("a FAILED the invoice model refused keeps nothing, and another decision may begin", () => {
+    const document = apply(
+      submitted(activeTeam()),
+      begin("ACCEPT", BOB, "ISSUED", {
+        transitionId: "t-1",
+        invoiceActionId: "inv-1",
+      }),
+      complete("t-1", { outcome: "FAILED", refused: true }),
+    );
+    expectApplied(document);
+    expect(record(document)).toMatchObject({ pending: null, failed: null });
+    expectApplied(
+      apply(document, begin("REJECT", DAVE, "ISSUED", { transitionId: "t-2" })),
+    );
+  });
+
+  it("DISMISS_FAILED_TRANSITION clears a failed decision whose jobs were refused, and nothing else", () => {
+    const dismiss = (transitionId: string, id = "sub_1") =>
+      actions.dismissFailedTransition({
+        id,
+        transitionId,
+        actor: ADMIN,
+        at: at(40),
+      });
+    expectRefused(apply(failed(), dismiss("t-1", "sub_404")), "NOT_FOUND");
+    expectRefused(apply(failed(), dismiss("t-2")), "INVALID_STATE");
+    expectRefused(
+      apply(submitted(activeTeam()), dismiss("t-1")),
+      "INVALID_STATE",
+    );
+    const retrying = apply(
+      failed(),
+      begin("ACCEPT", BOB, "ISSUED", { transitionId: "t-2" }),
+    );
+    expectRefused(apply(retrying, dismiss("t-1")), "INVALID_STATE");
+    const document = apply(failed(), dismiss("t-1"));
+    expectApplied(document);
+    expect(record(document)).toMatchObject({
+      status: "ISSUED",
+      failed: null,
+      updatedAt: at(40),
+    });
+    expect(record(document)?.events.at(-1)?.action).toBe("SUBMITTED");
+    expectApplied(
+      apply(document, begin("REJECT", DAVE, "ISSUED", { transitionId: "t-3" })),
+    );
+    // A retired organization changes nothing.
+    expectRefused(
+      apply(
+        failed(),
+        actions.retireWorkspace({ reason: "x", actor: ADMIN, at: at(30) }),
+        dismiss("t-1"),
+      ),
+      "INVALID_STATE",
+    );
   });
 
   it("a late ACCEPT is recorded as the original decision: approver, pay-after and event", () => {
@@ -696,15 +816,17 @@ describe("Billing Workspace transitions: a job that applied after FAILED (07e re
     );
   });
 
-  it("SYNC_STATUS refuses the late decision's status and clears it on any other", () => {
+  it("SYNC_STATUS refuses while a failed decision is unsettled, whatever the status", () => {
     const sync = (status: "ACCEPTED" | "PAYMENTCLOSED") =>
       actions.syncStatus({ id: "sub_1", status, actor: ADMIN, at: at(30) });
     expectRefused(apply(failed(), sync("ACCEPTED")), "INVALID_STATE");
+    // invoice v2 permits ACCEPT from PAYMENTCLOSED too (permittedTransitions),
+    // so a late ACCEPT could still apply there: nothing clears it but a settle.
     const elsewhere = apply(failed(), sync("PAYMENTCLOSED"));
-    expectApplied(elsewhere);
+    expectRefused(elsewhere, "INVALID_STATE");
     expect(record(elsewhere)).toMatchObject({
-      status: "PAYMENTCLOSED",
-      failed: null,
+      status: "ISSUED",
+      failed: { transitionId: "t-1" },
     });
   });
 });

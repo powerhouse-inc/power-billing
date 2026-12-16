@@ -224,6 +224,32 @@ describe("errors on the wire", () => {
     expect(errorOf(body).extensions).toEqual({ code: "UNAVAILABLE" });
   });
 
+  it("GraphQL refuses a wallet rpc URL in submit: the input type has no such field (14 M3)", async () => {
+    const t = await activeTeam();
+    const { query, variables } = billingCommandRequest(
+      DRIVE,
+      submitCommand("k:rpc") as Command,
+    );
+    const input = structuredClone(variables.input) as {
+      invoice: { issuer: { paymentRouting: unknown } };
+    };
+    input.invoice.issuer.paymentRouting = {
+      wallet: { rpc: "https://rpc.example/v2/SECRET", chainName: "Base" },
+    };
+    const body = (await execute(
+      t.schema,
+      query,
+      { ...variables, input },
+      as(ALICE),
+    )) as Body;
+    expect(body.errors?.[0].message).toContain('"rpc" is not defined');
+    expect(readBillingResponse(body, "billingSubmit")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT" },
+    });
+    expect(ok(await t.workspace(ALICE)).mine).toEqual([]);
+  });
+
   it("GraphQL refuses an input its type does not declare, before the service runs", async () => {
     const t = await activeTeam();
     const body = (await execute(

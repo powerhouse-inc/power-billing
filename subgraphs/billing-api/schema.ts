@@ -193,8 +193,9 @@ export const BillingApiBank = ph.object("BillingApiBank", {
   },
 });
 
+// No `rpc`: the URL often carries the contributor's API key, and finance
+// needs only the chain and the address (14 M3). GraphQL refuses it in input.
 const walletFields = {
-  rpc: ph.String(),
   chainName: ph.String(),
   chainId: ph.String(),
   address: ph.String(),

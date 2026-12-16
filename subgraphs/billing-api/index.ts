@@ -5,6 +5,7 @@
  * adapts Switchboard's request context and permission checks to it.
  */
 import {
+  createCanonicalDocumentIdResolver,
   Subgraph,
   type Context,
   type SchemaBuilder,
@@ -100,6 +101,15 @@ export class BillingApiSubgraph
           ];
         },
         requireProtection: !allowOpenPolicy,
+        // Host READ on invoices follows the app drive's READ (14 L6): the
+        // host's own decision, with the id resolved the sanctioned way.
+        canReadDrive: async (appDriveId, address) =>
+          this.authorizationService.canRead(
+            await createCanonicalDocumentIdResolver(this.readClient)(
+              appDriveId,
+            ),
+            address,
+          ),
       });
       this.#api = createBillingApi(documents, {
         allowOpenPolicy,

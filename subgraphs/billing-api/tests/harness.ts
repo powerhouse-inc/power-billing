@@ -109,6 +109,8 @@ export const advance = (ms: number) => {
 
 /** Pairs each test DB with its fake document store so `setup(t.db)` simulates a restart. */
 const documentsByDb = new WeakMap<IRelationalDb, FakeBillingDocuments>();
+/** Fake stores whose app-drive READ already follows a setup's host (14 L6). */
+const wiredDriveReaders = new WeakSet<FakeBillingDocuments>();
 
 export function setup(
   db?: IRelationalDb,
@@ -122,6 +124,17 @@ export function setup(
     documentsByDb.set(database, docs);
   }
   const host = fakeHost();
+  // The host decides app-drive READ for the reader sync as for a caller (14
+  // L6). A replica (`setup(t.db)`) shares the first setup's drive grants.
+  if (!wiredDriveReaders.has(docs)) {
+    wiredDriveReaders.add(docs);
+    docs.driveReaders = (drive, address) => {
+      const who = address.toLowerCase();
+      return (
+        host.admins.has(who) || (host.readers.get(drive)?.has(who) ?? false)
+      );
+    };
+  }
   const api = createBillingApi(docs, {
     // The billing signing key K (design 07 A12); a test may pass undefined.
     loadSigner: testBillingSigner,

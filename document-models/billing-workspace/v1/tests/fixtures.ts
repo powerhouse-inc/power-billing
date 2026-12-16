@@ -226,7 +226,12 @@ export const begin = (
   action: TransitionAction,
   actor: string,
   expectStatus: SubmissionStatus,
-  options: { id?: string; transitionId?: string; at?: string } = {},
+  options: {
+    id?: string;
+    transitionId?: string;
+    at?: string;
+    invoiceActionId?: string;
+  } = {},
 ) =>
   actions.beginTransition({
     id: options.id ?? "sub_1",
@@ -235,6 +240,9 @@ export const begin = (
     expectStatus,
     actor,
     at: options.at ?? at(20),
+    ...(options.invoiceActionId
+      ? { invoiceActionId: options.invoiceActionId }
+      : {}),
   });
 
 export const complete = (
@@ -245,6 +253,7 @@ export const complete = (
     payAfter?: string | null;
     rejection?: { reason: string; final: boolean } | null;
     detail?: string | null;
+    refused?: boolean;
     actor?: string;
     at?: string;
   } = {},
@@ -256,6 +265,7 @@ export const complete = (
     payAfter: options.payAfter ?? null,
     rejection: options.rejection ?? null,
     detail: options.detail ?? null,
+    ...(options.refused !== undefined ? { refused: options.refused } : {}),
     actor: options.actor ?? OPERATOR,
     at: options.at ?? at(21),
   });

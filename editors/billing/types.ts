@@ -3,6 +3,7 @@ import type {
   InvoiceState,
 } from "@powerhousedao/invoice/document-models/invoice";
 import type {
+  Party,
   Role,
   SubmissionAction,
   SubmissionDetail,
@@ -82,6 +83,20 @@ export interface DraftSubmissionLink {
   revision: number;
 }
 
+/** A published party as the invoice model types it: no wallet `rpc` (14 M3). */
+function asInvoiceParty(party: Party): InvoiceState["issuer"] {
+  const routing = party.paymentRouting;
+  return {
+    ...party,
+    paymentRouting: routing
+      ? {
+          ...routing,
+          wallet: routing.wallet ? { ...routing.wallet, rpc: null } : null,
+        }
+      : null,
+  };
+}
+
 /**
  * Build a complete InvoiceState from a server SubmissionDetail so it can be
  * rendered with `<PublishedInvoice state={state} />`.
@@ -95,8 +110,8 @@ export function submissionDetailToInvoiceState(
     dateIssued: detail.invoice.dateIssued ?? detail.submittedAt,
     dateDue: detail.invoice.dateDue ?? null,
     dateDelivered: detail.invoice.dateDelivered ?? null,
-    issuer: detail.invoice.issuer,
-    payer: detail.invoice.payer,
+    issuer: asInvoiceParty(detail.invoice.issuer),
+    payer: asInvoiceParty(detail.invoice.payer),
     currency: detail.invoice.currency,
     lineItems: detail.invoice.lineItems,
     totalPriceTaxExcl: detail.invoice.totalPriceTaxExcl,

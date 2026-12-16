@@ -898,10 +898,10 @@ export function createBillingApi(
       case "recordPayment":
         return decide(caller, request, command.submissionId, {
           action: () => "RECORD",
-          build: (_record, _invoice, at) => ({
+          build: (_record, invoice, at) => ({
             change: {
               type: "registerPaymentTx",
-              id: command.paymentId,
+              id: currentPayment(invoice, command.paymentId),
               txRef: command.txRef,
               // Stored payment time is the server's; a payer-supplied time is only a claim.
               timestamp: at,
@@ -918,10 +918,10 @@ export function createBillingApi(
           // Finance reports on a scheduled or sent payment; the owner on a
           // sent one (ADR 0004, 0008).
           action: (own) => (own ? "REPORT_ISSUE" : "ISSUE"),
-          build: () => ({
+          build: (_record, invoice) => ({
             change: {
               type: "reportPaymentIssue",
-              id: command.paymentId,
+              id: currentPayment(invoice, command.paymentId),
               issue: command.issue,
             },
             complete: { detail: command.issue },
@@ -947,7 +947,7 @@ export function createBillingApi(
             return {
               change: {
                 type: "confirmPayment",
-                id: command.paymentId,
+                id: currentPayment(invoice, command.paymentId),
                 amount: command.amount,
               },
               complete: { detail: String(command.amount) },
@@ -1250,6 +1250,22 @@ export function createBillingApi(
     }
   }
 
+  /**
+   * 14 L1: a payment command names the invoice's current payment, the
+   * newest (Pay again adds one; the invoice model would accept any id it
+   * holds), and only while it is unconfirmed. Answers the id.
+   */
+  function currentPayment(invoice: InvoiceState, paymentId: string): string {
+    const current = invoice.payments.at(-1);
+    if (!current || current.id !== paymentId || current.confirmed) {
+      fail(
+        "INVALID_STATE",
+        "This is not the invoice's current payment. Refresh and try again.",
+      );
+    }
+    return paymentId;
+  }
+
   type CompleteFields = {
     payAfter?: string;
     rejection?: { reason: string; final: boolean };
@@ -1267,10 +1283,19 @@ export function createBillingApi(
     ) => { change: Decision; complete: CompleteFields };
   };
 
+  /**
+   * `applied: false` with `refused`: the invoice model refused the action,
+   * so its job can never apply and the record keeps nothing in `failed`
+   * (14 M1). Without it the job may still apply.
+   */
+  type CompleteOutcome =
+    | { applied: true; fields: CompleteFields }
+    | { applied: false; refused?: boolean };
+
   function completeAction(
     id: string,
     transitionId: string,
-    outcome: { applied: true; fields: CompleteFields } | { applied: false },
+    outcome: CompleteOutcome,
     actor: string,
     at: string,
   ): WorkspaceAction {
@@ -1279,7 +1304,11 @@ export function createBillingApi(
       transitionId,
       ...(outcome.applied
         ? { ...outcome.fields, outcome: "APPLIED" as const }
-        : { outcome: "FAILED" as const, detail: null }),
+        : {
+            outcome: "FAILED" as const,
+            detail: null,
+            ...(outcome.refused ? { refused: true } : {}),
+          }),
       actor,
       at,
     });
@@ -1294,7 +1323,7 @@ export function createBillingApi(
     ref: WorkspaceRef,
     id: string,
     transitionId: string,
-    outcome: { applied: true; fields: CompleteFields } | { applied: false },
+    outcome: CompleteOutcome,
     settledTo: SubmissionStatus | null,
     caller: Caller,
     request: BillingRequest,
@@ -1353,6 +1382,21 @@ export function createBillingApi(
       default:
         return { detail: null };
     }
+  }
+
+  /** True when the invoice's operations show every one of these actions refused (14 M1). */
+  async function allRefused(
+    documentId: string | null | undefined,
+    actionIds: readonly string[] | null | undefined,
+    request: BillingRequest,
+  ): Promise<boolean> {
+    if (!documentId || !actionIds || actionIds.length === 0) return false;
+    const outcomes = await documents.invoiceActionOutcomes(
+      documentId,
+      actionIds,
+      request,
+    );
+    return actionIds.every((actionId) => outcomes.get(actionId) === "refused");
   }
 
   /**
@@ -1438,6 +1482,33 @@ export function createBillingApi(
       }
       await reread();
     }
+    // 14 M1: a failed decision holds the record until its job is accounted
+    // for. When the invoice's operations show every job sent for it refused,
+    // it can never apply: dismiss it. A job not found may still run.
+    const held = current.record.failed;
+    if (
+      held &&
+      current.record.pending === null &&
+      current.record.phase === "PUBLISHED" &&
+      !(
+        TRANSITIONS[held.action].to === invoice.status &&
+        current.record.status !== invoice.status
+      ) &&
+      (await allRefused(record.documentId, held.invoiceActionIds, request))
+    ) {
+      const dismiss = BillingWorkspace.actions.dismissFailedTransition({
+        id: record.id,
+        transitionId: held.transitionId,
+        actor: caller.address,
+        at: now().toISOString(),
+      });
+      dryRunWorkspace(current.state, dismiss);
+      assertActionsApplied(
+        await documents.dispatchWorkspace(ref.workspaceId, [dismiss], request),
+        1,
+      );
+      await reread();
+    }
     const mirror = current.record;
     if (
       mirror.pending === null &&
@@ -1446,7 +1517,9 @@ export function createBillingApi(
     ) {
       // A job that applied after its decision completed FAILED is recorded
       // as that decision, with its actor, pay-after and rejection (07e review
-      // H1, M5); any other drift is a plain status sync.
+      // H1, M5); any other drift is a plain status sync, which the reducer
+      // refuses while a failed decision is held and for ACCEPTED and
+      // REJECTED, which only a decision records (14 M1).
       const late = mirror.failed;
       const at = now().toISOString();
       const repair =
@@ -1468,7 +1541,8 @@ export function createBillingApi(
       try {
         dryRunWorkspace(current.state, repair);
       } catch (error) {
-        // E.g. a REJECTED invoice whose decision the record no longer holds.
+        // E.g. an ACCEPTED or REJECTED invoice no decision of the record
+        // accounts for, or drift while a failed decision's job is unknown.
         refused = true;
         reportNeedsRepair(record.id, invoice.status, error);
       }
@@ -1565,6 +1639,15 @@ export function createBillingApi(
         `This submission is ${record.status.toLowerCase()} and cannot change that way.`,
       );
     }
+    // 14 M1: an earlier decision's job may still apply; only its actor may
+    // take the same decision again (BEGIN_TRANSITION refuses anyone else).
+    const held = record.failed;
+    if (held && (held.action !== action || held.actor !== caller.address)) {
+      fail(
+        "UNAVAILABLE",
+        "An earlier decision on this invoice has not been confirmed yet. Try again shortly.",
+      );
+    }
 
     const at = now().toISOString();
     const { change, complete } = step.build(record, invoice, at);
@@ -1577,6 +1660,8 @@ export function createBillingApi(
       expectStatus: record.status,
       actor: caller.address,
       at,
+      // Repair finds this action in the invoice's operations (14 M1).
+      invoiceActionId: invoiceAction.id,
     });
     // BEGIN, an APPLIED COMPLETE and the invoice action are checked on copies
     // first, so a refused decision leaves no operation behind and an applied
@@ -1625,7 +1710,7 @@ export function createBillingApi(
       transitionId,
       outcome.kind === "applied"
         ? { applied: true, fields: complete }
-        : { applied: false },
+        : { applied: false, refused: true },
       outcome.kind === "applied" ? rule.to : null,
       caller,
       request,
@@ -2228,6 +2313,23 @@ export function createBillingApi(
   }
 
   /**
+   * The members the host refuses app-drive READ (14 L6): billing-api serves
+   * them only their own submissions (ADR 0008), so `readersOf` drops them
+   * from everything else. Throws when the host cannot answer.
+   */
+  async function withoutDriveRead(
+    state: WorkspaceState,
+  ): Promise<ReadonlySet<string>> {
+    const appDriveId = state.organization?.appDriveId;
+    if (!appDriveId) return new Set();
+    const addresses = state.members.map((m) => m.address.toLowerCase());
+    const allowed = await Promise.all(
+      addresses.map((address) => documents.canReadDrive(appDriveId, address)),
+    );
+    return new Set(addresses.filter((_, index) => !allowed[index]));
+  }
+
+  /**
    * Makes the host READ rows of the given records' invoice documents (all
    * when `ids` is null) match `readersOf` on a fresh workspace read. Then it
    * reads again and redoes the documents whose readers moved meanwhile, so a
@@ -2255,6 +2357,15 @@ export function createBillingApi(
       totals.removalErrors += 1;
       return totals;
     }
+    let lacking: ReadonlySet<string>;
+    try {
+      lacking = await withoutDriveRead(state);
+    } catch (error) {
+      options.onUnexpected?.(error);
+      totals.errors += 1;
+      totals.removalErrors += 1;
+      return totals;
+    }
     const inScope = (s: SubmissionRecord) =>
       s.documentId != null && (ids === null || ids.includes(s.id));
     /** The readers each record had when it was considered. */
@@ -2262,7 +2373,7 @@ export function createBillingApi(
     const apply = async (records: readonly SubmissionRecord[]) => {
       for (const record of records) {
         const documentId = record.documentId!;
-        const readers = readersOf(state, record);
+        const readers = readersOf(state, record, lacking);
         const key = readers.join(",");
         considered.set(record.id, key);
         if (pass && checkedRecently(documentId, key)) continue;
@@ -2286,6 +2397,7 @@ export function createBillingApi(
     await apply(state.submissions.filter(inScope));
     try {
       state = await documents.readWorkspace(ref.workspaceId, request);
+      lacking = await withoutDriveRead(state);
     } catch (error) {
       options.onUnexpected?.(error);
       totals.errors += 1;
@@ -2295,7 +2407,8 @@ export function createBillingApi(
     await apply(
       state.submissions.filter(
         (s) =>
-          inScope(s) && considered.get(s.id) !== readersOf(state, s).join(","),
+          inScope(s) &&
+          considered.get(s.id) !== readersOf(state, s, lacking).join(","),
       ),
     );
     return totals;
@@ -2325,13 +2438,20 @@ export function createBillingApi(
     }
     const changed: string[] = [];
     let by: ReaderGranter | null = null;
+    let lacking: ReadonlySet<string>;
+    try {
+      lacking = await withoutDriveRead(state);
+    } catch (error) {
+      options.onUnexpected?.(error);
+      return fail("UNAVAILABLE", ACCESS_NOT_REMOVED);
+    }
     for (const record of state.submissions) {
       if (!record.documentId || (ids !== null && !ids.includes(record.id))) {
         continue;
       }
-      const before = readersOf(state, record);
+      const before = readersOf(state, record, lacking);
       const later = findRecord(next.submissions, record.id);
-      const after = later ? readersOf(next, later) : [];
+      const after = later ? readersOf(next, later, lacking) : [];
       if (before.join(",") === after.join(",")) continue;
       changed.push(record.id);
       const keep = before.filter((address) => after.includes(address));

@@ -1640,3 +1640,349 @@ describe("Lows", () => {
     ok(await t.command(FIONA, { type: "payAgain", submissionId: t.id }));
   });
 });
+
+// Final review 14, M1: a newer decision no longer drops a failed one, so a
+// stalled job that lands later is recorded as its own decision, with its
+// own actor, or is shown refused by the invoice's operations.
+describe("14 M1: a late decision is always recorded as itself", () => {
+  const RITA = wallet(8);
+
+  async function withRita(t: Team) {
+    t.host.readers.get(DRIVE)!.add(RITA);
+    await saveTeam(t, [
+      ...TEAM,
+      { address: RITA, name: "Rita Reviewer", roles: ["reviewer"] },
+    ]);
+  }
+
+  /** REVIEWER's decision whose job is held, then completed FAILED once stale. */
+  async function stalled(
+    command: Record<string, unknown> = { type: "accept" },
+    fault: "apply-later" | "refuse-later" | "throw" = "apply-later",
+    options: { onUnexpected?: (error: unknown) => void } = {},
+  ) {
+    const t = await activeTeam(undefined, DRIVE, options);
+    const out = ok(await t.command(ALICE, submitCommand("draft-a:1")));
+    const id = out.submission!.id;
+    const documentId = out.submission!.documentId!;
+    await withRita(t);
+    t.documents.invoiceFault = fault;
+    expect(
+      code(await t.command(REVIEWER, { ...command, submissionId: id })),
+    ).toBe("UNAVAILABLE");
+    advance(STALE);
+    // The owner's refused command settles the stale decision as FAILED.
+    expect(
+      code(
+        await t.command(ALICE, {
+          type: "confirmReceipt",
+          submissionId: id,
+          paymentId: "p",
+          amount: 5000,
+        }),
+      ),
+    ).toBe("INVALID_STATE");
+    return { ...t, id, documentId };
+  }
+
+  it("BEGIN names the invoice action it sends", async () => {
+    const t = await submitted();
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    const sent = t.documents
+      .operationLog(t.documentId)
+      .find((entry) => entry.action.type === "ACCEPT");
+    expect((await lastOf(t, "BEGIN_TRANSITION"))?.action.input).toMatchObject({
+      invoiceActionId: sent?.action.id,
+    });
+  });
+
+  it("a late ACCEPT: another reviewer's REJECT waits, and the ACCEPT is recorded with its own approver and pay-after", async () => {
+    const t = await stalled();
+    expect(await recordOf(t, t.id)).toMatchObject({
+      status: "ISSUED",
+      pending: null,
+      failed: { action: "ACCEPT", actor: REVIEWER },
+    });
+    // Nobody else is offered a decision while it is unsettled.
+    expect(ok(await t.workspace(RITA)).review[0]?.can).toEqual([]);
+    const begins = (await workspaceLog(t)).filter(
+      (entry) => entry.action.type === "BEGIN_TRANSITION",
+    ).length;
+    const waiting = await t.command(RITA, {
+      type: "reject",
+      submissionId: t.id,
+      reason: "No",
+      final: false,
+    });
+    expect(waiting).toMatchObject({
+      ok: false,
+      error: { code: "UNAVAILABLE" },
+    });
+    expect(!waiting.ok && waiting.error.message).toMatch(/earlier decision/);
+    expect(
+      (await workspaceLog(t)).filter(
+        (entry) => entry.action.type === "BEGIN_TRANSITION",
+      ),
+    ).toHaveLength(begins);
+
+    await t.documents.releaseHeldInvoiceJobs();
+    expect(t.documents.invoiceState(t.documentId)?.status).toBe("ACCEPTED");
+    const late = await t.command(RITA, {
+      type: "reject",
+      submissionId: t.id,
+      reason: "No",
+      final: false,
+    });
+    expect(!late.ok && late.error.code).toBe("INVALID_STATE");
+    expect(await lastOf(t, "SYNC_STATUS")).toBeUndefined();
+    const settled = await recordOf(t, t.id);
+    expect(settled).toMatchObject({ status: "ACCEPTED", failed: null });
+    expect(settled.payAfter).toBe(
+      t.documents.invoiceState(t.documentId)?.payAfter,
+    );
+    expect(settled.events.at(-1)).toMatchObject({
+      action: "ACCEPTED",
+      actor: REVIEWER,
+    });
+    expect(ok(await t.workspace(REVIEWER)).decided?.map((s) => s.id)).toEqual([
+      t.id,
+    ]);
+  });
+
+  it("a late ACCEPT is never recorded as another reviewer's acceptance", async () => {
+    const t = await stalled();
+    expect(
+      code(await t.command(RITA, { type: "accept", submissionId: t.id })),
+    ).toBe("UNAVAILABLE");
+    await t.documents.releaseHeldInvoiceJobs();
+    expect(
+      code(await t.command(RITA, { type: "accept", submissionId: t.id })),
+    ).toBe("INVALID_STATE");
+    const settled = await recordOf(t, t.id);
+    expect(
+      settled.events.filter((event) => event.action === "ACCEPTED"),
+    ).toEqual([expect.objectContaining({ actor: REVIEWER })]);
+  });
+
+  it("a late REJECT is recorded with its reason; the contributor can correct it", async () => {
+    const errors: unknown[] = [];
+    const t = await stalled(
+      { type: "reject", reason: "Wrong rate", final: false },
+      "apply-later",
+      { onUnexpected: (error) => errors.push(error) },
+    );
+    expect(
+      code(await t.command(RITA, { type: "accept", submissionId: t.id })),
+    ).toBe("UNAVAILABLE");
+    await t.documents.releaseHeldInvoiceJobs();
+    expect(
+      code(await t.command(RITA, { type: "accept", submissionId: t.id })),
+    ).toBe("INVALID_STATE");
+    expect(await recordOf(t, t.id)).toMatchObject({
+      status: "REJECTED",
+      failed: null,
+      rejection: { reason: "Wrong rate", final: false, by: REVIEWER },
+    });
+    expect(errors.filter((e) => /needs an operator/.test(String(e)))).toEqual(
+      [],
+    );
+    ok(
+      await t.command(
+        ALICE,
+        submitCommand("draft-a:2", {}, { replaces: t.id }),
+      ),
+    );
+  });
+
+  it("a failed decision whose job the invoice refused is dismissed, and another decision goes ahead", async () => {
+    const t = await stalled({ type: "accept" }, "refuse-later");
+    await t.documents.releaseHeldInvoiceJobs();
+    expect(t.documents.invoiceState(t.documentId)?.status).toBe("ISSUED");
+    ok(
+      await t.command(RITA, {
+        type: "reject",
+        submissionId: t.id,
+        reason: "No",
+        final: false,
+      }),
+    );
+    expect(
+      (await lastOf(t, "DISMISS_FAILED_TRANSITION"))?.action.input,
+    ).toMatchObject({ id: t.id, actor: RITA });
+    expect(await recordOf(t, t.id)).toMatchObject({
+      status: "REJECTED",
+      failed: null,
+      rejection: { by: RITA },
+    });
+  });
+
+  it("a job that never arrived holds the record for its actor alone, who may take it again", async () => {
+    const t = await stalled({ type: "accept" }, "throw");
+    expect(
+      code(
+        await t.command(RITA, {
+          type: "reject",
+          submissionId: t.id,
+          reason: "No",
+          final: false,
+        }),
+      ),
+    ).toBe("UNAVAILABLE");
+    expect(await lastOf(t, "DISMISS_FAILED_TRANSITION")).toBeUndefined();
+    expect(ok(await t.workspace(REVIEWER)).review[0]?.can).toEqual(["accept"]);
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: t.id }));
+    expect(await recordOf(t, t.id)).toMatchObject({
+      status: "ACCEPTED",
+      failed: null,
+    });
+  });
+
+  it("a decision the invoice model refused keeps nothing, so another reviewer may decide at once", async () => {
+    const t = await submitted();
+    await withRita(t);
+    t.documents.invoiceFault = "refuse";
+    expect(
+      code(await t.command(REVIEWER, { type: "accept", submissionId: t.id })),
+    ).toBe("INVALID_STATE");
+    expect(
+      (await lastOf(t, "COMPLETE_TRANSITION"))?.action.input,
+    ).toMatchObject({ outcome: "FAILED", refused: true });
+    expect((await recordOf(t, t.id)).failed).toBeNull();
+    ok(
+      await t.command(RITA, {
+        type: "reject",
+        submissionId: t.id,
+        reason: "No",
+        final: false,
+      }),
+    );
+  });
+
+  it("an acceptance nobody decided is never synced: it needs an operator", async () => {
+    const errors: unknown[] = [];
+    const t = await activeTeam(undefined, DRIVE, {
+      onUnexpected: (error) => errors.push(error),
+    });
+    const out = ok(await t.command(ALICE, submitCommand("draft-a:1")));
+    const id = out.submission!.id;
+    // Out of band: a host operator accepts the invoice document directly.
+    await t.documents.dispatchInvoice(
+      out.submission!.documentId!,
+      [Invoice.actions.accept({ payAfter: "2026-12-01T00:00:00.000Z" })],
+      {},
+    );
+    const refused = await t.command(PAYER, {
+      type: "schedulePayment",
+      submissionId: id,
+      processorRef: "wire",
+    });
+    expect(!refused.ok && refused.error.code).toBe("UNAVAILABLE");
+    expect(await lastOf(t, "SYNC_STATUS")).toBeUndefined();
+    expect((await recordOf(t, id)).status).toBe("ISSUED");
+    expect(errors.some((e) => /needs an operator/.test(String(e)))).toBe(true);
+  });
+});
+
+// Final review 14, L1: after Pay again the invoice holds several payments;
+// a stale client must not write onto, or confirm, an earlier one.
+describe("14 L1: payment commands name the invoice's current payment", () => {
+  async function paidAgain() {
+    const t = await submitted();
+    const first = await paymentSent(t, t.id);
+    ok(
+      await t.command(PAYER, {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId: first,
+        issue: "Bounced",
+      }),
+    );
+    ok(await t.command(PAYER, { type: "payAgain", submissionId: t.id }));
+    const payments = ok(
+      await t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: t.id,
+        processorRef: "wire-2",
+      }),
+    ).submission!.payments;
+    expect(payments).toHaveLength(2);
+    return { ...t, first, second: payments.at(-1)!.id };
+  }
+
+  it("refuses to record an earlier payment, and records the current one", async () => {
+    const t = await paidAgain();
+    const before = (await workspaceLog(t)).length;
+    const stale = await t.command(PAYER, {
+      type: "recordPayment",
+      submissionId: t.id,
+      paymentId: t.first,
+      txRef: "tx-old",
+    });
+    expect(stale).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_STATE" },
+    });
+    expect(!stale.ok && stale.error.message).toMatch(/current payment/);
+    expect((await workspaceLog(t)).length).toBe(before);
+    ok(
+      await t.command(PAYER, {
+        type: "recordPayment",
+        submissionId: t.id,
+        paymentId: t.second,
+        txRef: "tx-2",
+      }),
+    );
+    const payments = t.documents.invoiceState(t.documentId)!.payments;
+    expect(payments.map((p) => p.txnRef)).toEqual(["tx-1", "tx-2"]);
+  });
+
+  it("refuses to confirm or report on an earlier payment", async () => {
+    const t = await paidAgain();
+    ok(
+      await t.command(PAYER, {
+        type: "recordPayment",
+        submissionId: t.id,
+        paymentId: t.second,
+        txRef: "tx-2",
+      }),
+    );
+    const before = (await workspaceLog(t)).length;
+    for (const command of [
+      {
+        type: "confirmReceipt",
+        submissionId: t.id,
+        paymentId: t.first,
+        amount: 5000,
+      },
+      {
+        type: "reportPaymentIssue",
+        submissionId: t.id,
+        paymentId: t.first,
+        issue: "Old",
+      },
+    ]) {
+      expect(code(await t.command(ALICE, command))).toBe("INVALID_STATE");
+    }
+    expect(
+      code(
+        await t.command(PAYER, {
+          type: "reportPaymentIssue",
+          submissionId: t.id,
+          paymentId: t.first,
+          issue: "Old",
+        }),
+      ),
+    ).toBe("INVALID_STATE");
+    expect((await workspaceLog(t)).length).toBe(before);
+    ok(
+      await t.command(ALICE, {
+        type: "confirmReceipt",
+        submissionId: t.id,
+        paymentId: t.second,
+        amount: 5000,
+      }),
+    );
+    const payments = t.documents.invoiceState(t.documentId)!.payments;
+    expect(payments.map((p) => p.confirmed)).toEqual([false, true]);
+  });
+});

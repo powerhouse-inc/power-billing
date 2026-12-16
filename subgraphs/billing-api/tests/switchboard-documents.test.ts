@@ -285,6 +285,7 @@ function adapter(
       attachmentClient(
         `subject ${JSON.stringify(subject)}${"key" in subject ? " WITH KEY" : ""}`,
       ),
+    canReadDrive: () => Promise.resolve(true),
     refusedSubjects: () =>
       options.refusedSubjects instanceof Error
         ? Promise.reject(options.refusedSubjects)

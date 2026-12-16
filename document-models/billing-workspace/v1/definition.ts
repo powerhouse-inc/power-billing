@@ -138,6 +138,12 @@ export const PendingTransition = ph.object("PendingTransition", {
     action: ph.ref(TransitionAction, { required: true }),
     actor: ph.EthereumAddress({ required: true }),
     at: ph.DateTime({ required: true }),
+    /**
+     * The ids of the invoice actions sent for this decision, so repair can
+     * find each in the invoice's operations (14 M1). One while pending; a
+     * failed decision gathers the jobs of every retry by the same actor.
+     */
+    invoiceActionIds: ph.list(ph.OID({ required: true })),
   },
 });
 
@@ -183,9 +189,12 @@ export const SubmissionRecord = ph.object("SubmissionRecord", {
     chainStartedAt: ph.DateTime({ required: true }),
     pending: ph.ref(PendingTransition),
     /**
-     * The last decision that completed FAILED, kept so that an invoice job
-     * which applied after all is recorded as that decision, with its actor,
-     * by SETTLE_LATE_TRANSITION (07e review H1). Cleared by the next BEGIN.
+     * The last decision that completed FAILED while its invoice job might
+     * still apply, kept so that the job is recorded as that decision, with
+     * its actor, by SETTLE_LATE_TRANSITION (07e review H1). While it is set,
+     * only its actor may begin, and only the same decision (14 M1); it is
+     * cleared by a settle, by that retry applying, or by
+     * DISMISS_FAILED_TRANSITION once every job of it was refused.
      */
     failed: ph.ref(PendingTransition),
     events: ph.list(ph.ref(SubmissionEvent, { required: true }), {

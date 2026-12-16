@@ -874,3 +874,39 @@ describe("07e fix pass: removal before the change, and never a silent OK (M1, M3
     expect(t.readers(first.documentId)).toEqual(sorted(ALICE, REVIEWER));
   });
 });
+
+// Final review 14, L6: an operator who revokes a member's app-drive READ
+// takes them out of billing-api's lists (ADR 0008: only their own), so the
+// host must stop serving them the queue's invoices too.
+describe("14 L6: host READ follows billing-api when app-drive READ is revoked", () => {
+  it("a reviewer without app-drive READ loses host READ; the owner keeps their own; READ comes back with the grant", async () => {
+    const t = await team();
+    const { id, documentId } = await t.submit(ALICE, "INV-1");
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER, RITA2));
+
+    // The directory still lists both; only the drive grants are revoked.
+    t.host.readers.get(DRIVE)!.delete(RITA2);
+    t.host.readers.get(DRIVE)!.delete(ALICE);
+    expect(code(await t.workspace(RITA2))).toBe("FORBIDDEN");
+    expect(ok(await t.workspace(ALICE)).mine.map((s) => s.id)).toEqual([id]);
+
+    await t.api.sweep();
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER));
+    // A command's own sync agrees.
+    await t.anotherCommand();
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER));
+
+    t.host.readers.get(DRIVE)!.add(RITA2);
+    await t.anotherCommand();
+    await t.api.sweep();
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER, RITA2));
+  });
+
+  it("a decision never grants READ to a member without app-drive READ", async () => {
+    const t = await team();
+    const { id, documentId } = await t.submit(ALICE, "INV-1");
+    t.host.readers.get(DRIVE)!.delete(PAYER);
+    ok(await t.command(REVIEWER, { type: "accept", submissionId: id }));
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER));
+  });
+});

@@ -6,6 +6,9 @@
  * plus `expectStatus` let only one of two racing decisions through. A FAILED
  * COMPLETE keeps the decision in `failed`; when its invoice job applied after
  * all, SETTLE_LATE_TRANSITION records it as that decision (07e review H1).
+ * While `failed` is set nobody else may begin a decision on the record, so a
+ * job that lands late is always that decision's (14 M1); DISMISS clears it
+ * once repair has read that every job of it was refused.
  */
 import type { SourceOf } from "document-model";
 import { ph } from "document-model";
@@ -109,6 +112,8 @@ export const BeginTransitionInput = ph.input({
     expectStatus: ph.ref(SubmissionStatus, { required: true }),
     actor: ph.EthereumAddress({ required: true }),
     at: ph.DateTime({ required: true }),
+    /** The id of the invoice action this decision sends (14 M1). */
+    invoiceActionId: ph.OID(),
   },
 });
 
@@ -131,6 +136,11 @@ export const CompleteTransitionInput = ph.input({
     rejection: ph.ref(CompleteRejectionInput),
     /** History detail: pay-after, reason, processor or tx ref, closure reason. */
     detail: ph.String(),
+    /**
+     * For FAILED: the invoice job ran and the invoice model refused the
+     * action, so it can never apply and nothing is kept in `failed`.
+     */
+    refused: ph.Boolean(),
     actor: ph.EthereumAddress({ required: true }),
     at: ph.DateTime({ required: true }),
   },
@@ -147,6 +157,17 @@ export const SettleLateTransitionInput = ph.input({
     rejection: ph.ref(CompleteRejectionInput),
     detail: ph.String(),
     /** Who repairs it; the event keeps the decision's own actor. */
+    actor: ph.EthereumAddress({ required: true }),
+    at: ph.DateTime({ required: true }),
+  },
+});
+
+export const DismissFailedTransitionInput = ph.input({
+  fields: {
+    id: ph.OID({ required: true }),
+    /** The transition that completed FAILED (`failed.transitionId`). */
+    transitionId: ph.OID({ required: true }),
+    /** Who repairs it. */
     actor: ph.EthereumAddress({ required: true }),
     at: ph.DateTime({ required: true }),
   },
@@ -296,6 +317,19 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
               `This submission is ${found.status.toLowerCase()} and cannot change that way.`,
             );
           }
+          // 14 M1: a failed decision's job may still apply. Only its actor
+          // may retry it, so whichever job lands is the same decision by the
+          // same person; anyone else waits until it is settled or dismissed.
+          const late = found.failed;
+          if (
+            late != null &&
+            (late.action !== input.action || !sameAddress(late.actor, actor))
+          ) {
+            fail(
+              errors.InvalidState,
+              "An earlier decision on this submission has not been settled yet.",
+            );
+          }
           if (
             rule.by === "payments" &&
             state.policies.separateApproverAndPayer &&
@@ -319,14 +353,21 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
               "This invoice cannot be paid before its pay-after date.",
             );
           }
-          found.pending = {
+          // `invoiceActionIds` is left out, not null, when BEGIN names no
+          // invoice action (nullable state field).
+          type Pending = NonNullable<
+            (typeof state.submissions)[number]["pending"]
+          >;
+          const next = {
             transitionId: input.transitionId,
             action: input.action,
             actor,
             at: input.at,
-          };
-          // A new decision supersedes a failed one: its job can no longer be settled late.
-          found.failed = null;
+          } as Pending;
+          if (input.invoiceActionId != null) {
+            next.invoiceActionIds = [input.invoiceActionId];
+          }
+          found.pending = next;
         },
       }),
 
@@ -357,6 +398,17 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
               );
             }
             found.pending = null;
+            // A refused job can never apply: nothing more to keep.
+            if (input.refused === true) return;
+            if (found.failed != null) {
+              // A retry by the same actor (BEGIN allows no other): its job
+              // joins the failed decision's.
+              found.failed.invoiceActionIds = [
+                ...(found.failed.invoiceActionIds ?? []),
+                ...(pending.invoiceActionIds ?? []),
+              ];
+              return;
+            }
             // Kept, so a job that applies after all is settled as this decision.
             found.failed = { ...pending };
             return;
@@ -394,6 +446,31 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
             );
           }
           recordApplied(found, failed, input, errors.InvalidInput);
+        },
+      }),
+
+      dismissFailedTransition: global({
+        description:
+          "Repair: forget a failed decision once the invoice's operations show that every job sent for it was refused, so it can never apply.",
+        input: DismissFailedTransitionInput,
+        errors: errorsOf("InvalidState", "NotFound"),
+        reduce(state, input, { errors }) {
+          assertLive(state.organization, errors.InvalidState);
+          const found = findRecord(state.submissions, input.id);
+          if (!found) {
+            return fail(errors.NotFound, "No submission with this id.");
+          }
+          if (
+            found.failed?.transitionId !== input.transitionId ||
+            found.pending !== null
+          ) {
+            fail(
+              errors.InvalidState,
+              "No failed decision with this transition id can be dismissed.",
+            );
+          }
+          found.failed = null;
+          found.updatedAt = input.at;
         },
       }),
     }),

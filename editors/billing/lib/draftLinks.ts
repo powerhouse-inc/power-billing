@@ -68,6 +68,20 @@ export function extractCandidateEvidence(
 }
 
 /**
+ * A party as it is submitted: the wallet without its `rpc` URL, which often
+ * carries the contributor's API key and which the organization never needs
+ * (14 M3). The draft itself is not changed.
+ */
+function publishedParty(
+  party: InvoiceState["issuer"],
+): InvoiceSnapshot["issuer"] {
+  const routing = party.paymentRouting;
+  if (!routing?.wallet) return party;
+  const { rpc: _rpc, ...wallet } = routing.wallet;
+  return { ...party, paymentRouting: { ...routing, wallet } };
+}
+
+/**
  * Construct an allow-listed InvoiceSnapshot and Evidence array from a private draft.
  * Strictly strips private notes, exported metadata, draft status, payments,
  * rejections, and any attachment ref the contributor did not explicitly select.
@@ -99,8 +113,8 @@ export function buildSubmissionPayload(
     dateIssued: state.dateIssued ?? new Date().toISOString().slice(0, 10),
     dateDue: state.dateDue ?? null,
     dateDelivered: state.dateDelivered ?? null,
-    issuer: state.issuer,
-    payer: state.payer,
+    issuer: publishedParty(state.issuer),
+    payer: publishedParty(state.payer),
     currency: (state.currency || "USD").trim().toUpperCase(),
     lineItems: state.lineItems.map((line) => ({
       ...line,

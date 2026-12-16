@@ -20,11 +20,18 @@ import { canView, type SubmissionRecord } from "./view.js";
 
 /** `canView` reads no clock; the viewer still needs one. */
 const EPOCH = new Date(0);
+const NO_ONE: ReadonlySet<string> = new Set();
 
-/** The addresses that may read `record`'s invoice document, lowercase and sorted. */
+/**
+ * The addresses that may read `record`'s invoice document, lowercase and
+ * sorted. `withoutDriveRead`: members whose app-drive READ the host refuses
+ * (14 L6). billing-api serves them as former members, their own submissions
+ * only (ADR 0008), so the host does the same.
+ */
 export function readersOf(
   state: WorkspaceState,
   record: SubmissionRecord,
+  withoutDriveRead: ReadonlySet<string> = NO_ONE,
 ): string[] {
   const organization = state.organization;
   if (!organization || organization.retired) return [];
@@ -41,7 +48,13 @@ export function readersOf(
   return [...candidates]
     .filter((address) =>
       canView(
-        { address, member: members.get(address) ?? null, now: EPOCH },
+        {
+          address,
+          member: withoutDriveRead.has(address)
+            ? null
+            : (members.get(address) ?? null),
+          now: EPOCH,
+        },
         state.submissions,
         record,
       ),

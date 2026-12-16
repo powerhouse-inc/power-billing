@@ -25,7 +25,6 @@ import {
   SUBMISSION_KEY_MAX,
   SUMMARY_FIELD_MAX,
 } from "./rules.js";
-import { TRANSITION_RULES } from "./transitions.js";
 
 const actorAndTime = {
   actor: ph.EthereumAddress({ required: true }),
@@ -473,27 +472,25 @@ export const billingWorkspaceRegistry = billingWorkspaceModel.module(
               "status",
             );
           }
-          if (input.status === "REJECTED" && found.rejection === null) {
-            fail(
-              errors.InvalidInput,
-              "A rejection with its reason is recorded by the decision, not by a status sync.",
-              "status",
-            );
-          }
-          const late = found.failed;
-          if (
-            late != null &&
-            TRANSITION_RULES[late.action].to === input.status &&
-            TRANSITION_RULES[late.action].from.includes(found.status)
-          ) {
+          // 14 M1: while a failed decision's job may still apply, any drift
+          // may be that job, which only SETTLE_LATE_TRANSITION records.
+          if (found.failed != null) {
             fail(
               errors.InvalidState,
-              "A decision whose job applied after it failed is recorded by SETTLE_LATE_TRANSITION, not by a status sync.",
+              "A failed decision on this submission is settled or dismissed first, not by a status sync.",
             );
           }
           if (found.status === input.status) return;
+          // Decisions: only COMPLETE or SETTLE_LATE_TRANSITION record them,
+          // with the decision's own actor, pay-after and rejection.
+          if (input.status === "ACCEPTED" || input.status === "REJECTED") {
+            fail(
+              errors.InvalidInput,
+              "An acceptance or rejection is recorded by its decision, not by a status sync.",
+              "status",
+            );
+          }
           found.status = input.status;
-          found.failed = null;
           found.updatedAt = input.at;
         },
       }),

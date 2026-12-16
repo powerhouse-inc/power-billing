@@ -173,8 +173,8 @@ describe("review A fixes", () => {
         ),
       ),
     );
+    // 14 M3: the client never sends it and the typed schema has no field.
     expect(out.submission!.invoice.issuer.paymentRouting?.wallet).toEqual({
-      rpc: null,
       chainName: "Base",
       chainId: "8453",
       address: ALICE,

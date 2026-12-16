@@ -12,7 +12,11 @@ export default {
     // THE COMPOSITION — the switchboard defaults, each line removable (a
     // curated API deletes what it does not serve). Presence is activation.
     plugins: [
-      "@powerhousedao/switchboard/plugins/mcp",
+      // Billing: no `/mcp` on the organization Switchboard (`run`, `serve`):
+      // one more generic write path with the same auth as /graphql/r, as
+      // workflows was (ticket 11b, final review 14 L4). Only `dev` keeps it,
+      // because `ph vetra` composes these plugins and reactor-mcp needs it.
+      { module: "@powerhousedao/switchboard/plugins/mcp", verbs: ["dev"] },
       "@powerhousedao/switchboard/plugins/attachments",
       // Billing: never serve the stock invoice-addon subgraph of the imported
       // @powerhousedao/invoice package (unguarded PDF upload, Request Finance

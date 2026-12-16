@@ -24,14 +24,25 @@ export function createBillingIndexFactoryBuilder(
   return (module: IProcessorHostModule) => {
     // Once per host: K must differ from the host key (design 07 A12).
     const hostDid = module.host?.key;
-    const trusted = loadTrustedDids(hostDid).catch((error: unknown) => {
-      // Never log the error itself: a parser message can echo the key.
-      const code = (error as { code?: unknown } | null)?.code;
-      console.warn(
-        `[billing-index] SIGNER_MISSING (${typeof code === "string" ? code : "SIGNER_INVALID"}): no billing signing key; signed operations are recorded but none counts until one is set.`,
-      );
-      return [] as string[];
-    });
+    // Without the host key's did the index cannot tell K from a copy of the
+    // host key, which signs every generic write: trust nothing, as without
+    // K, and say why (final review 14 L5). billing-api refuses to sign then.
+    const trusted: Promise<string[]> =
+      hostDid === undefined
+        ? Promise.resolve().then(() => {
+            console.warn(
+              "[billing-index] SIGNER_MISSING (HOST_KEY_UNKNOWN): the host reports no key, so no billing key is trusted; signed operations are recorded but none counts until the host reports its key.",
+            );
+            return [];
+          })
+        : loadTrustedDids(hostDid).catch((error: unknown) => {
+            // Never log the error itself: a parser message can echo the key.
+            const code = (error as { code?: unknown } | null)?.code;
+            console.warn(
+              `[billing-index] SIGNER_MISSING (${typeof code === "string" ? code : "SIGNER_INVALID"}): no billing signing key; signed operations are recorded but none counts until one is set.`,
+            );
+            return [] as string[];
+          });
 
     return async (driveHeader: PHDocumentHeader) => {
       // One namespace shared by every drive (see BillingIndex.getNamespace).

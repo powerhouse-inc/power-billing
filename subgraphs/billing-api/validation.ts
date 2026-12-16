@@ -272,9 +272,9 @@ export function legalEntity(
         r.wallet,
         `${field}.paymentRouting.wallet`,
         (w) => ({
-          // Never published: an RPC URL often carries the contributor's API key,
-          // and finance needs only the chain and the address.
-          rpc: null,
+          // No `rpc`: an RPC URL often carries the contributor's API key, and
+          // finance needs only the chain and the address (14 M3). It is not
+          // read even when a direct caller sends it.
           chainName: optionalText(
             w.chainName,
             `${field}.paymentRouting.wallet.chainName`,
