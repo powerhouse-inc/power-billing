@@ -40,6 +40,7 @@ import { Button } from "./components/Primitives.js";
 import { SettingsView } from "./components/SettingsView.js";
 import { SubmissionDetailView } from "./components/SubmissionDetailView.js";
 import { editorConfig } from "./config.js";
+import { useBillingDriveIcon } from "./hooks/useBillingDriveIcon.js";
 import { useBillingWorkspace } from "./hooks/useBillingWorkspace.js";
 import { BillingCommandError } from "./lib/billingClient.js";
 import { computeSubmissionKey } from "./lib/draftLinks.js";
@@ -981,6 +982,7 @@ function AuthenticatedBillingApp({
 /** Editor component for the Billing Drive App */
 export default function Editor(props: EditorProps) {
   useSetPHAppConfig(editorConfig);
+  useBillingDriveIcon(props.document);
   const auth = useRenownAuthAsync();
   const driveId = props.document?.header.id ?? "";
 
