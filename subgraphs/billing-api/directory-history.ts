@@ -36,7 +36,10 @@ const POLICY_NAMES: readonly PolicyName[] = [
 type Snapshot = Pick<
   WorkspaceState,
   "organization" | "members" | "policies" | "revision"
-> & { policyRequest: WorkspaceState["policyRequest"] };
+> & {
+  policyRequest: WorkspaceState["policyRequest"];
+  billingDetails: WorkspaceState["billingDetails"];
+};
 
 const lower = (address: string) => address.toLowerCase();
 
@@ -48,9 +51,50 @@ const snapshotOf = (state: Snapshot): Snapshot => ({
   members: state.members,
   policies: state.policies,
   revision: state.revision,
-  // A document stored before ADR 0013 has no request field.
+  // Documents stored before ADR 0013 / ADR 0022 lack these optional fields.
   policyRequest: state.policyRequest ?? null,
+  billingDetails: state.billingDetails ?? null,
 });
+
+type BillingDetailsSnapshot = NonNullable<Snapshot["billingDetails"]>;
+
+const BILLING_DETAIL_FIELDS: readonly {
+  key: string;
+  read: (d: BillingDetailsSnapshot | null) => string | null;
+}[] = [
+  { key: "legalName", read: (d) => d?.legalName ?? null },
+  { key: "taxId", read: (d) => d?.taxId ?? null },
+  { key: "corpRegId", read: (d) => d?.corpRegId ?? null },
+  {
+    key: "address.streetAddress",
+    read: (d) => d?.address?.streetAddress ?? null,
+  },
+  {
+    key: "address.extendedAddress",
+    read: (d) => d?.address?.extendedAddress ?? null,
+  },
+  { key: "address.city", read: (d) => d?.address?.city ?? null },
+  {
+    key: "address.stateProvince",
+    read: (d) => d?.address?.stateProvince ?? null,
+  },
+  { key: "address.postalCode", read: (d) => d?.address?.postalCode ?? null },
+  { key: "address.country", read: (d) => d?.address?.country ?? null },
+  { key: "email", read: (d) => d?.email ?? null },
+  { key: "tel", read: (d) => d?.tel ?? null },
+];
+
+function billingDetailsChanges(
+  before: BillingDetailsSnapshot | null | undefined,
+  after: BillingDetailsSnapshot | null | undefined,
+): DirectoryChange[] {
+  const from = before ?? null;
+  const to = after ?? null;
+  const fields = BILLING_DETAIL_FIELDS.filter(
+    (entry) => entry.read(from) !== entry.read(to),
+  ).map((entry) => entry.key);
+  return fields.length > 0 ? [{ kind: "billingDetailsUpdated", fields }] : [];
+}
 
 type Request = NonNullable<Snapshot["policyRequest"]>;
 
@@ -190,6 +234,9 @@ function changesOf(
       });
     }
   }
+  changes.push(
+    ...billingDetailsChanges(before.billingDetails, after.billingDetails),
+  );
   return changes;
 }
 
@@ -210,7 +257,19 @@ const sameSnapshot = (a: Snapshot, b: Snapshot) =>
   POLICY_NAMES.every((policy) => a.policies[policy] === b.policies[policy]) &&
   (a.policies.updatedAt ?? null) === (b.policies.updatedAt ?? null) &&
   (a.policies.updatedBy ?? null) === (b.policies.updatedBy ?? null) &&
-  sameRequest(a.policyRequest ?? null, b.policyRequest ?? null);
+  sameRequest(a.policyRequest ?? null, b.policyRequest ?? null) &&
+  sameBillingDetails(a.billingDetails ?? null, b.billingDetails ?? null);
+
+const sameBillingDetails = (
+  a: BillingDetailsSnapshot | null,
+  b: BillingDetailsSnapshot | null,
+) =>
+  a === null || b === null
+    ? a === b
+    : BILLING_DETAIL_FIELDS.every((entry) => entry.read(a) === entry.read(b)) &&
+      (a.updatedAt ?? null) === (b.updatedAt ?? null) &&
+      (a.updatedBy ? lower(a.updatedBy) : null) ===
+        (b.updatedBy ? lower(b.updatedBy) : null);
 
 const sameRequest = (a: Request | null, b: Request | null) =>
   a === null || b === null

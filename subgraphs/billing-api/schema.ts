@@ -36,6 +36,7 @@ export const BillingApiWorkspaceAbility = ph.enum(
     values: [
       "saveDirectory",
       "setPolicies",
+      "setBillingDetails",
       "directoryHistory",
       "changeOwnRoles",
       "requestPolicyOff",
@@ -141,6 +142,7 @@ export const BillingApiDirectoryChangeKind = ph.enum(
       "policyOffRequested",
       "policyOffConfirmed",
       "policyOffCancelled",
+      "billingDetailsUpdated",
     ],
   },
 );
@@ -414,6 +416,35 @@ export const BillingApiPolicyRequest = ph.object("BillingApiPolicyRequest", {
   },
 });
 
+/** ADR 0022: the organization's shared billing details. */
+export const BillingApiOrganizationBillingDetails = ph.object(
+  "BillingApiOrganizationBillingDetails",
+  {
+    fields: {
+      legalName: ph.String({ required: true }),
+      taxId: ph.String(),
+      corpRegId: ph.String(),
+      address: ph.ref(BillingApiPostalAddress),
+      email: ph.String(),
+      tel: ph.String(),
+    },
+  },
+);
+
+export const BillingApiOrganizationBillingDetailsInput = ph.input(
+  "BillingApiOrganizationBillingDetailsInput",
+  {
+    fields: {
+      legalName: ph.String({ required: true }),
+      taxId: ph.String(),
+      corpRegId: ph.String(),
+      address: ph.ref(BillingApiPostalAddressInput),
+      email: ph.String(),
+      tel: ph.String(),
+    },
+  },
+);
+
 // ---------------------------------------------------------------------------
 // Directory history (07i)
 // ---------------------------------------------------------------------------
@@ -514,6 +545,12 @@ export const BillingApiDirectoryChangeMembers = {
       requestedByName: ph.String({ required: true }),
     },
   }),
+  billingDetailsUpdated: ph.object("BillingApiBillingDetailsUpdated", {
+    fields: {
+      kind: changeKind("billingDetailsUpdated"),
+      fields: ph.list(ph.String({ required: true }), { required: true }),
+    },
+  }),
 } as const;
 
 const changes = BillingApiDirectoryChangeMembers;
@@ -531,6 +568,7 @@ export const BillingApiDirectoryChange = ph.union("BillingApiDirectoryChange", {
     changes.policyOffRequested,
     changes.policyOffConfirmed,
     changes.policyOffCancelled,
+    changes.billingDetailsUpdated,
   ],
 });
 
@@ -823,6 +861,7 @@ export const BillingApiWorkspace = ph.object("BillingApiWorkspace", {
     serverTime: ph.String({ required: true }),
     policies: ph.ref(BillingApiPolicies),
     policyRequest: ph.ref(BillingApiPolicyRequest),
+    billingDetails: ph.ref(BillingApiOrganizationBillingDetails),
     can: ph.list(ph.ref(BillingApiWorkspaceAbility, { required: true })),
   },
 });
@@ -1022,6 +1061,18 @@ export const BillingApiSetPoliciesInput = ph.input(
   },
 );
 
+export const BillingApiSetBillingDetailsInput = ph.input(
+  "BillingApiSetBillingDetailsInput",
+  {
+    fields: {
+      revision: ph.Int({ required: true }),
+      billingDetails: ph.ref(BillingApiOrganizationBillingDetailsInput, {
+        required: true,
+      }),
+    },
+  },
+);
+
 export const BillingApiDirectoryHistoryInput = ph.input(
   "BillingApiDirectoryHistoryInput",
   {
@@ -1080,6 +1131,7 @@ export const BillingApiCommandInputs: {
   readonly payAgain: typeof BillingApiPayAgainInput;
   readonly closePayment: typeof BillingApiClosePaymentInput;
   readonly setPolicies: typeof BillingApiSetPoliciesInput;
+  readonly setBillingDetails: typeof BillingApiSetBillingDetailsInput;
   readonly directoryHistory: typeof BillingApiDirectoryHistoryInput;
   readonly requestPolicyOff: typeof BillingApiRequestPolicyOffInput;
   readonly confirmPolicyOff: typeof BillingApiConfirmPolicyOffInput;
@@ -1099,6 +1151,7 @@ export const BillingApiCommandInputs: {
   payAgain: BillingApiPayAgainInput,
   closePayment: BillingApiClosePaymentInput,
   setPolicies: BillingApiSetPoliciesInput,
+  setBillingDetails: BillingApiSetBillingDetailsInput,
   directoryHistory: BillingApiDirectoryHistoryInput,
   requestPolicyOff: BillingApiRequestPolicyOffInput,
   confirmPolicyOff: BillingApiConfirmPolicyOffInput,

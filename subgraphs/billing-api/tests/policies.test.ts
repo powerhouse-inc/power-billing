@@ -157,6 +157,7 @@ describe("policies are read-only for members", () => {
     expect(ok(await t.workspace(ADMIN)).can).toEqual([
       "saveDirectory",
       "setPolicies",
+      "setBillingDetails",
       "directoryHistory",
       "changeOwnRoles",
     ]);
@@ -497,6 +498,7 @@ describe("adminRoleChangesNeedAnotherAdmin (ADR 0003)", () => {
     expect(ada.can).toEqual([
       "saveDirectory",
       "setPolicies",
+      "setBillingDetails",
       "directoryHistory",
       "requestPolicyOff",
     ]);
@@ -1081,6 +1083,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     expect(ok(await t.workspace(ADMIN)).can).toEqual([
       "saveDirectory",
       "setPolicies",
+      "setBillingDetails",
       "directoryHistory",
       "requestPolicyOff",
     ]);
@@ -1103,6 +1106,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     expect(ada.can).toEqual([
       "saveDirectory",
       "setPolicies",
+      "setBillingDetails",
       "directoryHistory",
       "cancelPolicyOff",
     ]);
@@ -1112,6 +1116,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     expect(bob.can).toEqual([
       "saveDirectory",
       "setPolicies",
+      "setBillingDetails",
       "directoryHistory",
       "confirmPolicyOff",
       "cancelPolicyOff",
@@ -1323,6 +1328,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     expect(ok(await t.workspace(ADMIN)).can).toEqual([
       "saveDirectory",
       "setPolicies",
+      "setBillingDetails",
       "directoryHistory",
       "confirmPolicyOff",
       "cancelPolicyOff",

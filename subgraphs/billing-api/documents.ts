@@ -96,6 +96,7 @@ export const DIRECTORY_ACTION_TYPES = [
   "REQUEST_POLICY_OFF",
   "CONFIRM_POLICY_OFF",
   "CANCEL_POLICY_OFF",
+  "SET_BILLING_DETAILS",
 ] as const;
 
 export type ActionOutcome =

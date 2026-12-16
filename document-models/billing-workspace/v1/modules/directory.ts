@@ -7,6 +7,7 @@
  * CONFIRM_POLICY_OFF and CANCEL_POLICY_OFF, each with its actor and time.
  */
 import { ph } from "document-model";
+import { validateOrganizationBillingDetails } from "../../../../billing/organizationBillingDetails.js";
 import { billingWorkspaceModel, Role } from "../definition.js";
 import { fail } from "../errors.js";
 import {
@@ -84,6 +85,32 @@ export const CancelPolicyOffInput = ph.input({
   fields: {
     /** The open request's id. */
     id: ph.OID({ required: true }),
+    actor: ph.EthereumAddress({ required: true }),
+    at: ph.DateTime({ required: true }),
+  },
+});
+
+export const SetBillingDetailsInput = ph.input({
+  fields: {
+    /** The revision the actor read; refused when it moved. */
+    expectedRevision: ph.Int({ required: true }),
+    legalName: ph.String({ required: true }),
+    taxId: ph.String(),
+    corpRegId: ph.String(),
+    address: ph.ref(
+      ph.input("OrganizationBillingAddressInput", {
+        fields: {
+          streetAddress: ph.String(),
+          extendedAddress: ph.String(),
+          city: ph.String(),
+          stateProvince: ph.String(),
+          postalCode: ph.String(),
+          country: ph.String(),
+        },
+      }),
+    ),
+    email: ph.String(),
+    tel: ph.String(),
     actor: ph.EthereumAddress({ required: true }),
     at: ph.DateTime({ required: true }),
   },
@@ -400,6 +427,54 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
             fail(errors.NotFound, REQUEST_GONE);
           }
           state.policyRequest = null;
+        },
+      }),
+
+      setBillingDetails: global({
+        description:
+          "Set the organization's shared billing details (ADR 0022). Administrators only.",
+        input: SetBillingDetailsInput,
+        errors: errorsOf(
+          "InvalidState",
+          "Forbidden",
+          "StaleRevision",
+          "InvalidInput",
+        ),
+        reduce(state, input, { errors }) {
+          assertLive(state.organization, errors.InvalidState);
+          if (!hasRole(state.members, input.actor, "admin")) {
+            fail(
+              errors.Forbidden,
+              "Only an administrator can change the organization's billing details.",
+            );
+          }
+          if (input.expectedRevision !== state.revision) {
+            fail(
+              errors.StaleRevision,
+              "Settings or access changed since you loaded them. Reload and try again.",
+            );
+          }
+          const checked = validateOrganizationBillingDetails({
+            legalName: input.legalName,
+            taxId: input.taxId ?? null,
+            corpRegId: input.corpRegId ?? null,
+            address: input.address ?? null,
+            email: input.email ?? null,
+            tel: input.tel ?? null,
+          });
+          if (!checked.ok) {
+            fail(
+              errors.InvalidInput,
+              checked.issue.message,
+              `billingDetails.${checked.issue.field}`,
+            );
+          }
+          state.billingDetails = {
+            ...checked.value,
+            updatedAt: input.at,
+            updatedBy: input.actor.toLowerCase(),
+          };
+          state.revision += 1;
         },
       }),
     }),

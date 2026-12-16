@@ -14,13 +14,18 @@ import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/inv
 import type { Action } from "document-model";
 import { validateContributorProfile } from "../../../billing/contributorProfile.js";
 import type { ContributorProfileValues } from "../../../billing/contributorProfile.js";
+import type { OrganizationBillingDetails } from "../../../billing/organizationBillingDetails.js";
 import { ContributorProfile } from "./contributor-profile-model.js";
 import type {
   ContributorProfileAction,
   ContributorProfileEntry,
   ContributorProfileState,
 } from "./contributor-profile-model.js";
-import { profilePrefillActions, profileToInvoiceIssuer } from "./profile.js";
+import {
+  organizationBillingDetailsToPayerActions,
+  profilePrefillActions,
+  profileToInvoiceIssuer,
+} from "./profile.js";
 import { dropLegacyStorage, migrateLegacyStorage } from "./legacy-storage.js";
 import type { LegacyStorage } from "./legacy-storage.js";
 import {
@@ -154,6 +159,11 @@ export interface LoadPrivateWorkspaceInput {
 
 export type DraftLocation = "device" | "personal";
 
+export interface CreatePrivateDraftOptions {
+  /** Shared organization billing details to prefill the draft's payer ("To"). */
+  organizationBillingDetails?: OrganizationBillingDetails | null;
+}
+
 export interface PrivateDraft {
   document: InvoiceDocument;
   location: DraftLocation;
@@ -201,7 +211,7 @@ export type PrivateWorkspaceView =
       looseDocumentIds: string[];
       /** Links from this account's drafts to submissions on this app drive. */
       links: PrivateDraftLink[];
-      create: () => Promise<string>;
+      create: (options?: CreatePrivateDraftOptions) => Promise<string>;
     };
 
 export const MIGRATION_FAILED_REASON =
@@ -381,7 +391,8 @@ export async function loadPrivateWorkspace(
     links: links.filter(
       (link) => link.organizationDriveId === input.organizationDriveId,
     ),
-    create: () => createPrivateDraft({ ...input, account }),
+    create: (options?: CreatePrivateDraftOptions) =>
+      createPrivateDraft({ ...input, account }, options),
   };
 }
 
@@ -882,6 +893,7 @@ function writeProblemFor(
 
 async function createPrivateDraft(
   input: LoadPrivateWorkspaceInput & { account: AccountKey },
+  options?: CreatePrivateDraftOptions,
 ): Promise<string> {
   // Re-check everything: settings or sync may have changed since loading.
   const loaded = await readRecord(input.registry, input.account);
@@ -903,7 +915,12 @@ async function createPrivateDraft(
   );
   const issuer = profileToInvoiceIssuer(profile?.state ?? null);
   const currency = profile?.state.currency ?? null;
-  const prefillActions = profilePrefillActions(issuer, currency);
+  const prefillActions = [
+    ...profilePrefillActions(issuer, currency),
+    ...organizationBillingDetailsToPayerActions(
+      options?.organizationBillingDetails,
+    ),
+  ];
 
   if (record.destination === "personal") {
     const driveId = await personalDestination(input.port, record, assessed);

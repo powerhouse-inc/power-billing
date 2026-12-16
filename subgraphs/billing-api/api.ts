@@ -1002,6 +1002,8 @@ export function createBillingApi(
         );
       case "setPolicies":
         return setPolicies(caller, command, request);
+      case "setBillingDetails":
+        return setBillingDetails(caller, command, request);
       case "directoryHistory":
         return history(caller, command, request);
       case "requestPolicyOff":
@@ -1509,6 +1511,47 @@ export function createBillingApi(
       at: now().toISOString(),
     });
     // A refusal leaves no operation behind; a race is the reducer's to refuse.
+    dryRunWorkspace(state, action);
+    assertActionsApplied(
+      await documents.dispatchWorkspace(ref.workspaceId, [action], request),
+      1,
+    );
+    return { workspace: await workspaceFor(caller, request) };
+  }
+
+  /**
+   * ADR 0022: set the organization's shared billing details. Administrators
+   * only, against the directory revision they read. Dry-run before dispatch
+   * so a refusal leaves no operation behind.
+   */
+  async function setBillingDetails(
+    caller: Caller,
+    command: Extract<Command, { type: "setBillingDetails" }>,
+    request: BillingRequest,
+  ): Promise<CommandOutput> {
+    const loaded = await loadWorkspace(caller, request);
+    if (!loaded) {
+      return fail("INVALID_STATE", "Billing is not set up for this drive yet.");
+    }
+    const { ref, state } = loaded;
+    if (!has(viewerOf(caller, state), "admin")) {
+      fail("FORBIDDEN", POLICY_MESSAGES.notAdmin);
+    }
+    if (command.revision !== state.revision) {
+      fail("STALE_REVISION", POLICY_MESSAGES.stale);
+    }
+    const details = command.billingDetails;
+    const action = BillingWorkspace.actions.setBillingDetails({
+      expectedRevision: command.revision,
+      legalName: details.legalName,
+      taxId: details.taxId,
+      corpRegId: details.corpRegId,
+      address: details.address,
+      email: details.email,
+      tel: details.tel,
+      actor: caller.address,
+      at: now().toISOString(),
+    });
     dryRunWorkspace(state, action);
     assertActionsApplied(
       await documents.dispatchWorkspace(ref.workspaceId, [action], request),

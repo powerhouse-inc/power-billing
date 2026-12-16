@@ -1929,3 +1929,184 @@ describe("reconnecting a personal drive from a second device (B5)", () => {
     ]);
   });
 });
+
+describe("organization billing details payer prefill (ADR 0022)", () => {
+  const AT = "2026-12-16T10:00:00.000Z";
+  const PROFILE = {
+    id: { taxId: "NL123", corpRegId: "KVK456" },
+    name: "Alice Consulting",
+    address: {
+      streetAddress: "Keizersgracht 1",
+      extendedAddress: null,
+      city: "Amsterdam",
+      postalCode: "1015 CJ",
+      country: "NL",
+      stateProvince: null,
+    },
+    contactInfo: { tel: "+31 20 555 0100", email: "alice@example.com" },
+    country: "NL",
+    currency: "EUR",
+    paymentRouting: null,
+  };
+  const ORG_BILLING_DETAILS = {
+    legalName: "Acme Foundation AG",
+    taxId: "CHE-123.456.789",
+    corpRegId: "CH-020.3.123.456-7",
+    address: {
+      streetAddress: "Bahnhofstrasse 10",
+      extendedAddress: "Floor 3",
+      city: "Zurich",
+      stateProvince: "ZH",
+      postalCode: "8001",
+      country: "CH",
+    },
+    email: "billing@acme.example",
+    tel: "+41 44 555 0100",
+  };
+
+  it("prefills payer from organization billing details and issuer from private profile", async () => {
+    const { reactor, registry, account, load } = aliceSetup();
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: PROFILE,
+      now: AT,
+    });
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+
+    const draftId = await view.create({
+      organizationBillingDetails: ORG_BILLING_DETAILS,
+    });
+    const draftState = reactor.invoices.get(draftId)?.doc.state.global;
+
+    expect(draftState?.issuer).toMatchObject({
+      name: "Alice Consulting",
+      id: { taxId: null, corpRegId: "NL123" },
+      country: "NL",
+      contactInfo: { email: "alice@example.com", tel: "+31 20 555 0100" },
+    });
+    expect(draftState?.payer).toEqual({
+      id: { taxId: "CHE-123.456.789", corpRegId: null },
+      name: "Acme Foundation AG",
+      address: {
+        streetAddress: "Bahnhofstrasse 10",
+        extendedAddress: "Floor 3",
+        city: "Zurich",
+        stateProvince: "ZH",
+        postalCode: "8001",
+        country: "CH",
+      },
+      contactInfo: {
+        email: "billing@acme.example",
+        tel: "+41 44 555 0100",
+      },
+      country: "CH",
+      paymentRouting: null,
+    });
+  });
+
+  it("falls back to corpRegId when taxId is null, matching issuer prefill", async () => {
+    const { reactor, load } = aliceSetup();
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+
+    const draftId = await view.create({
+      organizationBillingDetails: {
+        ...ORG_BILLING_DETAILS,
+        taxId: null,
+        corpRegId: "REG-999",
+      },
+    });
+    const draftState = reactor.invoices.get(draftId)?.doc.state.global;
+    expect(draftState?.payer.id).toEqual({
+      taxId: "REG-999",
+      corpRegId: null,
+    });
+  });
+
+  it("leaves payer empty when organization billing details are null", async () => {
+    const { reactor, registry, account, load } = aliceSetup();
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: PROFILE,
+      now: AT,
+    });
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+
+    const draftId = await view.create({ organizationBillingDetails: null });
+    const draftState = reactor.invoices.get(draftId)?.doc.state.global;
+    expect(draftState?.issuer.name).toBe("Alice Consulting");
+    expect(draftState?.payer).toEqual({
+      id: null,
+      name: null,
+      address: null,
+      contactInfo: null,
+      country: null,
+      paymentRouting: null,
+    });
+  });
+
+  it("does not touch existing drafts when organization billing details change later", async () => {
+    const { reactor, load } = aliceSetup();
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+
+    const firstId = await view.create({
+      organizationBillingDetails: ORG_BILLING_DETAILS,
+    });
+    const firstBefore = structuredClone(
+      reactor.invoices.get(firstId)?.doc.state.global.payer,
+    );
+    const firstRevision =
+      reactor.invoices.get(firstId)?.doc.header.revision.global;
+
+    const secondId = await view.create({
+      organizationBillingDetails: {
+        ...ORG_BILLING_DETAILS,
+        legalName: "Updated Org GmbH",
+        email: "new@acme.example",
+      },
+    });
+
+    expect(reactor.invoices.get(firstId)?.doc.state.global.payer).toEqual(
+      firstBefore,
+    );
+    expect(reactor.invoices.get(firstId)?.doc.header.revision.global).toBe(
+      firstRevision,
+    );
+    expect(reactor.invoices.get(secondId)?.doc.state.global.payer.name).toBe(
+      "Updated Org GmbH",
+    );
+    expect(
+      reactor.invoices.get(secondId)?.doc.state.global.payer.contactInfo?.email,
+    ).toBe("new@acme.example");
+  });
+
+  it("creates an empty draft first and skips payer prefill if isolation fails", async () => {
+    const { reactor, load } = aliceSetup();
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+
+    const origCreate = reactor.port.createInvoice.bind(reactor.port);
+    reactor.port.createInvoice = async (input) => {
+      const id = await origCreate(input);
+      // Simulate an unexpected parent appearing right after empty creation.
+      reactor.addParent(id, ORG_DRIVE);
+      return id;
+    };
+
+    await expect(
+      view.create({ organizationBillingDetails: ORG_BILLING_DETAILS }),
+    ).rejects.toThrow();
+
+    const [created] = [...reactor.invoices.values()];
+    expect(created.doc.state.global.payer.name).toBeNull();
+  });
+});

@@ -43,7 +43,7 @@ Reviewers and payment operators together, as the screens group their work under 
 _Avoid_: Finance team, back office
 
 **Administrator**:
-A member role that manages the directory, roles, activation and policies and can read the directory history; the role alone gives no access to invoices.
+A member role that manages the directory, roles, activation, policies and the organization billing details and can read the directory history; the role alone gives no access to invoices.
 _Avoid_: Owner, superuser, operator
 
 **Host operator**:
@@ -64,8 +64,12 @@ _Avoid_: Organization settings, flags
 An administrator's request to turn one or both policies off; nothing changes until a different administrator confirms it, and any administrator can cancel it.
 _Avoid_: Policy disable request, policy turn-off, pending policy change
 
+**Organization billing details**:
+The organization's legal name, tax ID or company registration number, address, billing email and phone, kept in the Billing workspace; every member reads them, only an administrator changes them, and a new draft takes them as its bill-to party.
+_Avoid_: Organization profile, company details, payer details
+
 **Directory history**:
-The read-only record, visible to administrators, of who changed directory entries or policies and when.
+The read-only record, visible to administrators, of who changed directory entries, policies or the organization billing details and when.
 _Avoid_: Changes log, audit log, audit trail
 
 ### Drives and documents

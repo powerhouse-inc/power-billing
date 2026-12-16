@@ -23,3 +23,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0019. A rotated billing key keeps old organizations but never starts new ones](0019-rotated-billing-keys-and-re-anchoring.md)
 - [0020. Files in private drafts stay private until the contributor submits them](0020-files-in-private-drafts.md)
 - [0021. The private space on this device has no drive](0021-the-private-space-has-no-drive.md)
+- [0022. The organization's billing details live in the Billing workspace and fill in the payer of a new draft](0022-organization-billing-details.md)

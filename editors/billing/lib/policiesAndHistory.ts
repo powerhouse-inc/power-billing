@@ -203,6 +203,20 @@ export function formatHistoryDateTime(raw: string): string {
   }).format(new Date(parsed));
 }
 
+const BILLING_DETAIL_FIELD_LABELS: Readonly<Record<string, string>> = {
+  legalName: "legal name",
+  taxId: "tax ID",
+  corpRegId: "company registration",
+  "address.streetAddress": "street address",
+  "address.extendedAddress": "address line 2",
+  "address.city": "city",
+  "address.stateProvince": "state/province",
+  "address.postalCode": "postal code",
+  "address.country": "country",
+  email: "billing email",
+  tel: "phone",
+};
+
 export function formatDirectoryChange(
   change: DirectoryChange,
   actorAddress: string | null,
@@ -293,6 +307,18 @@ export function formatDirectoryChange(
       return {
         text: `Declined ${requester}'s request to turn off ${formatPolicyNames(change.policies)}`,
         badge: { label: "Request declined", tone: "slate" },
+      };
+    }
+    case "billingDetailsUpdated": {
+      const labels = change.fields.map(
+        (field) => BILLING_DETAIL_FIELD_LABELS[field] ?? field,
+      );
+      return {
+        text:
+          labels.length > 0
+            ? `Updated organization billing details (${labels.join(", ")})`
+            : "Updated organization billing details",
+        badge: { label: "Billing details", tone: "slate" },
       };
     }
   }

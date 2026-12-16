@@ -35,6 +35,12 @@ import type {
   LegalEntity,
   Status as InvoiceStatus,
 } from "@powerhousedao/invoice/document-models/invoice";
+import type {
+  OrganizationBillingAddress,
+  OrganizationBillingDetails,
+} from "./organizationBillingDetails.js";
+
+export type { OrganizationBillingAddress, OrganizationBillingDetails };
 
 export const BILLING_PROTOCOL_VERSION = 1 as const;
 
@@ -133,6 +139,7 @@ const HISTORY_PAGE_FIELDS = `
       ... on BillingApiPolicyOffRequested { kind policies }
       ... on BillingApiPolicyOffConfirmed { kind policies requestedBy requestedByName }
       ... on BillingApiPolicyOffCancelled { kind policies requestedBy requestedByName }
+      ... on BillingApiBillingDetailsUpdated { kind fields }
     }
   }
   nextBefore
@@ -163,6 +170,14 @@ const WORKSPACE_FRAGMENTS = /* GraphQL */ `
       requestedBy
       requestedByName
       requestedAt
+    }
+    billingDetails {
+      legalName
+      taxId
+      corpRegId
+      address { ${POSTAL_ADDRESS_FIELDS} }
+      email
+      tel
     }
     can
   }
@@ -226,6 +241,7 @@ export const COMMAND_TYPES = Object.keys({
   payAgain: true,
   closePayment: true,
   setPolicies: true,
+  setBillingDetails: true,
   directoryHistory: true,
   requestPolicyOff: true,
   confirmPolicyOff: true,
@@ -349,6 +365,17 @@ export const COMMAND_INPUT_SHAPES: Record<CommandType, InputShape> = {
     policies: {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: true,
+    },
+  },
+  setBillingDetails: {
+    revision: true,
+    billingDetails: {
+      legalName: true,
+      taxId: true,
+      corpRegId: true,
+      address: POSTAL_ADDRESS_INPUT,
+      email: true,
+      tel: true,
     },
   },
   directoryHistory: { before: true, limit: true },
@@ -517,6 +544,14 @@ export type Workspace = {
    */
   policyRequest?: PolicyRequest | null;
   /**
+   * Added 2026-12-16 (ADR 0022): the organization's shared billing details
+   * (legal name, tax/registration IDs, address, billing email and phone) for
+   * prefilling new drafts' bill-to party. Visible to every current member;
+   * null when not set, for former members, for non-members, and while
+   * `unconfigured`. Only administrators change them, with `setBillingDetails`.
+   */
+  billingDetails?: OrganizationBillingDetails | null;
+  /**
    * Added 2026-12-16 (07i): the server's prediction of the workspace-level
    * commands the caller may run now (see `WorkspaceAbility`). The server
    * still checks every command. Absent from older servers.
@@ -587,6 +622,7 @@ export type PolicyRequest = {
 export type WorkspaceAbility =
   | "saveDirectory"
   | "setPolicies"
+  | "setBillingDetails"
   | "directoryHistory"
   | "changeOwnRoles"
   | "requestPolicyOff"
@@ -642,6 +678,11 @@ export type DirectoryChange =
       policies: PolicyName[];
       requestedBy: Address;
       requestedByName: string;
+    }
+  /** Added 2026-12-16 (ADR 0022): the actor updated the organization's billing details. */
+  | {
+      kind: "billingDetailsUpdated";
+      fields: string[];
     };
 
 /**
@@ -1052,6 +1093,17 @@ export type Command =
    * records the caller and its own time.
    */
   | { type: "setPolicies"; revision: number; policies: Policies }
+  /**
+   * Added 2026-12-16 (ADR 0022). Administrator only, phase `setup` or
+   * `active`. Replaces the organization's shared billing details. `revision`
+   * is `directory.revision`; a stale one gets `STALE_REVISION`, and an
+   * accepted change increments it.
+   */
+  | {
+      type: "setBillingDetails";
+      revision: number;
+      billingDetails: OrganizationBillingDetails;
+    }
   /*
    * ADR 0013 (added 2026-12-16): `setPolicies` turns a policy on at once,
    * and refuses turning one off (`SECOND_ADMIN_REQUIRED`); that takes the
