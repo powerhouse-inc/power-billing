@@ -136,12 +136,20 @@ export function buildSubmissionPayload(
  * Never embeds private URLs, clear-text draft ids, or private notes.
  * Re-submitting the same draft revision with identical content returns `duplicate: true`,
  * while submitting conflicting content for the same revision triggers `IDEMPOTENCY_CONFLICT`.
+ * A correction (`replaces` = the returned submission id, ADR 0007) is a different
+ * submission from the original, so the id it replaces is part of its key; a retry
+ * of the same correction still gets the same key. Without `replaces` the key is
+ * the original format, so existing keys keep matching.
  */
 export async function computeSubmissionKey(params: {
   draftId: string;
   revision: number;
+  replaces?: string | null;
 }): Promise<string> {
-  const input = `billing:submission:v1:${params.draftId}:${params.revision}`;
+  const replaces = params.replaces?.trim();
+  const input =
+    `billing:submission:v1:${params.draftId}:${params.revision}` +
+    (replaces ? `:replaces:${replaces}` : "");
   const bytes = new TextEncoder().encode(input);
   const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
   const hex = Array.from(new Uint8Array(digest))
