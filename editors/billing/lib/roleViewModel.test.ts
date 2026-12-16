@@ -768,6 +768,57 @@ describe("buildSubmissionPayload and computeSubmissionKey", () => {
   });
 });
 
+describe("computeSubmissionKey for corrections (ticket 21b)", () => {
+  const base = { draftId: "draft-abc", revision: 4 };
+
+  it("a correction with no edits gets its own key, not the original's", async () => {
+    const original = await computeSubmissionKey(base);
+    const correction = await computeSubmissionKey({
+      ...base,
+      replaces: "sub-returned-1",
+    });
+    expect(correction).not.toBe(original);
+    expect(correction).toMatch(/^sub-[0-9a-f]{64}$/);
+    expect(correction).not.toContain("sub-returned-1");
+  });
+
+  it("retrying the same correction reuses its key", async () => {
+    const a = await computeSubmissionKey({
+      ...base,
+      replaces: "sub-returned-1",
+    });
+    const b = await computeSubmissionKey({
+      ...base,
+      replaces: " sub-returned-1 ",
+    });
+    expect(a).toBe(b);
+    const other = await computeSubmissionKey({
+      ...base,
+      replaces: "sub-returned-2",
+    });
+    expect(other).not.toBe(a);
+  });
+
+  it("a normal first submit keeps the original key format", async () => {
+    const digest = await globalThis.crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode("billing:submission:v1:draft-abc:4"),
+    );
+    const expected =
+      "sub-" +
+      Array.from(new Uint8Array(digest))
+        .map((x) => x.toString(16).padStart(2, "0"))
+        .join("");
+    expect(await computeSubmissionKey(base)).toBe(expected);
+    expect(await computeSubmissionKey({ ...base, replaces: null })).toBe(
+      expected,
+    );
+    expect(await computeSubmissionKey({ ...base, replaces: "" })).toBe(
+      expected,
+    );
+  });
+});
+
 describe("submitted drafts leave the To submit count", () => {
   const draftDoc = createInvoiceDocument({
     global: { invoiceNo: "INV-D", currency: "USD", totalPriceTaxIncl: 100 },

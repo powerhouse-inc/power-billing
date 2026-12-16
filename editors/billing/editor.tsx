@@ -520,6 +520,7 @@ function AuthenticatedBillingApp({
         (await computeSubmissionKey({
           draftId: payload.draftId,
           revision: payload.revision,
+          replaces: payload.replaces,
         }));
 
       const result = await billingWs.runCommand({

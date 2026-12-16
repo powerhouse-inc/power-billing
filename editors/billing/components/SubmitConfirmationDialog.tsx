@@ -667,6 +667,7 @@ function SubmitConfirmationDialogBody({
     const submissionKey = await computeSubmissionKey({
       draftId,
       revision: draftRevision,
+      replaces: replacesValue,
     });
 
     if (!mountedRef.current) return;
