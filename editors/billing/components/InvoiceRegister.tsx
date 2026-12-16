@@ -10,9 +10,11 @@ import {
   Plus,
 } from "lucide-react";
 import { formatClosureReason } from "../lib/correctionComparison.js";
+import { isDraftEntry } from "../lib/roleViewModel.js";
 import type {
   BillingEntry,
   BillingPage,
+  DraftBillingEntry,
   SubmissionBillingEntry,
 } from "../types.js";
 import {
@@ -90,7 +92,7 @@ function pageSubtitle(
     case "Payments":
       return paymentsTab === "Closed" ? "Closed payments" : "Payment queue";
     case "Drafts":
-      return "Private drafts";
+      return "To submit";
     case "Receipts":
       return "Confirmed payments";
     case "Outstanding":
@@ -133,6 +135,7 @@ export function InvoiceRegister({
   creatingDraft = false,
   loading,
   onOpen,
+  onOpenSubmission,
   onCreateDraft,
 }: {
   page: BillingPage;
@@ -153,6 +156,8 @@ export function InvoiceRegister({
   creatingDraft?: boolean;
   loading?: boolean;
   onOpen: (entry: BillingEntry) => void;
+  /** Open a submission's detail by id (Drafts "View submission"). */
+  onOpenSubmission?: (submissionId: string) => void;
   onCreateDraft: () => void;
 }) {
   const [statusFilter, setStatusFilter] = useState<StatusFilterKey>("All");
@@ -167,12 +172,23 @@ export function InvoiceRegister({
   const paymentsTab = controlledPaymentsTab ?? localPaymentsTab;
   const setPaymentsTab = onPaymentsTabChange ?? setLocalPaymentsTab;
 
+  // Drafts: the list and its count are the drafts still "to submit"; drafts
+  // already submitted sit in their own "Submitted" group below.
+  const submittedDrafts: readonly DraftBillingEntry[] =
+    page === "Drafts"
+      ? pageEntries.filter(
+          (e): e is DraftBillingEntry => e.kind === "draft" && !e.needsWork,
+        )
+      : [];
+
   const activeEntries: readonly BillingEntry[] =
     page === "Review" && reviewTab === "Decided by you"
       ? decidedEntries
       : page === "Payments" && paymentsTab === "Closed"
         ? closedPaymentEntries
-        : pageEntries;
+        : page === "Drafts"
+          ? pageEntries.filter(isDraftEntry)
+          : pageEntries;
 
   const isReviewQueue = page === "Review" && reviewTab === "Waiting for review";
   const isDecidedList = page === "Review" && reviewTab === "Decided by you";
@@ -326,7 +342,11 @@ export function InvoiceRegister({
         ) : null}
       </div>
 
-      {visible.length > 0 ? (
+      {visible.length === 0 && submittedDrafts.length > 0 ? (
+        <p className="bl-note">
+          Nothing left to submit. Your submitted drafts are listed below.
+        </p>
+      ) : visible.length > 0 ? (
         <table className="bl-table">
           <thead>
             <tr>
@@ -503,6 +523,51 @@ export function InvoiceRegister({
           )}
         </div>
       )}
+
+      {submittedDrafts.length > 0 ? (
+        <section className="bl-submitted" aria-labelledby="bl-submitted-title">
+          <div className="bl-toolbar">
+            <h3 id="bl-submitted-title">
+              Submitted{" "}
+              <span className="bl-note">{submittedDrafts.length}</span>
+            </h3>
+            <span className="bl-note">
+              Private copies kept with their history. The published invoice is
+              counted under its stage.
+            </span>
+          </div>
+          <ul className="bl-submitted-list">
+            {submittedDrafts.map((draft) => {
+              const linked = draft.linkedSubmission;
+              return (
+                <li key={draft.key}>
+                  <span className="bl-row">
+                    <FileText aria-hidden="true" />
+                    <span>{draft.invoiceNo}</span>
+                    <LockKeyhole aria-hidden="true" />
+                  </span>
+                  {linked ? (
+                    <Status
+                      value={linked.status}
+                      finalRejection={isFinalRejection(linked)}
+                    />
+                  ) : null}
+                  {draft.linkedSubmissionId && onOpenSubmission ? (
+                    <Button
+                      onClick={() =>
+                        onOpenSubmission(draft.linkedSubmissionId!)
+                      }
+                      aria-label={`View submission for ${draft.invoiceNo}`}
+                    >
+                      View submission
+                    </Button>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
     </>
   );
 }

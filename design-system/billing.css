@@ -847,6 +847,36 @@
   font-weight: 470;
 }
 
+.billing .bl-submitted-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.billing .bl-submitted-list li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--bl-line);
+}
+
+.billing .bl-submitted-list li > .bl-row {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.billing .bl-submitted-list li > .bl-badge {
+  flex: 0 0 auto;
+}
+
+.billing .bl-submitted-list li > button {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
 .billing .bl-toolbar .ba-status,
 .billing .bl-toolbar .bl-sort select {
   width: auto;

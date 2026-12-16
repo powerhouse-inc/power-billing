@@ -6,6 +6,7 @@ import {
   draftToBillingEntry,
   submissionToBillingEntry,
 } from "../lib/roleViewModel.js";
+import { getStageMeta } from "../vocabulary.js";
 import { InvoiceRegister } from "./InvoiceRegister.js";
 import { mountReact } from "./testDom.js";
 import type { MountedTree } from "./testDom.js";
@@ -393,9 +394,90 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
         onCreateDraft={vi.fn()}
       />,
     );
-    expect(mounted.container.textContent).toContain("Private drafts");
+    expect(mounted.container.textContent).toContain("To submit");
     expect(mounted.container.textContent).not.toContain(
       "Private drafts & returns",
     );
+  });
+});
+
+describe("InvoiceRegister Drafts groups", () => {
+  let mounted: MountedTree | null = null;
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+  });
+
+  it("lists To submit and Submitted groups and opens the submission", () => {
+    const mkDraft = (no: string, linked: SubmissionSummary | null) =>
+      draftToBillingEntry({
+        doc: createInvoiceDocument({
+          global: { invoiceNo: no, currency: "USD" },
+        }),
+        address: ALICE,
+        displayName: "Alice",
+        sourceLabel: "This device",
+        linkedSubmissionId: linked?.id ?? null,
+        mine: linked ? [linked] : [],
+      });
+    const live = makeSummary({ id: "sub-live", status: "ISSUED" });
+    const fresh = mkDraft("INV-NEW", null);
+    const sent = mkDraft("INV-SENT", live);
+    const onOpenSubmission = vi.fn();
+
+    mounted = mountReact(
+      <InvoiceRegister
+        page="Drafts"
+        headerNote="Alice"
+        summaryEntries={[fresh, sent]}
+        pageEntries={[fresh, sent]}
+        isFinancePage={false}
+        showSummary={false}
+        notice=""
+        canCreateDraft={true}
+        onOpen={vi.fn()}
+        onOpenSubmission={onOpenSubmission}
+        onCreateDraft={vi.fn()}
+      />,
+    );
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("To submit 1");
+    expect(text).toContain("Submitted 1");
+    expect(text).toContain("INV-SENT");
+    expect(text).toContain(getStageMeta("ISSUED", false)[0]);
+    const view = mounted.container.findOne(
+      (el) => el.tagName === "BUTTON" && el.textContent === "View submission",
+    );
+    expect(view).not.toBeNull();
+    act(() => {
+      view?.click();
+    });
+    expect(onOpenSubmission).toHaveBeenCalledWith("sub-live");
+  });
+
+  it("hides the Submitted group when empty", () => {
+    const fresh = draftToBillingEntry({
+      doc: createInvoiceDocument({ global: { invoiceNo: "INV-NEW" } }),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "This device",
+      linkedSubmissionId: null,
+    });
+    mounted = mountReact(
+      <InvoiceRegister
+        page="Drafts"
+        headerNote="Alice"
+        summaryEntries={[fresh]}
+        pageEntries={[fresh]}
+        isFinancePage={false}
+        showSummary={false}
+        notice=""
+        canCreateDraft={true}
+        onOpen={vi.fn()}
+        onCreateDraft={vi.fn()}
+      />,
+    );
+    expect(mounted.container.textContent).not.toContain("Submitted");
   });
 });

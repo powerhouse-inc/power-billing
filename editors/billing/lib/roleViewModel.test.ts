@@ -11,6 +11,7 @@ import { buildSubmissionPayload, computeSubmissionKey } from "./draftLinks.js";
 import {
   buildWorkspaceCollections,
   deriveRoleViewModel,
+  draftToBillingEntry,
   getEntriesForPage,
   getSubmissionActions,
   isDraftEntry,
@@ -744,5 +745,101 @@ describe("buildSubmissionPayload and computeSubmissionKey", () => {
     expect(k1).not.toBe(k3);
     expect(k1).not.toContain("draft-abc");
     expect(k1).toMatch(/^sub-[0-9a-f]{64}$/);
+  });
+});
+
+describe("submitted drafts leave the To submit count", () => {
+  const draftDoc = createInvoiceDocument({
+    global: { invoiceNo: "INV-D", currency: "USD", totalPriceTaxIncl: 100 },
+  });
+  const entryFor = (linkedId: string | null, mine: SubmissionSummary[]) =>
+    draftToBillingEntry({
+      doc: draftDoc,
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "This device",
+      linkedSubmissionId: linkedId,
+      mine,
+    });
+
+  it("applies the needs-work rule", () => {
+    expect(isDraftEntry(entryFor(null, []))).toBe(true);
+    expect(
+      isDraftEntry(
+        entryFor("s1", [makeSubmission({ id: "s1", status: "ISSUED" })]),
+      ),
+    ).toBe(false);
+    expect(
+      isDraftEntry(
+        entryFor("s1", [
+          makeSubmission({
+            id: "s1",
+            status: "REJECTED",
+            rejection: { reason: "Fix", final: false },
+          }),
+        ]),
+      ),
+    ).toBe(true);
+    expect(
+      isDraftEntry(
+        entryFor("s1", [
+          makeSubmission({
+            id: "s1",
+            status: "REJECTED",
+            rejection: { reason: "No", final: true },
+          }),
+        ]),
+      ),
+    ).toBe(false);
+    expect(
+      isDraftEntry(
+        entryFor("missing", [
+          makeSubmission({ id: "other", status: "ISSUED" }),
+        ]),
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps badge, Drafts page heading count and summary card in agreement", () => {
+    const submitted = createInvoiceDocument({
+      global: { invoiceNo: "INV-SENT", currency: "USD" },
+    });
+    const fresh = createInvoiceDocument({
+      global: { invoiceNo: "INV-NEW", currency: "USD" },
+    });
+    const workspace = makeWorkspace({
+      phase: "active",
+      roles: ["contributor"],
+      mine: [makeSubmission({ id: "sub-live", status: "ISSUED" })],
+    });
+    const collections = buildWorkspaceCollections({
+      workspace,
+      viewModel: deriveRoleViewModel(workspace),
+      drafts: [submitted, fresh],
+      locations: {},
+      draftLinks: new Map([
+        [
+          submitted.header.id,
+          {
+            draftId: submitted.header.id,
+            submissionId: "sub-live",
+            submissionKey: "k",
+            submittedAt: "2026-12-15T10:00:00.000Z",
+            revision: 1,
+          },
+        ],
+      ]),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "This device",
+    });
+    const pageEntries = getEntriesForPage("Drafts", collections);
+    const toSubmit = pageEntries.filter(isDraftEntry);
+    const cardEntries = collections.contributorEntries.filter(isDraftEntry);
+    expect(pageEntries).toHaveLength(2);
+    expect(collections.counts.Drafts).toBe(1);
+    expect(toSubmit).toHaveLength(1);
+    expect(cardEntries).toHaveLength(1);
+    expect(toSubmit[0].invoiceNo).toBe("INV-NEW");
   });
 });

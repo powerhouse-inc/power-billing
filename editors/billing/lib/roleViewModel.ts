@@ -16,6 +16,7 @@ import type {
   SubmissionBillingEntry,
 } from "../types.js";
 import {
+  isFinalRejection,
   isOutstandingStage,
   isPaymentStage,
   shortAddress,
@@ -268,7 +269,17 @@ export function draftToBillingEntry(params: {
   displayName: string;
   sourceLabel: string;
   linkedSubmissionId: string | null;
+  /** The contributor's own submissions, to resolve the link (`workspace.mine`). */
+  mine?: readonly SubmissionSummary[];
 }): DraftBillingEntry {
+  const linkedSubmission = params.linkedSubmissionId
+    ? (params.mine?.find((s) => s.id === params.linkedSubmissionId) ?? null)
+    : null;
+  const needsWork =
+    params.linkedSubmissionId === null ||
+    linkedSubmission === null ||
+    (linkedSubmission.status === "REJECTED" &&
+      !isFinalRejection(linkedSubmission));
   const g = params.doc.state.global;
   const firstDesc =
     g.lineItems[0]?.description.trim() ||
@@ -300,6 +311,8 @@ export function draftToBillingEntry(params: {
     scope: "contributor",
     draftDoc: params.doc,
     linkedSubmissionId: params.linkedSubmissionId,
+    linkedSubmission,
+    needsWork,
   };
 }
 
@@ -347,16 +360,26 @@ export interface WorkspaceCollections {
   counts: Partial<Record<BillingPage, number>>;
 }
 
+/** Every private draft, including those already submitted. */
+export function isPrivateDraftEntry(
+  entry: BillingEntry,
+): entry is DraftBillingEntry {
+  return entry.kind === "draft" && entry.status === "DRAFT";
+}
+
 /**
- * Single rule deciding whether an entry belongs in Drafts.
- * Used identically by the sidebar badge, the Drafts page, and the My invoices
- * Drafts summary card so all three always agree.
+ * Single rule deciding whether an entry counts as a draft still "to submit".
+ * Used identically by the sidebar badge, the Drafts page count and heading,
+ * and the My invoices Drafts summary card so all three always agree.
  *
- * Only private drafts (`DRAFT`) count as drafts; returned or finally rejected
- * published submissions stay in My invoices (CONTEXT.md).
+ * A private draft counts only while it needs work: never submitted, or its
+ * submission was returned for correction, or the submission is unknown. Once
+ * submitted (live or rejected for good) the draft keeps its history in the
+ * Drafts "Submitted" group but its invoice is counted under its stage
+ * (CONTEXT.md).
  */
 export function isDraftEntry(entry: BillingEntry): boolean {
-  return entry.kind === "draft" && entry.status === "DRAFT";
+  return isPrivateDraftEntry(entry) && entry.needsWork;
 }
 
 /**
@@ -459,6 +482,7 @@ export function buildWorkspaceCollections(params: {
           ),
           linkedSubmissionId:
             draftLinks.get(doc.header.id)?.submissionId ?? null,
+          mine: workspace?.mine,
         }),
       )
     : [];
@@ -589,7 +613,7 @@ export function getEntriesForPage(
     case "My invoices":
       return collections.contributorEntries;
     case "Drafts":
-      return collections.contributorEntries.filter(isDraftEntry);
+      return collections.contributorEntries.filter(isPrivateDraftEntry);
     case "Outstanding":
       return collections.contributorEntries.filter((e) =>
         isOutstandingStage(e.status),

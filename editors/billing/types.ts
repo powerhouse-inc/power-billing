@@ -56,6 +56,14 @@ export interface DraftBillingEntry extends BillingEntryBase {
   scope: "contributor";
   draftDoc: InvoiceDocument;
   linkedSubmissionId: string | null;
+  /** The linked submission when it is in the contributor's own list, else null. */
+  linkedSubmission: SubmissionSummary | null;
+  /**
+   * True while the draft still has work to do: never submitted, or its
+   * submission was returned for correction (not rejected for good), or the
+   * submission is unknown. False once it is submitted and live or decided.
+   */
+  needsWork: boolean;
 }
 
 export interface SubmissionBillingEntry extends BillingEntryBase {

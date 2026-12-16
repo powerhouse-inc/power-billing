@@ -284,6 +284,19 @@ function AuthenticatedBillingApp({
     [hasOpenDocument, selectedNode, setSelectedNode],
   );
 
+  const handleOpenSubmission = useCallback(
+    (submissionId: string) => {
+      if (hasOpenDocument || selectedNode) {
+        setSelectedNode(undefined);
+      }
+      setNotice("");
+      setDraftActionError(null);
+      setOpenItem({ kind: "submission", submissionId });
+      focusContentHeading();
+    },
+    [hasOpenDocument, selectedNode, setSelectedNode],
+  );
+
   const handleCreateDraft = useCallback(
     async (
       replacesSubmissionId?: string | null,
@@ -877,6 +890,7 @@ function AuthenticatedBillingApp({
           creatingDraft={creatingDraft}
           loading={billingWs.loading || privateWs.loading}
           onOpen={handleOpenEntry}
+          onOpenSubmission={handleOpenSubmission}
           onCreateDraft={() => void handleCreateDraft()}
         />
       </>
