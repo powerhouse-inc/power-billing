@@ -295,6 +295,9 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         admin: { name: "Alice", address: S.addresses.alice },
       });
       expect(e.code).toBe("FORBIDDEN");
+      const afterRefusal = await ws("admin");
+      expect(afterRefusal.phase).toBe("unconfigured");
+      expect(afterRefusal.organization).toBeNull();
     });
 
     it("bootstraps with the operator as first Billing administrator", async () => {
@@ -330,6 +333,12 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         admin: { name: "X", address: S.addresses.admin },
       });
       expect(again.code).toBe("ALREADY_CONFIGURED");
+      const unchanged = await ws("admin");
+      expect(unchanged.organization).toEqual({
+        name: "E2E Organization",
+        active: false,
+      });
+      expect(unchanged.directory).toEqual(directory);
     });
   });
 
@@ -346,6 +355,9 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         },
       });
       expect(e.code).toBe("SETUP_INCOMPLETE");
+      const unchanged = await ws("admin");
+      expect(unchanged.phase).toBe("setup");
+      expect(unchanged.directory).toEqual(directory);
     });
 
     it("saves the team with roles and bumps the revision", async () => {
@@ -370,6 +382,7 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         },
       });
       expect(e.code).toBe("STALE_REVISION");
+      expect(await currentDirectory()).toEqual(directory);
     });
 
     it("refuses removing the last administrator", async () => {
@@ -379,6 +392,7 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         directory: { ...directory, members: team().slice(1) },
       });
       expect(e.code).toBe("LAST_ADMIN");
+      expect(await currentDirectory()).toEqual(directory);
     });
 
     it("refuses an administrator dropping their own admin role", async () => {
@@ -395,12 +409,17 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         directory: { ...directory, members },
       });
       expect(e.code).toBe("SELF_ADMIN_CHANGE");
+      expect(await currentDirectory()).toEqual(directory);
     });
 
     it("refuses directory changes from a non-administrator and hides the directory", async () => {
-      const e = await refused("alice", { type: "saveDirectory", directory });
+      const e = await refused("alice", {
+        type: "saveDirectory",
+        directory: { ...directory, name: "Alice Rename" },
+      });
       expect(e.code).toBe("FORBIDDEN");
       expect((await ws("alice")).directory).toBeNull();
+      expect(await currentDirectory()).toEqual(directory);
     });
 
     it("activates; deactivation is refused", async () => {
@@ -416,6 +435,9 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         directory: { ...directory, active: false },
       });
       expect(e.code).toBe("INVALID_INPUT");
+      const unchanged = await ws("admin");
+      expect(unchanged.phase).toBe("active");
+      expect(unchanged.directory).toEqual(directory);
     });
 
     it("gives every caller their server-side roles", async () => {
@@ -480,6 +502,12 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         evidence: [],
       });
       expect(e.code).toBe("IDEMPOTENCY_CONFLICT");
+      const unchanged = (
+        await ok("alice", { type: "getSubmission", submissionId: ids.first })
+      ).submission!;
+      expect(unchanged.total).toBe(5000);
+      expect(unchanged.status).toBe("ISSUED");
+      expect((await ws("alice")).mine.map((m) => m.id)).toEqual([ids.first]);
     });
 
     it("Bob cannot see Alice's submission", async () => {
@@ -497,6 +525,10 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         (await refused("bob", { type: "accept", submissionId: ids.first }))
           .code,
       ).toMatch(/^(NOT_FOUND|FORBIDDEN)$/);
+      expect(
+        (await ok("alice", { type: "getSubmission", submissionId: ids.first }))
+          .submission!.status,
+      ).toBe("ISSUED");
     });
 
     it("the administrator role alone reads no invoices", async () => {
@@ -514,6 +546,10 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         (await refused("admin", { type: "accept", submissionId: ids.first }))
           .code,
       ).toMatch(/^(NOT_FOUND|FORBIDDEN)$/);
+      expect(
+        (await ok("alice", { type: "getSubmission", submissionId: ids.first }))
+          .submission!.status,
+      ).toBe("ISSUED");
     });
 
     it("a non-member with drive access can neither read nor submit", async () => {
@@ -532,6 +568,9 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         evidence: [],
       });
       expect(e.code).toBe("FORBIDDEN");
+      expect(
+        (await ws("fiona")).review.some((r) => r.invoiceNo === "OLGA-1"),
+      ).toBe(false);
     });
 
     it("Alice cannot review her own submission", async () => {
@@ -539,6 +578,10 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         (await refused("alice", { type: "accept", submissionId: ids.first }))
           .code,
       ).toMatch(/^(FORBIDDEN|SELF_ACTION)$/);
+      expect(
+        (await ok("alice", { type: "getSubmission", submissionId: ids.first }))
+          .submission!.status,
+      ).toBe("ISSUED");
     });
 
     it("finance reviews and rejects with a reason (not final)", async () => {
@@ -581,6 +624,7 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         evidence: [],
       });
       expect(fresh.code).toBe("DUPLICATE_INVOICE");
+      expect((await ws("alice")).mine.map((m) => m.id)).toEqual([ids.first]);
       const out = await step("alice", {
         type: "submit",
         submissionKey: "e2e-draft-1:2",
@@ -602,6 +646,11 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         replaces: ids.first,
       });
       expect(twice.code).not.toBe("UNAVAILABLE");
+      const mineAfter = (await ws("alice")).mine;
+      expect(mineAfter.map((m) => m.id)).toEqual([ids.second, ids.first]);
+      expect(mineAfter.find((m) => m.id === ids.first)?.replacedBy).toBe(
+        ids.second,
+      );
     });
 
     it("finance accepts the correction", async () => {
@@ -653,6 +702,13 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
           })
         ).code,
       ).toMatch(/^(FORBIDDEN|SELF_ACTION)$/);
+      const beforeRecord = (
+        await ok("rex", { type: "getSubmission", submissionId: ids.second })
+      ).submission!;
+      expect(beforeRecord.status).toBe("PAYMENTSCHEDULED");
+      expect(
+        beforeRecord.payments.find((p) => p.id === paymentId)?.txnRef,
+      ).toBeNull();
       const out = await step("rex", {
         type: "recordPayment",
         submissionId: ids.second,
@@ -674,6 +730,13 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         amount: 3999,
       });
       expect(wrong).toMatchObject({ code: "INVALID_INPUT", field: "amount" });
+      const stillUnconfirmed = (
+        await ok("alice", { type: "getSubmission", submissionId: ids.second })
+      ).submission!;
+      expect(stillUnconfirmed.status).toBe("PAYMENTSENT");
+      expect(
+        stillUnconfirmed.payments.find((p) => p.id === paymentId)?.confirmed,
+      ).toBe(false);
       const out = await step("alice", {
         type: "confirmReceipt",
         submissionId: ids.second,
@@ -736,6 +799,10 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         submissionId: ids.fiona,
       });
       expect(e.code).toBe("SELF_ACTION");
+      expect(
+        (await ok("rex", { type: "getSubmission", submissionId: ids.fiona }))
+          .submission!.status,
+      ).toBe("ISSUED");
     });
 
     it("refuses self-payment after another reviewer accepts", async () => {
@@ -746,6 +813,11 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         processorRef: "self",
       });
       expect(e.code).toBe("SELF_ACTION");
+      const beforeSchedule = (
+        await ok("rex", { type: "getSubmission", submissionId: ids.fiona })
+      ).submission!;
+      expect(beforeSchedule.status).toBe("ACCEPTED");
+      expect(beforeSchedule.payments).toEqual([]);
       const out = await step("rex", {
         type: "schedulePayment",
         submissionId: ids.fiona,

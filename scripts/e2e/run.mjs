@@ -312,7 +312,16 @@ try {
   for (const name of Object.keys(ids)) tokens[name] = await bearerFor(name);
   Object.assign(tokens, await strangerTokens(ids.alice.address));
 
-  const granted = ["alice", "bob", "fiona", "rex", "olga"];
+  const granted = [
+    "alice",
+    "bob",
+    "claire",
+    "rosa",
+    "pat",
+    "fiona",
+    "rex",
+    "olga",
+  ];
   const driveId = await setUpOrganizationDrive(
     origin,
     tokens.admin,

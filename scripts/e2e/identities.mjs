@@ -49,6 +49,10 @@ const APP = "billing-e2e";
 export const PERSONAS = {
   alice: "Alice (contributor)",
   bob: "Bob (contributor)",
+  claire:
+    "Claire (Billing administrator without finance roles; not an operator)",
+  rosa: "Rosa (reviewer only)",
+  pat: "Pat (payer: payments role only)",
   fiona: "Fiona (finance: reviewer, payments; also contributor)",
   rex: "Rex (finance: reviewer, payments)",
   olga: "Olga (drive READ grant, not a Billing member)",
