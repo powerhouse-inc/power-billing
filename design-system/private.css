@@ -574,11 +574,11 @@ span.bp-spin {
 .bp-lines-scroll {
   max-width: 100%;
   overflow-x: auto;
-  border-radius: var(--bp-radius-sm);
+  border-radius: var(--bp-radius);
 }
 
 .bp-lines-scroll:focus-visible {
-  outline: 2px solid var(--bp-ring);
+  outline: 3px solid var(--bp-ring);
   outline-offset: 2px;
 }
 
