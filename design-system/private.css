@@ -212,7 +212,7 @@
 
 .bp-profile-form {
   display: grid;
-  gap: 16px;
+  gap: 24px;
 }
 
 .bp-profile-group {
@@ -225,9 +225,17 @@
 }
 
 .bp-profile-group legend {
-  margin-bottom: 2px;
+  margin-bottom: 4px;
   padding: 0;
-  font-weight: 620;
+  color: var(--bp-text);
+  font-size: var(--bl-lead);
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+}
+
+.bp-profile-form .bp-profile-form {
+  gap: 16px;
 }
 
 .bp-profile-grid {
@@ -243,12 +251,6 @@
 .bp-profile-form .bp-details {
   display: grid;
   gap: 10px;
-}
-
-.bp-profile-form .bp-details > summary {
-  min-height: 44px;
-  font-weight: 620;
-  color: var(--bp-text);
 }
 
 .bp-profile-form select.bp-input {
@@ -312,34 +314,122 @@
   color: var(--bp-red);
 }
 
-.bp-profile-popover {
-  padding: 0;
-  border: 1px solid var(--border, #e3e7ed);
-  border-radius: var(--bl-radius, 10px);
-  background: var(--popover, #ffffff);
-  color: var(--popover-foreground, #1c2128);
-  box-shadow: var(--bl-shadow, 0 12px 32px #18264a12);
+/* Select and country panels. document-engineering portals them to <body>, outside
+   .billing, so only Connect's root tokens (--popover, --border, ...) exist here.
+   Tailwind v4 does not scan node_modules, so the library's dark: variants and
+   arbitrary classes are never generated; its light utilities (bg-white,
+   border-gray-300, ...) are. In the package stylesheet these rules sit in the
+   external-packages layer, below Connect's utilities, so every property that
+   fights a library utility is !important (important reverses layer order). */
+.bp-select-panel {
+  padding: 0 !important;
+  overflow: hidden;
+  border: 1px solid var(--border, #e3e7ed) !important;
+  border-radius: var(--bl-radius, 10px) !important;
+  background: var(--popover, #ffffff) !important;
+  color: var(--popover-foreground, #1c2128) !important;
+  box-shadow: var(--bl-shadow, 0 12px 32px #18264a1f) !important;
 }
 
-.dark .bp-profile-popover {
-  border-color: var(--border, #343b46);
-  background: var(--popover, #1a1d22);
-  color: var(--popover-foreground, #f3f5f7);
+.dark .bp-select-panel {
+  border-color: var(--border, #343b46) !important;
+  background: var(--popover, #1a1d22) !important;
+  color: var(--popover-foreground, #f3f5f7) !important;
 }
 
-.bp-profile-popover .select__search {
-  background: transparent;
-  color: inherit;
+.bp-select-panel .select__list {
+  max-height: 300px;
+  overflow-y: auto;
 }
 
-.bp-profile-popover .select__list-item,
-.bp-profile-popover .select__list-item * {
+.bp-select-panel div:has(> .select__search) {
+  background: transparent !important;
+}
+
+.bp-select-panel .select__search {
+  background: transparent !important;
   color: inherit !important;
 }
 
-.bp-profile-popover .select__list-item[aria-selected="true"],
-.bp-profile-popover .select__list-item:hover {
-  background: var(--bl-soft, #f1f3f6);
+.bp-select-panel .select__search::placeholder {
+  color: var(--muted-foreground, #5f6b7a) !important;
+}
+
+.bp-select-panel [cmdk-empty] {
+  color: var(--muted-foreground, #5f6b7a) !important;
+}
+
+.bp-select-panel .select__list-item {
+  border-color: transparent !important;
+  color: inherit !important;
+}
+
+.bp-select-panel .select__list-item * {
+  color: inherit !important;
+}
+
+.bp-select-panel .select__list-item[data-selected="true"],
+.bp-select-panel .select__list-item[aria-selected="true"],
+.bp-select-panel .select__list-item:hover {
+  background: color-mix(
+    in oklab,
+    var(--popover-foreground, currentColor) 10%,
+    transparent
+  ) !important;
+}
+
+.bp-select-panel .select__list-item [class*="bg-gray-900"] {
+  background: var(--primary, currentColor) !important;
+  color: var(--primary-foreground, #ffffff) !important;
+}
+
+.bp-select-panel .select__list-item [class*="border-gray-700"],
+.bp-select-panel .select__list-item [class*="border-gray-800"] {
+  border-color: var(--border, currentColor) !important;
+}
+
+/* A flag that fails to load keeps its box, so the row does not shift. */
+.bp-select-panel .select__list-item img,
+.bp-private .bp-field button[role="combobox"] img {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  font-size: 0;
+}
+
+/* Library controls inside the profile form. */
+.bp-private .bp-field label {
+  color: var(--bp-text) !important;
+}
+
+.bp-private .bp-field .bp-input {
+  background: var(--bp-surface) !important;
+  color: var(--bp-text) !important;
+  border-color: var(--bp-field) !important;
+  box-shadow: none !important;
+  --tw-ring-offset-color: transparent;
+}
+
+.bp-private .bp-field .bp-input[aria-invalid="true"] {
+  border-color: var(--bp-red) !important;
+}
+
+.bp-private .bp-field .bp-input::placeholder,
+.bp-private .bp-field .bp-input [class*="text-gray-600"],
+.bp-private .bp-field .bp-input [class*="text-gray-500"] {
+  color: var(--bp-muted) !important;
+}
+
+.bp-private .bp-field button[role="combobox"].bp-input:hover:not(:disabled) {
+  background: var(--bp-soft) !important;
+  border-color: var(--bp-field) !important;
+}
+
+.bp-private .bp-field .bp-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .bp-private :focus-visible,
@@ -453,19 +543,21 @@
   gap: 4px;
 }
 
-.bp-check {
+.bp-check,
+.billing .bp-private label.bp-check {
   display: flex;
   gap: 10px;
-  align-items: flex-start;
+  align-items: center;
   min-height: 44px;
   cursor: pointer;
-  font-weight: 600;
+  font-size: var(--bl-body);
+  font-weight: 550;
 }
 
 .bp-check input {
-  margin-top: 3px;
-  width: 16px;
-  height: 16px;
+  margin: 0;
+  width: 18px;
+  height: 18px;
   accent-color: var(--bp-primary);
   flex: none;
 }
@@ -513,12 +605,41 @@
   color: var(--bp-blue);
 }
 
-.bp-details summary {
-  cursor: pointer;
-  color: var(--bp-muted);
-  min-height: 32px;
+.bp-details > summary {
   display: flex;
   align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  border-radius: var(--bp-radius);
+  cursor: pointer;
+  color: var(--bp-text);
+  font-weight: 620;
+  list-style: none;
+}
+
+.bp-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.bp-details > summary::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 4px 0 6px;
+  border-right: 2px solid var(--bp-muted);
+  border-bottom: 2px solid var(--bp-muted);
+  transform: rotate(-45deg);
+}
+
+.bp-details[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .bp-details > summary::before {
+    transition: transform var(--bp-fast);
+  }
 }
 
 .bp-draft-list {

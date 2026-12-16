@@ -477,7 +477,7 @@ function ProfileSelect({
           )
         }
         className="bp-input"
-        contentClassName="bp-select-content"
+        contentClassName="bp-select-panel"
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${id}-error` : undefined}
       />
@@ -485,6 +485,12 @@ function ProfileSelect({
     </div>
   );
 }
+
+/**
+ * CountryCodeField's types omit `contentClassName`, but CountryCodePicker spreads
+ * unknown props into Select, which applies it to the dropdown panel.
+ */
+const PANEL_PROPS = { contentClassName: "bp-select-panel" };
 
 function ProfileCountry({
   id,
@@ -518,6 +524,7 @@ function ProfileCountry({
         includeDependentAreas
         onChange={(selected) => onChange(field, selected)}
         className="bp-input"
+        {...PANEL_PROPS}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy}
       />
