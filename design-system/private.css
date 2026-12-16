@@ -18,6 +18,7 @@
 .bp-private,
 .bp-draft-bar,
 .bp-draft-warning,
+.bp-draft-files,
 .bp-notice {
   --bp-text: var(--bl-text, var(--foreground));
   --bp-muted: var(--bl-muted, var(--muted-foreground));
@@ -52,6 +53,7 @@
 .dark .bp-private,
 .dark .bp-draft-bar,
 .dark .bp-draft-warning,
+.dark .bp-draft-files,
 .dark .bp-notice {
   color-scheme: dark;
 }
@@ -208,9 +210,142 @@
   font-size: var(--bl-small);
 }
 
+.bp-profile-form {
+  display: grid;
+  gap: 16px;
+}
+
+.bp-profile-group {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.bp-profile-group legend {
+  margin-bottom: 2px;
+  padding: 0;
+  font-weight: 620;
+}
+
+.bp-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.bp-profile-grid .bp-field {
+  min-width: 0;
+}
+
+.bp-profile-form .bp-details {
+  display: grid;
+  gap: 10px;
+}
+
+.bp-profile-form .bp-details > summary {
+  min-height: 44px;
+  font-weight: 620;
+  color: var(--bp-text);
+}
+
+.bp-profile-form select.bp-input {
+  appearance: auto;
+}
+
+.bp-private .bp-field label {
+  color: var(--bp-text);
+  font-size: var(--bl-small);
+  font-weight: 600;
+}
+
+.bp-private .bp-field .bp-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--bp-control);
+  height: auto;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--bp-field);
+  border-radius: var(--bp-radius);
+  background: var(--bp-surface);
+  color: var(--bp-text);
+  font: inherit;
+  font-size: var(--bl-body);
+  line-height: 1.4;
+  text-align: left;
+}
+
+.bp-private .bp-field .bp-input[aria-invalid="true"] {
+  border-color: var(--bp-red);
+}
+
+.bp-private .bp-field button[role="combobox"].bp-input {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.bp-private .bp-field .bp-input > *,
+.bp-private .bp-field .bp-input span,
+.bp-private .bp-field .bp-input [class*="text-gray"] {
+  color: inherit !important;
+  font: inherit;
+}
+
+.bp-private .bp-field .bp-input svg {
+  flex: none;
+  color: var(--bp-muted);
+}
+
+.bp-private .bp-field .bp-input:focus-visible {
+  outline: 3px solid var(--bp-ring);
+  outline-offset: 2px;
+}
+
+.bp-private .bp-field [class*="text-orange"],
+.bp-private .bp-field [class*="text-red"] {
+  color: var(--bp-red);
+}
+
+.bp-profile-popover {
+  padding: 0;
+  border: 1px solid var(--border, #e3e7ed);
+  border-radius: var(--bl-radius, 10px);
+  background: var(--popover, #ffffff);
+  color: var(--popover-foreground, #1c2128);
+  box-shadow: var(--bl-shadow, 0 12px 32px #18264a12);
+}
+
+.dark .bp-profile-popover {
+  border-color: var(--border, #343b46);
+  background: var(--popover, #1a1d22);
+  color: var(--popover-foreground, #f3f5f7);
+}
+
+.bp-profile-popover .select__search {
+  background: transparent;
+  color: inherit;
+}
+
+.bp-profile-popover .select__list-item,
+.bp-profile-popover .select__list-item * {
+  color: inherit !important;
+}
+
+.bp-profile-popover .select__list-item[aria-selected="true"],
+.bp-profile-popover .select__list-item:hover {
+  background: var(--bl-soft, #f1f3f6);
+}
+
 .bp-private :focus-visible,
 .bp-draft-bar :focus-visible,
 .bp-draft-warning :focus-visible,
+.bp-draft-files :focus-visible,
 .bp-notice :focus-visible {
   outline: 3px solid var(--bp-ring);
   outline-offset: 2px;
@@ -489,6 +624,25 @@ span.bp-spin {
   padding: 10px 16px;
   border-bottom: 1px solid var(--bp-line);
   background: var(--bp-surface);
+}
+
+/* Files kept with a private draft (ADR 0020), below the invoice editor. */
+.bp-draft-files {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border-top: 1px solid var(--bp-line);
+  background: var(--bp-surface);
+  color: var(--bp-text);
+}
+
+.bp-draft-files h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.bp-draft-files p {
+  margin: 0;
 }
 
 .bp-lines {

@@ -7,7 +7,19 @@
  * unexpected. Anything unexpected refuses the workspace instead of guessing.
  * It never writes to the organization drive the app is open on.
  */
-import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
+import type {
+  InvoiceDocument,
+  InvoiceState,
+} from "@powerhousedao/invoice/document-models/invoice";
+import { validateContributorProfile } from "../../../billing/contributorProfile.js";
+import type { ContributorProfileValues } from "../../../billing/contributorProfile.js";
+import { ContributorProfile } from "./contributor-profile-model.js";
+import type {
+  ContributorProfileAction,
+  ContributorProfileEntry,
+  ContributorProfileState,
+} from "./contributor-profile-model.js";
+import { profileToInvoiceIssuer } from "./profile.js";
 import { dropLegacyStorage, migrateLegacyStorage } from "./legacy-storage.js";
 import type { LegacyStorage } from "./legacy-storage.js";
 import {
@@ -60,7 +72,14 @@ export interface PrivateStoragePort {
     graphqlEndpoint: string;
   }): Promise<void>;
   listInvoices(driveId: string): Promise<InvoiceDocument[]>;
-  createInvoice(input: { driveId: string; name: string }): Promise<string>;
+  createInvoice(input: {
+    driveId: string;
+    name: string;
+    /** Issuer prefilled from the private profile on a new draft only. */
+    issuer?: InvoiceState["issuer"];
+    /** Default currency prefilled from the private profile on a new draft only. */
+    currency?: string;
+  }): Promise<string>;
   /** The Billing Private Index documents in one drive of the local reactor. */
   listPrivateIndexes(driveId: string): Promise<PrivateIndexEntry[]>;
   /** Creates an empty private index in a drive of the local reactor. */
@@ -72,6 +91,18 @@ export interface PrivateStoragePort {
   executePrivateIndex(
     documentId: string,
     actions: readonly PrivateIndexAction[],
+  ): Promise<void>;
+  /** The Contributor Profile documents in one drive of the local reactor. */
+  listProfiles(driveId: string): Promise<ContributorProfileEntry[]>;
+  /** Creates an empty contributor profile in a drive of the local reactor. */
+  createProfile(driveId: string): Promise<string>;
+  /**
+   * Applies actions to a contributor profile. Rejects with
+   * `ContributorProfileRefusedError` when the model refuses one.
+   */
+  executeProfile(
+    documentId: string,
+    actions: readonly ContributorProfileAction[],
   ): Promise<void>;
 }
 
@@ -101,6 +132,13 @@ export interface PrivateDraft {
   driveId: string;
 }
 
+export interface PrivateProfile {
+  documentId: string;
+  driveId: string;
+  location: DraftLocation;
+  state: ContributorProfileState;
+}
+
 export type PrivateWorkspaceView =
   | {
       kind: "refused";
@@ -115,6 +153,10 @@ export type PrivateWorkspaceView =
       account: AccountKey;
       record: WorkspaceRecord;
       drafts: PrivateDraft[];
+      /** The profile used to prefill new drafts, or null before any profile exists. */
+      profile: PrivateProfile | null;
+      /** Every profile document in the private drives, so edits reload the space. */
+      profileDocumentIds: string[];
       /** Every private drive drafts are listed from: device-only drives, then the personal drive. */
       privateDriveIds: string[];
       /** Device-only drives Reset retired: watched for a sync with the organization's host. */
@@ -190,16 +232,40 @@ export async function loadPrivateWorkspace(
 
   const drives = privateDrives(record, deviceDriveIds);
   const listed = await Promise.all(
-    drives.map(async ({ driveId, location }) =>
-      (await input.port.driveExists(driveId))
-        ? (await input.port.listInvoices(driveId)).map(
-            (document): PrivateDraft => ({ document, location, driveId }),
-          )
-        : [],
-    ),
+    drives.map(async ({ driveId, location }) => {
+      if (!(await input.port.driveExists(driveId))) {
+        return {
+          drafts: [] as PrivateDraft[],
+          profiles: [] as PrivateProfile[],
+        };
+      }
+      const [invoices, profiles] = await Promise.all([
+        input.port.listInvoices(driveId),
+        input.port.listProfiles(driveId),
+      ]);
+      return {
+        drafts: invoices.map((document): PrivateDraft => ({
+          document,
+          location,
+          driveId,
+        })),
+        profiles: profiles.map((entry): PrivateProfile => ({
+          documentId: entry.documentId,
+          driveId,
+          location,
+          state: entry.state,
+        })),
+      };
+    }),
   );
-  const drafts = listed.flat();
-  const elsewhere = await draftsInOtherDrives(input.port, drafts);
+  const drafts = listed.flatMap((item) => item.drafts);
+  const profiles = listed.flatMap((item) => item.profiles);
+  const profile = selectProfile(profiles);
+  const elsewhere = await privateDocumentsInOtherDrives(
+    input.port,
+    drafts,
+    profiles,
+  );
   if (elsewhere) return { ...elsewhere, account };
 
   return {
@@ -207,6 +273,8 @@ export async function loadPrivateWorkspace(
     account,
     record,
     drafts,
+    profile,
+    profileDocumentIds: profiles.map((entry) => entry.documentId),
     privateDriveIds: drives.map((drive) => drive.driveId),
     retiredDriveIds,
     indexDocumentIds,
@@ -514,10 +582,11 @@ export function privateSpaceProblem({
     : null;
 }
 
-/** A refusal when a listed draft also sits in a drive other than its own. */
-async function draftsInOtherDrives(
+/** A refusal when a listed private document also sits in another drive. */
+async function privateDocumentsInOtherDrives(
   port: PrivateStoragePort,
   drafts: readonly PrivateDraft[],
+  profiles: readonly PrivateProfile[],
 ): Promise<Refused | null> {
   for (const draft of drafts) {
     const elsewhere = (await port.listParents(draft.document.header.id)).filter(
@@ -535,7 +604,43 @@ async function draftsInOtherDrives(
       };
     }
   }
+  for (const profile of profiles) {
+    const elsewhere = (await port.listParents(profile.documentId)).filter(
+      (parent) => parent !== profile.driveId,
+    );
+    if (elsewhere.length > 0) {
+      return {
+        kind: "refused",
+        reason: documentInAnotherDriveReason("Your private profile", elsewhere),
+        recovery: "connect",
+      };
+    }
+  }
   return null;
+}
+
+/** The newest saved profile in the private drives; a personal drive wins a tie. */
+function selectProfile(
+  profiles: readonly PrivateProfile[],
+): PrivateProfile | null {
+  let best: PrivateProfile | null = null;
+  for (const profile of profiles) {
+    if (best === null) {
+      best = profile;
+      continue;
+    }
+    const a = profile.state.updatedAt ?? "";
+    const b = best.state.updatedAt ?? "";
+    if (
+      a > b ||
+      (a === b &&
+        profile.location === "personal" &&
+        best.location !== "personal")
+    ) {
+      best = profile;
+    }
+  }
+  return best;
 }
 
 export type PersonalSync = "none" | "on" | "stopped";
@@ -549,6 +654,25 @@ function privateDrives(
   if (record.personal)
     drives.push({ driveId: record.personal.driveId, location: "personal" });
   return drives;
+}
+
+async function profilesInDrives(
+  port: PrivateStoragePort,
+  drives: readonly { driveId: string; location: DraftLocation }[],
+): Promise<PrivateProfile[]> {
+  const listed = await Promise.all(
+    drives.map(async ({ driveId, location }) => {
+      if (!(await port.driveExists(driveId))) return [];
+      const entries = await port.listProfiles(driveId);
+      return entries.map((entry): PrivateProfile => ({
+        documentId: entry.documentId,
+        driveId,
+        location,
+        state: entry.state,
+      }));
+    }),
+  );
+  return listed.flat();
 }
 
 async function createPrivateDraft(
@@ -572,9 +696,11 @@ async function createPrivateDraft(
   }
 
   const driveId = await destinationDrive({
-    ...input,
+    account: input.account,
     record,
     personalSync: assessed.personalSync,
+    registry: input.registry,
+    port: input.port,
   });
   if (driveId === input.organizationDriveId) {
     throw new Error(
@@ -592,16 +718,118 @@ async function createPrivateDraft(
     known: input.registry.organizationHosts(),
   });
   if (problem) throw new Error(problem);
-  return input.port.createInvoice({ driveId, name: "New invoice" });
+  const profile = selectProfile(
+    await profilesInDrives(
+      input.port,
+      privateDrives(record, loaded.deviceDriveIds),
+    ),
+  );
+  const issuer = profileToInvoiceIssuer(profile?.state ?? null) ?? undefined;
+  const currency = profile?.state.currency ?? undefined;
+  return input.port.createInvoice({
+    driveId,
+    name: "New invoice",
+    ...(issuer ? { issuer } : {}),
+    ...(currency ? { currency } : {}),
+  });
 }
 
-async function destinationDrive(
-  input: LoadPrivateWorkspaceInput & {
-    account: AccountKey;
-    record: WorkspaceRecord;
-    personalSync: PersonalSync;
-  },
-): Promise<string> {
+/**
+ * Saves the contributor's private profile. Updates the existing profile
+ * document when one is in a private drive; otherwise creates one in the
+ * destination drive for new drafts (device or personal Switchboard).
+ * Checks the same sync-remote guards as a draft write right before writing.
+ */
+export async function savePrivateProfile(input: {
+  account: AccountKey;
+  registry: WorkspaceRegistry;
+  port: PrivateStoragePort;
+  organizationDriveId: string;
+  values: ContributorProfileValues;
+  now?: string;
+}): Promise<void> {
+  const checked = validateContributorProfile(input.values);
+  if (!checked.ok) {
+    throw new Error(
+      `INVALID_INPUT [${checked.issue.field}]: ${checked.issue.message}`,
+    );
+  }
+  const loaded = await readRecord(input.registry, input.account);
+  if (loaded.kind === "refused") {
+    throw new PrivateSpaceRefusal(loaded.reason, loaded.recovery);
+  }
+  const record = loaded.record;
+  const assessed = assessRecord({
+    record,
+    deviceDriveIds: loaded.deviceDriveIds,
+    organizationDriveId: input.organizationDriveId,
+    remotes: input.port.listRemotes(),
+    known: input.registry.organizationHosts(),
+  });
+  if (assessed.kind === "refused") {
+    throw new PrivateSpaceRefusal(assessed.reason, assessed.recovery);
+  }
+  const drives = privateDrives(record, loaded.deviceDriveIds);
+  const profiles = await profilesInDrives(input.port, drives);
+  const existing = selectProfile(profiles);
+  const at = input.now ?? new Date().toISOString();
+  const actions = [
+    ContributorProfile.actions.saveProfile({ ...checked.value, at }),
+  ];
+  if (existing) {
+    const problem = draftWriteProblem({
+      driveId: existing.driveId,
+      location: existing.location,
+      record,
+      organizationDriveId: input.organizationDriveId,
+      remotes: input.port.listRemotes(),
+      known: input.registry.organizationHosts(),
+    });
+    if (problem) throw new Error(problem);
+    await input.port.executeProfile(existing.documentId, actions);
+    return;
+  }
+  const driveId = await destinationDrive({
+    account: input.account,
+    record,
+    personalSync: assessed.personalSync,
+    registry: input.registry,
+    port: input.port,
+  });
+  if (driveId === input.organizationDriveId) {
+    throw new Error(
+      "Billing will not create a private profile in the organization drive.",
+    );
+  }
+  let problem = draftWriteProblem({
+    driveId,
+    location: record.destination,
+    record,
+    organizationDriveId: input.organizationDriveId,
+    remotes: input.port.listRemotes(),
+    known: input.registry.organizationHosts(),
+  });
+  if (problem) throw new Error(problem);
+  const documentId = await input.port.createProfile(driveId);
+  problem = draftWriteProblem({
+    driveId,
+    location: record.destination,
+    record,
+    organizationDriveId: input.organizationDriveId,
+    remotes: input.port.listRemotes(),
+    known: input.registry.organizationHosts(),
+  });
+  if (problem) throw new Error(problem);
+  await input.port.executeProfile(documentId, actions);
+}
+
+async function destinationDrive(input: {
+  account: AccountKey;
+  record: WorkspaceRecord;
+  personalSync: PersonalSync;
+  registry: WorkspaceRegistry;
+  port: PrivateStoragePort;
+}): Promise<string> {
   const { record } = input;
   switch (record.destination) {
     case "personal":

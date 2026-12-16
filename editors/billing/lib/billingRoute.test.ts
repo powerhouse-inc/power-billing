@@ -32,6 +32,10 @@ describe("Billing route in the URL (C10)", () => {
       paymentsTab: "Closed",
       open: { kind: "draft", draftId: "d1", replacesSubmissionId: null },
     });
+    expect(readBillingRoute({ page: "payments", tab: "paid" })).toMatchObject({
+      page: "Payments",
+      paymentsTab: "Paid",
+    });
     // A tab only counts on its own page; an unknown page is the default.
     expect(readBillingRoute({ page: "nope", tab: "decided" })).toMatchObject({
       page: null,
@@ -59,6 +63,7 @@ describe("Billing route in the URL (C10)", () => {
     for (const search of [
       { page: "review", tab: "decided", invoice: "s1" },
       { page: "payments", tab: "closed" },
+      { page: "payments", tab: "paid" },
       { page: "my-invoices" },
       { page: "settings" },
       { page: "drafts" },

@@ -7,17 +7,12 @@ import rawConnectHost from "../../../hosts/connect/host.js";
 import { BILLING_DRIVE_ICON, BILLING_ICON_SVG } from "./billing-icon.js";
 
 const host = rawHost as unknown as {
-  reactor: { drives: { icon: string }[] };
+  reactor: {
+    drives: { icon: string; slug: string; preferredEditor: string }[];
+  };
 };
 const connectHost = rawConnectHost as unknown as {
-  reactor: {
-    drives: {
-      slug: string;
-      name: string;
-      preferredEditor: string;
-      icon: string;
-    }[];
-  };
+  reactor: { drives: Record<string, unknown>[] };
 };
 
 describe("billing drive icon", () => {
@@ -48,10 +43,22 @@ describe("billing drive icon", () => {
     );
   });
 
-  it("gives the Connect host's default drive the same name, editor and icon", () => {
-    const drive = connectHost.reactor.drives[0];
-    expect(drive.name).toBe("Billing");
-    expect(drive.preferredEditor).toBe("billing");
-    expect(drive.icon).toBe(BILLING_DRIVE_ICON);
+  it("gives the Billing drive its own slug, never Connect's default drive's", () => {
+    // Connect routes /d/<slug> to the first drive with that slug, so two
+    // drives sharing one open as the same drive.
+    const billing = host.reactor.drives[0];
+    expect(billing.slug).toBe("billing");
+    expect(billing.preferredEditor).toBe("billing");
+    expect(connectHost.reactor.drives.map((d) => d.slug)).not.toContain(
+      billing.slug,
+    );
+  });
+
+  it("leaves Connect's own default drive a plain drive", () => {
+    // Billing opens from the Switchboard's Billing drive; Connect's local
+    // default drive is a plain "Powerhouse" drive with no app or icon.
+    expect(connectHost.reactor.drives).toEqual([
+      { slug: "powerhouse", name: "Powerhouse" },
+    ]);
   });
 });

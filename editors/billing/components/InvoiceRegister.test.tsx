@@ -240,6 +240,121 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
     expect(closedText).not.toContain("INV-201");
   });
 
+  it("shows a Paid tab in Payments with this month's and earlier months' totals per currency (ADR 0017)", () => {
+    const now = new Date();
+    const thisMonth = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      10,
+      12,
+    ).toISOString();
+    const earlier = new Date(now.getFullYear() - 1, 2, 10, 12);
+    const queued = submissionToBillingEntry({
+      submission: makeSummary({
+        id: "sub-queued",
+        invoiceNo: "INV-QUEUED",
+        status: "ACCEPTED",
+      }),
+      organizationName: "Powerhouse",
+      scope: "payments",
+    });
+    const paid = (id: string, total: number, currency: string, at: string) =>
+      submissionToBillingEntry({
+        submission: makeSummary({
+          id,
+          invoiceNo: id.toUpperCase(),
+          status: "PAYMENTRECEIVED",
+          total,
+          currency,
+          paidAt: at,
+          updatedAt: at,
+        }),
+        organizationName: "Powerhouse",
+        scope: "payments",
+      });
+    const paidEntries = [
+      paid("inv-p1", 1200, "USD", thisMonth),
+      paid("inv-p2", 300, "USD", thisMonth),
+      paid("inv-p3", 80, "EUR", thisMonth),
+      paid("inv-p4", 500, "USD", earlier.toISOString()),
+    ];
+    const onTab = vi.fn();
+    mounted = mountReact(
+      <InvoiceRegister
+        page="Payments"
+        headerNote="Powerhouse"
+        summaryEntries={[queued]}
+        pageEntries={[queued]}
+        paidEntries={paidEntries}
+        onPaymentsTabChange={onTab}
+        paymentsTab="Paid"
+        isFinancePage={true}
+        showSummary={false}
+        notice=""
+        canCreateDraft={false}
+        onOpen={vi.fn()}
+        onCreateDraft={vi.fn()}
+      />,
+    );
+    const text = mounted.container.textContent;
+    expect(text).toContain("INV-P1");
+    expect(text).toContain("INV-P4");
+    expect(text).not.toContain("INV-QUEUED");
+    expect(text).toContain("4 paid by you");
+    const totals = mounted.container.findOne(
+      (el) =>
+        el.tagName === "SECTION" &&
+        el.getAttribute("aria-labelledby") === "bl-paid-totals-title",
+    );
+    expect(totals).not.toBeNull();
+    const totalsText = totals!.textContent;
+    expect(totalsText).toContain("Paid this month");
+    expect(totalsText).toContain("$1,500.00");
+    expect(totalsText).toContain("€80.00");
+    expect(totalsText).toContain("3 invoices");
+    const earlierLabel = new Intl.DateTimeFormat("en-GB", {
+      month: "long",
+      year: "numeric",
+    }).format(earlier);
+    expect(totalsText).toContain(earlierLabel);
+    expect(totalsText).toContain("$500.00");
+    expect(totalsText.indexOf("Paid this month")).toBeLessThan(
+      totalsText.indexOf(earlierLabel),
+    );
+
+    // The Paid tab is one of the Payments lists, and switching reports it.
+    const queueTab = mounted.container.findOne(
+      (el) => el.tagName === "BUTTON" && el.textContent === "Payment queue",
+    );
+    act(() => {
+      queueTab?.click();
+    });
+    expect(onTab).toHaveBeenCalledWith("Payment queue");
+  });
+
+  it("shows an empty Paid tab with no totals for months that have none", () => {
+    mounted = mountReact(
+      <InvoiceRegister
+        page="Payments"
+        headerNote="Powerhouse"
+        summaryEntries={[]}
+        pageEntries={[]}
+        paidEntries={[]}
+        paymentsTab="Paid"
+        isFinancePage={true}
+        showSummary={false}
+        notice=""
+        canCreateDraft={false}
+        onOpen={vi.fn()}
+        onCreateDraft={vi.fn()}
+      />,
+    );
+    const text = mounted.container.textContent;
+    expect(text).toContain("No paid invoices yet");
+    expect(text).toContain("Paid this month");
+    expect(text).toContain("Nothing paid yet");
+  });
+
   it("shows Issuer column for former members when organization name is absent (L8) and hides New invoice", () => {
     const ownSent = submissionToBillingEntry({
       submission: makeSummary({

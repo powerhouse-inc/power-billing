@@ -4,8 +4,9 @@
  * Billing adds only a bar (back, where the draft lives, submit) and the
  * guards: content edits reach the draft, status and payment actions do not,
  * the editor's add-on requests (PDF extraction, Request Finance, Safe) are
- * blocked, and attachments are refused rather than uploaded to the
- * organization. Right before each write, the draft's drive is checked
+ * blocked, and the editor's file buttons keep files in the draft's private
+ * store (this browser or the personal Switchboard, ADR 0020), never on the
+ * organization's host. Right before each write, the draft's drive is checked
  * against the sync remotes as they are then: once it syncs somewhere it must
  * not (a device-only drive with any remote, the personal drive with another
  * host), nothing more is written and the editor closes with the reason. The
@@ -30,8 +31,11 @@ import {
   Send,
   TriangleAlert,
 } from "lucide-react";
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useLayoutEffect, useMemo, useState } from "react";
+import { openDraftAttachments } from "./attachments.js";
+import type { AttachmentService } from "./attachments.js";
 import { DeviceOnlyWarning } from "./DeviceOnlyWarning.js";
+import { DraftFiles } from "./DraftFiles.js";
 import {
   DownloadDraftButton,
   DownloadErrorCallout,
@@ -89,6 +93,7 @@ export function DraftEditor({
               embedded={embedded}
               location={access.location}
               checkWrite={access.checkWrite}
+              attachments={access.attachments ?? null}
               onBack={onBack}
               onSubmit={onSubmit}
             />
@@ -104,14 +109,25 @@ function GuardedDraft({
   embedded,
   location,
   checkWrite,
+  attachments,
   onBack,
   onSubmit,
 }: DraftEditorProps & {
   embedded: boolean;
   location: DraftLocation;
   checkWrite: () => string | null;
+  attachments: AttachmentService | null;
 }) {
   const [document, dispatch] = useDocumentById(id);
+  // The editor's file buttons use this draft's private store while it is
+  // open; a layout effect, so it is in place before the editor's handlers.
+  useLayoutEffect(
+    () =>
+      attachments
+        ? openDraftAttachments({ draftId: id, location, service: attachments })
+        : undefined,
+    [id, location, attachments],
+  );
   const guarded = useMemo(
     () => guardDraftDispatch(dispatch, checkWrite),
     [dispatch, checkWrite],
@@ -147,6 +163,12 @@ function GuardedDraft({
           </div>
         ) : null}
         <InvoiceEditor document={document} dispatch={guarded} />
+        <DraftFiles
+          draftId={id}
+          state={state}
+          location={location}
+          attachments={attachments}
+        />
       </div>
     </EditorDocumentProvider>
   );

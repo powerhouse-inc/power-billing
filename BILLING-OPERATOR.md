@@ -377,23 +377,32 @@ Switchboard's `attachments` plugin (`@powerhousedao/switchboard/plugins/attachme
 
 ### What the sweep does and does not do
 
-A subgraph has no document write client outside a request (`06-subgraphs/03-read-and-write-documents.md`). Because of that limit:
+A subgraph has no document write client outside a request (`06-subgraphs/03-read-and-write-documents.md`). The sweep therefore writes documents only through the billing index processor's `module.dispatch`, which the processor hands to `billing-api` when Switchboard starts it ([ADR 0018](docs/adr/0018-repairing-idle-organizations.md)).
 
-- The sweep writes **only host permission rows**. For each trusted workspace, it syncs `READ` rows on the app drive and published invoices, strips billing-managed rows from orphan documents in the ledger drive (and from the ledger drive and Billing workspace themselves), and checks previously `FAILED` decisions for drift against the invoice document. It also checks held `failed` decisions with no drift: it flags a dead hold for the next repair pass, and logs a live hold once per process as `HELD_DECISION` (see [Resolve a held decision](#resolve-a-held-decision-held_decision)).
-- **Directory saves, invoice submissions and authorized invoice decisions trigger document repair after validation.** Reads and policy changes do not trigger it. Stale `PUBLISHING` claims, stale in-flight decisions, late `ACCEPT`, `REJECT`, or payment actions that landed after a `FAILED` completion, and dead held decisions flagged by the sweep are eligible for repair. The default pass handles up to five records and backs off unsuccessful repairs for ten minutes. A dead held decision is also cleared during an authorized decision on its record. A live held decision stays held until its job is refused, FAILED, or lost in a restart.
-- **Idle organizations.** Until a repair pass runs on that workspace, an accepted invoice whose decision timed out stays out of the payment operators' queue, and a stale `PUBLISHING` claim keeps holding its invoice number and one slot of the contributor's 50-submission waiting cap. This is acceptable for staging. For production hosts with idle organizations, move repair into a processor that writes through `module.dispatch` signed with the billing key.
+- The sweep keeps host permission rows right. For each trusted workspace, it syncs `READ` rows on the app drive and published invoices, strips billing-managed rows from orphan documents in the ledger drive (and from the ledger drive and Billing workspace themselves), and checks previously `FAILED` decisions for drift against the invoice document. It also checks held `failed` decisions with no drift: it flags a dead hold for the next repair pass, and logs a live hold once per process as `HELD_DECISION` (see [Resolve a held decision](#resolve-a-held-decision-held_decision)).
+- **Repair passes.** A repair pass runs in the sweep for every workspace with records due, and also after validation in directory saves, invoice submissions and authorized invoice decisions. Reads and policy changes do not trigger it. Stale `PUBLISHING` claims, stale in-flight decisions, late `ACCEPT`, `REJECT`, or payment actions that landed after a `FAILED` completion, and dead held decisions flagged by the sweep are eligible for repair. Each pass handles up to five records per workspace and backs off unsuccessful repairs for ten minutes. A dead held decision is also cleared during an authorized decision on its record. A live held decision stays held until its job is refused, FAILED, or lost in a restart.
+- **What the sweep's repair may write.** It only finishes or rolls back steps that were already started: `COMPLETE_TRANSITION`, `PUBLISH_SUBMISSION`, `ABANDON_SUBMISSION`, `SETTLE_LATE_TRANSITION`, `DISMISS_FAILED_TRANSITION` and `SYNC_STATUS` on the Billing workspace. It never accepts, rejects, pays or submits anything, and never writes an invoice. Each operation names the member who started the step as `actor` (the decision's own actor, or the claim's contributor). Its writes are signed exactly as a command's repair writes are. It holds the app drive while it repairs, so a directory save on that drive meanwhile answers "try again", and it gives back any invoice `READ` it took away first when its write fails.
+- **Several replicas.** Each replica's sweep may repair the same record. The workspace reducers accept only one completion of a step and refuse the other, so a record is never completed twice, and a later sweep finds nothing to do.
+- **Before the processor starts.** Until the billing index processor has started on that Switchboard, the sweep only reports due records, and they wait for the next member command on their workspace. The `repair` lines below show `repaired: 0` then.
 
 ### Watch the sweep log
 
 Whenever any counter other than `workspaces` and `documents` is non-zero, Switchboard logs:
 
 ```text
-[billing-api] reader sweep { workspaces, due, documents, granted, revoked, foreign, legacy, errors, notEmpty, deferred }
+[billing-api] reader sweep { workspaces, due, documents, granted, revoked, foreign, legacy, errors, notEmpty, repaired, deferred }
+```
+
+After it, one line for each workspace that had records due or repaired:
+
+```text
+[billing-api] repair { appDriveId, workspaceId, due, repaired }
 ```
 
 | Field      | Meaning                                                                                                                                      |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `due`      | Records waiting for the next repair pass on their workspace to repair them. Non-zero on an idle organization signals pending repairs.        |
+| `due`      | Records with an interrupted step that this sweep found. A record due sweep after sweep is stuck: see its `[billing-api]` error lines.        |
+| `repaired` | Records due that this sweep's repair changed. `due` minus `repaired` is still waiting (backoff, a live job, or no processor yet).            |
 | `foreign`  | Permission rows granted by someone other than Billing, left untouched.                                                                       |
 | `legacy`   | Permission rows granted by a rotated billing key that were rewritten under the current key or revoked. This counter covers one pass only.    |
 | `notEmpty` | App drives that hold documents. Billing grants no app-drive `READ` there until the documents are moved out (see "Keep the app drive empty"). |
@@ -405,9 +414,10 @@ Whenever any counter other than `workspaces` and `documents` is non-zero, Switch
 | Setting                   | Default           | Scope      | Meaning                                                                                                                                              |
 | ------------------------- | ----------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `BILLING_READER_SWEEP_MS` | `300000` (5 min)  | Env var    | Interval between reader sweeps.                                                                                                                      |
+| `BILLING_REPAIR_STALE_MS` | unset (10 min)    | Env var    | Test harness only: replaces `staleAfterMs`. The e2e harness sets it with a short `BILLING_READER_SWEEP_MS`. Never set it in production.              |
 | `sweepBudget`             | `500`             | API option | Maximum host permission and drift reads per sweep, app drives excluded. Leftovers run first next sweep and are reported as `deferred`.               |
 | `sweepRecheckMs`          | `3600000` (1 h)   | API option | How long a document whose rows matched and whose readers did not change is skipped by the sweep.                                                     |
-| `repairsPerCommand`       | `5`               | API option | Maximum stale or drifting records repaired before one command, oldest first.                                                                         |
+| `repairsPerCommand`       | `5`               | API option | Maximum stale or drifting records repaired before one command, and per workspace in one sweep, oldest first.                                         |
 | `staleAfterMs`            | `600000` (10 min) | API option | Age after which an unanswered decision or `PUBLISHING` claim is treated as stale.                                                                    |
 | `attachmentReservationMs` | `86400000` (24 h) | API option | Age after which a stale `PUBLISHING` claim with pending or mismatched evidence is abandoned, matching Switchboard's attachment reservation lifetime. |
 | `repairBackoffMs`         | `600000` (10 min) | API option | Per-process backoff for a record whose repair left it waiting or threw an error, so stuck records do not consume every command's repair slots.       |
@@ -592,7 +602,7 @@ The embedded stock invoice editor still renders PDF-import and payment buttons. 
 
 In `powerhouse.config.json`:
 
-- `connect.branding`: app name **Powerhouse Billing**. `icon` stays `null`, so Connect keeps its own icon. Billing's icon is the Billing drive's icon instead: `hosts/switchboard/host.js` and `hosts/connect/host.js` embed `hosts/connect/branding/billing-icon.svg` as an inline base64 data URI (a host file may import only `powerhouse.config.json` and other host files, so it cannot read the file), `editors/billing/lib/billing-icon.test.ts` checks they all match, and the host gives it to the `powerhouse` drive as a data URI, which Connect shows on the drive's card and in the sidebar.
+- `connect.branding`: app name **Powerhouse Billing**. `icon` stays `null`, so Connect keeps its own icon. Billing's icon is the Billing drive's icon instead: `hosts/switchboard/host.js` embeds `hosts/connect/branding/billing-icon.svg` as an inline base64 data URI (a host file may import only `powerhouse.config.json` and other host files, so it cannot read the file), `editors/billing/lib/billing-icon.test.ts` checks they all match, and the host gives it to the Switchboard's `billing` drive as a data URI, which Connect shows on the drive's card and in the sidebar. Connect's own local default drive (`hosts/connect/host.js`) is a plain drive named **Powerhouse** that opens the Drive Explorer, with no app or icon.
 - The Switchboard sets a declared drive's `icon` and `preferredEditor` only when it creates the drive. For a drive created earlier, dispatch `SET_DRIVE_ICON` (scope `global`, input `{ "icon": "<data URI>" }`) and, if its card reads **Drive Explorer App**, `SET_PREFERRED_EDITOR` (scope `header`, input `{ "preferredEditor": "billing" }`).
 - `connect.packages.externalEnabled: false`: Billing runs only bundled packages.
 - `connect.ai.assistantEnabled: false`, Sentry `dsn: null`, OpenPanel `clientId: ""`: keep off so app activity is not sent to third parties.
@@ -634,10 +644,10 @@ node scripts/e2e/browser.mjs \
 ## Limitations
 
 - **Workspace registry growth (ADR 0010).** One `billing/workspace` document holds the directory, policies, and every submission record so reducer checks stay serial and race-free. It grows by about 1 KB per submission (about 2 MB at 2,000 submissions). Sharding per contributor is a future change if an organization outgrows one document.
-- **Idle-organization repair delay.** Because subgraphs have no document write client outside a request, document repairs wait for the next repair pass on that workspace until a repair processor is added.
+- **Idle-organization repair delay.** An interrupted step is repaired by the first sweep after it goes stale: up to `staleAfterMs` plus `BILLING_READER_SWEEP_MS` (about 15 minutes by default). Until then the payer's queue misses a timed-out acceptance and a stale claim holds its number.
 - **Directory history cap.** `directoryHistory` reads at most 10,000 directory operations (`BOOTSTRAP`, `SAVE_DIRECTORY`, `SET_POLICIES`, `REQUEST_POLICY_OFF`, `CONFIRM_POLICY_OFF`, `CANCEL_POLICY_OFF`). Beyond that limit, it answers `UNAVAILABLE`.
 - **Private-draft attachments and moving drafts.** Contributors cannot attach files inside a private draft yet (attach evidence at submission time instead), and device-only drafts cannot be moved to a personal Switchboard in this release (download `.phd` files instead).
 - **Docker image and classic `ph switchboard`.** Neither reads `hosts/switchboard/host.js`, so `deny-package-subgraphs.js` does not run there. The scaffolded `Dockerfile` also assumes `pnpm` and `pnpm-lock.yaml`, while this repository uses `bun`. Do not deploy with it until it runs `ph run switchboard` from this project.
 - **Add-on guard internals.** `deny-package-subgraphs.js` relies on `applyPackageSubgraphs`, `unregisterPackage`, and `getSubgraphByName` in `@powerhousedao/reactor-api` (`6.3.0-dev.24`). If an upgrade removes them, Switchboard fails to start instead of serving the add-on. Re-run the startup checks after every Powerhouse upgrade.
-- **Existing drives and `preferredEditor`.** `preferredEditor: "billing"` on the `powerhouse` drive applies only when the drive is created. Existing drives need `SET_PREFERRED_EDITOR`.
+- **Existing drives and `preferredEditor`.** `preferredEditor: "billing"` on the `billing` drive applies only when the drive is created. Existing drives need `SET_PREFERRED_EDITOR`.
 - **Unprotected `OPEN` mode.** Running without `.env` allows every caller to read, write, and install packages. Never share an `OPEN` host.

@@ -29,6 +29,8 @@ import {
 import { DownloadDraftButton } from "./DownloadDraftButton.js";
 import { parsePersonalDriveUrl } from "./personal-endpoint.js";
 import type { ParsedDriveUrl } from "./personal-endpoint.js";
+import type { ContributorProfileValues } from "../../../billing/contributorProfile.js";
+import { ProfileEditor } from "./ProfileEditor.js";
 import type { DraftLocation, PrivateWorkspaceView } from "./workspace.js";
 
 export interface SettingsModel {
@@ -41,6 +43,7 @@ export interface SettingsModel {
   disconnect: () => Promise<void>;
   choose: (destination: DraftLocation) => Promise<void>;
   reset: () => Promise<void>;
+  saveProfile: (values: ContributorProfileValues) => Promise<void>;
 }
 
 function messageOf(error: unknown): string {
@@ -210,6 +213,10 @@ function ReadyPanel({
 
   return (
     <>
+      <ProfileEditor
+        profile={view.profile?.state ?? null}
+        onSave={model.saveProfile}
+      />
       <div className="bp-current" role="status">
         {record.destination === "personal" ? (
           <Cloud className="bp-icon" aria-hidden />

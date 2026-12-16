@@ -10,6 +10,10 @@ import {
   BillingPrivateIndex,
   PrivateIndexRefusedError,
 } from "./private-index-model.js";
+import {
+  ContributorProfile,
+  ContributorProfileRefusedError,
+} from "./contributor-profile-model.js";
 
 function makeFakeReactor(tag = "1") {
   const driveCreate = vi.fn(
@@ -20,6 +24,17 @@ function makeFakeReactor(tag = "1") {
       }),
   );
   const isServed = vi.fn((_id: string) => Promise.resolve(true));
+  const newDocument = vi.fn(
+    (_type: string, options?: { name?: string; initialState?: unknown }) => {
+      const initial = options?.initialState as
+        | { global?: { issuer?: unknown } }
+        | undefined;
+      return Promise.resolve({
+        header: { id: `new-doc-${tag}`, name: options?.name ?? "" },
+        state: { global: { issuer: initial?.global?.issuer ?? null } },
+      });
+    },
+  );
   const find = vi.fn(() =>
     Promise.resolve({ results: [], nextCursor: undefined }),
   );
@@ -51,7 +66,7 @@ function makeFakeReactor(tag = "1") {
   );
   const client = {
     tag,
-    read: { isServed, find, getIncomingRelationshipEdges },
+    read: { isServed, newDocument, find, getIncomingRelationshipEdges },
     write: {
       execute,
       drives: {
@@ -86,6 +101,7 @@ function makeFakeReactor(tag = "1") {
     remotes,
     driveCreate,
     isServed,
+    newDocument,
     find,
     syncAdd,
     syncRemove,
@@ -431,5 +447,128 @@ describe("createConnectStoragePort private index (injected deps)", () => {
     ]);
     // No relationship type: any drive that adds one makes it sync there.
     expect(fake.getIncomingRelationshipEdges).toHaveBeenCalledWith("index-1");
+  });
+
+  it("prefills the new invoice with the profile issuer when one is given", async () => {
+    const fake = makeFakeReactor("1");
+    const issuer = {
+      id: { taxId: "NL123", corpRegId: null },
+      name: "Alice Consulting",
+      address: null,
+      contactInfo: { tel: null, email: "alice@example.com" },
+      country: "NL",
+      paymentRouting: null,
+    };
+    await portFor(fake).createInvoice({
+      driveId: "local-1",
+      name: "New invoice",
+      issuer,
+      currency: "EUR",
+    });
+    expect(fake.newDocument).toHaveBeenCalledWith("powerhouse/invoice", {
+      name: "New invoice",
+      initialState: { global: { issuer, currency: "EUR" } },
+    });
+    expect(fake.addDriveDocument).toHaveBeenCalledWith(
+      "local-1",
+      "New invoice",
+      "powerhouse/invoice",
+      undefined,
+      expect.objectContaining({
+        state: { global: { issuer } },
+      }),
+    );
+  });
+});
+
+describe("createConnectStoragePort contributor profile (injected deps)", () => {
+  function portFor(fake: ReturnType<typeof makeFakeReactor>) {
+    return createConnectStoragePort({
+      getClient: () => fake.client,
+      getLocalSync: (candidate) =>
+        candidate === fake.client ? fake.sync : undefined,
+      addDriveDocument: fake.addDriveDocument,
+    });
+  }
+
+  it("creates the profile through the verified local client, in the given drive", async () => {
+    const fake = makeFakeReactor("1");
+    const id = await portFor(fake).createProfile("local-1");
+    expect(id).toBe("inv-created-1");
+    expect(fake.addDriveDocument).toHaveBeenCalledWith(
+      "local-1",
+      "My profile",
+      "billing/contributor-profile",
+    );
+  });
+
+  it("lists the profiles of one drive, page by page, skipping other documents", async () => {
+    const fake = makeFakeReactor("1");
+    const profile = ContributorProfile.utils.createDocument();
+    const invoice = { header: { id: "x", documentType: "powerhouse/invoice" } };
+    fake.find.mockImplementation(((search: {
+      type: string;
+      parentId?: string;
+    }) => {
+      if (
+        search.parentId === "d1" &&
+        search.type === "billing/contributor-profile"
+      ) {
+        return Promise.resolve({
+          results: [invoice],
+          nextCursor: "c",
+          next: () =>
+            Promise.resolve({ results: [profile], nextCursor: undefined }),
+        });
+      }
+      return Promise.resolve({ results: [], nextCursor: undefined });
+    }) as never);
+    const entries = await portFor(fake).listProfiles("d1");
+    expect(entries).toEqual([
+      {
+        driveId: "d1",
+        documentId: profile.header.id,
+        state: profile.state.global,
+      },
+    ]);
+    expect(fake.find).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies profile actions on main and reports a refused one", async () => {
+    const fake = makeFakeReactor("1");
+    const port = portFor(fake);
+    const action = ContributorProfile.actions.saveProfile({
+      name: "Alice Consulting",
+      at: "2026-12-16T10:00:00.000Z",
+    });
+    await port.executeProfile("profile-1", [action]);
+    expect(fake.execute).toHaveBeenCalledWith("profile-1", "main", [action]);
+
+    fake.execute.mockImplementationOnce(() =>
+      Promise.resolve({
+        readable: Promise.resolve({
+          job: {
+            result: {
+              actions: [{ kind: "reducer-error", message: "Not allowed" }],
+            },
+          },
+        }),
+      }),
+    );
+    const refused = port.executeProfile("profile-1", [action]);
+    await expect(refused).rejects.toThrow("Not allowed");
+    await expect(refused).rejects.toBeInstanceOf(
+      ContributorProfileRefusedError,
+    );
+    fake.execute.mockImplementationOnce(() =>
+      Promise.resolve({
+        readable: Promise.resolve({
+          job: { result: { actions: [{ kind: "denied", reason: "No" }] } },
+        }),
+      }),
+    );
+    await expect(port.executeProfile("profile-1", [action])).rejects.toThrow(
+      "No",
+    );
   });
 });

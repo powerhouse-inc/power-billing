@@ -24,6 +24,7 @@ import {
   loadPrivateWorkspace,
   privateSpaceProblem,
   resetPrivateSpace,
+  savePrivateProfile,
   setDraftDestination,
 } from "./workspace.js";
 
@@ -1279,6 +1280,325 @@ describe("a personal Switchboard is never a host of any organization this device
       driveIds: [],
       origins: [],
     });
+  });
+});
+
+describe("private profile (ADR 0016)", () => {
+  const LATER = "2026-12-15T13:00:00.000Z";
+  const PROFILE = {
+    id: { taxId: "NL123", corpRegId: "KVK456" },
+    name: "Alice Consulting",
+    address: {
+      streetAddress: "Keizersgracht 1",
+      extendedAddress: null,
+      city: "Amsterdam",
+      postalCode: "1015 CJ",
+      country: "NL",
+      stateProvince: null,
+    },
+    contactInfo: { tel: "+31 20 555 0100", email: "alice@example.com" },
+    country: "NL",
+    currency: "EUR",
+    paymentRouting: {
+      bank: {
+        name: "Example Bank",
+        address: {
+          streetAddress: "Bank Street 2",
+          extendedAddress: null,
+          city: "Amsterdam",
+          postalCode: "1000 AA",
+          country: "NL",
+          stateProvince: null,
+        },
+        ABA: null,
+        BIC: "EXABNL2A",
+        SWIFT: null,
+        accountNum: "NL91EXAB0000000001",
+        accountType: "CHECKING" as const,
+        beneficiary: "Alice Consulting",
+        memo: "Invoice payment",
+        intermediaryBank: {
+          name: "Intermediary Bank",
+          address: null,
+          ABA: null,
+          BIC: "INTENL2A",
+          SWIFT: null,
+          accountNum: "9988",
+          accountType: null,
+          beneficiary: null,
+          memo: null,
+        },
+      },
+      wallet: {
+        rpc: "https://ethereum-rpc.publicnode.com",
+        chainName: "Ethereum",
+        chainId: "1",
+        address: "0x1111111111111111111111111111111111111111",
+      },
+    },
+  };
+
+  it("saves the profile privately and prefills a new draft issuer and payment routing", async () => {
+    const { reactor, registry, account, load } = aliceSetup();
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: PROFILE,
+      now: AT,
+    });
+    expect(reactor.writes).toEqual([
+      "drive:local-1",
+      "index:local-1",
+      "index-ops:local-1",
+      "profile:local-1",
+      "profile-ops:local-1",
+    ]);
+    expect(reactor.drives.get(ORG_DRIVE)).toEqual([]);
+    expect([...reactor.profiles.values()].map((p) => p.driveId)).toEqual([
+      "local-1",
+    ]);
+
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+    expect(view.profile?.state.name).toBe("Alice Consulting");
+    expect(view.profile?.location).toBe("device");
+    const draftId = await view.create();
+    const draftState = reactor.invoices.get(draftId)?.doc.state.global;
+    expect(draftState?.currency).toBe("EUR");
+    const issuer = draftState?.issuer;
+    expect(issuer).toEqual({
+      id: { taxId: "NL123", corpRegId: "KVK456" },
+      name: "Alice Consulting",
+      address: {
+        streetAddress: "Keizersgracht 1",
+        extendedAddress: null,
+        city: "Amsterdam",
+        postalCode: "1015 CJ",
+        country: "NL",
+        stateProvince: null,
+      },
+      contactInfo: { tel: "+31 20 555 0100", email: "alice@example.com" },
+      country: "NL",
+      paymentRouting: {
+        bank: {
+          name: "Example Bank",
+          address: {
+            streetAddress: "Bank Street 2",
+            extendedAddress: null,
+            city: "Amsterdam",
+            postalCode: "1000 AA",
+            country: "NL",
+            stateProvince: null,
+          },
+          ABA: null,
+          BIC: "EXABNL2A",
+          SWIFT: null,
+          accountNum: "NL91EXAB0000000001",
+          accountType: "CHECKING",
+          beneficiary: "Alice Consulting",
+          memo: "Invoice payment",
+          intermediaryBank: {
+            name: "Intermediary Bank",
+            address: {
+              streetAddress: null,
+              extendedAddress: null,
+              city: null,
+              postalCode: null,
+              country: null,
+              stateProvince: null,
+            },
+            ABA: null,
+            BIC: "INTENL2A",
+            SWIFT: null,
+            accountNum: "9988",
+            accountType: null,
+            beneficiary: null,
+            memo: null,
+          },
+        },
+        wallet: {
+          rpc: "https://ethereum-rpc.publicnode.com",
+          chainName: "Ethereum",
+          chainId: "1",
+          address: "0x1111111111111111111111111111111111111111",
+        },
+      },
+    });
+    expect(reactor.writes.at(-1)).toBe("invoice:local-1");
+  });
+
+  it("prefills the default currency into new drafts only", async () => {
+    const { reactor, registry, account, load } = aliceSetup();
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: { ...PROFILE, currency: "EUR" },
+      now: AT,
+    });
+    const firstView = await load();
+    if (firstView.kind !== "ready") throw new Error(firstView.reason);
+    const firstDraft = await firstView.create();
+    const first = reactor.invoices.get(firstDraft)?.doc;
+    expect(first?.state.global.currency).toBe("EUR");
+    const firstRevision = first?.header.revision.global;
+
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: { ...PROFILE, currency: "USD" },
+      now: LATER,
+    });
+    const secondView = await load();
+    if (secondView.kind !== "ready") throw new Error(secondView.reason);
+    const secondDraft = await secondView.create();
+
+    expect(reactor.invoices.get(firstDraft)?.doc.state.global.currency).toBe(
+      "EUR",
+    );
+    expect(reactor.invoices.get(firstDraft)?.doc.header.revision.global).toBe(
+      firstRevision,
+    );
+    expect(reactor.invoices.get(secondDraft)?.doc.state.global.currency).toBe(
+      "USD",
+    );
+  });
+
+  it("never overwrites an existing draft when the profile changes later", async () => {
+    const { reactor, registry, account, load } = aliceSetup();
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: PROFILE,
+      now: AT,
+    });
+    const firstView = await load();
+    if (firstView.kind !== "ready") throw new Error(firstView.reason);
+    const firstDraft = await firstView.create();
+    const firstIssuer =
+      reactor.invoices.get(firstDraft)?.doc.state.global.issuer;
+    const firstRevision =
+      reactor.invoices.get(firstDraft)?.doc.header.revision.global;
+
+    const changed = {
+      ...PROFILE,
+      name: "Alice Studio",
+      paymentRouting: {
+        bank: null,
+        wallet: {
+          rpc: "https://base-mainnet.public.blastapi.io",
+          chainName: "Base",
+          chainId: "8453",
+          address: "0x2222222222222222222222222222222222222222",
+        },
+      },
+    };
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: changed,
+      now: LATER,
+    });
+    expect(reactor.profiles.size).toBe(1);
+    const secondView = await load();
+    if (secondView.kind !== "ready") throw new Error(secondView.reason);
+    expect(secondView.profile?.state.name).toBe("Alice Studio");
+    const secondDraft = await secondView.create();
+
+    const firstAfter = reactor.invoices.get(firstDraft)?.doc;
+    expect(firstAfter?.state.global.issuer).toEqual(firstIssuer);
+    expect(firstAfter?.header.revision.global).toBe(firstRevision);
+    expect(
+      reactor.invoices.get(secondDraft)?.doc.state.global.issuer,
+    ).toMatchObject({
+      name: "Alice Studio",
+      paymentRouting: {
+        bank: null,
+        wallet: {
+          chainName: "Base",
+          chainId: "8453",
+          address: "0x2222222222222222222222222222222222222222",
+        },
+      },
+    });
+  });
+
+  it("stores the profile in the personal Switchboard drive when connected", async () => {
+    const { reactor, registry, account, load } = aliceSetup();
+    await connectPersonalDrive({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      verified,
+      now: new Date("2026-12-15T12:00:00Z"),
+    });
+    reactor.drives.set("personal-drive", []);
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: PROFILE,
+      now: AT,
+    });
+    expect([...reactor.profiles.values()].map((p) => p.driveId)).toEqual([
+      "personal-drive",
+    ]);
+    expect(reactor.drives.get(ORG_DRIVE)).toEqual([]);
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+    expect(view.profile?.location).toBe("personal");
+    expect(view.profile?.driveId).toBe("personal-drive");
+  });
+
+  it("refuses an invalid profile without creating a document", async () => {
+    const { reactor, registry, account } = aliceSetup();
+    await expect(
+      savePrivateProfile({
+        account,
+        registry,
+        port: reactor.port,
+        organizationDriveId: ORG_DRIVE,
+        values: { ...PROFILE, name: " " },
+        now: AT,
+      }),
+    ).rejects.toThrow(/INVALID_INPUT \[name\]: Enter your legal entity name\./);
+    expect(reactor.writes).toEqual([]);
+    expect(reactor.profiles.size).toBe(0);
+  });
+
+  it("refuses to save the profile while its private drive syncs with the organization's host", async () => {
+    const { reactor, registry, account } = aliceSetup();
+    await savePrivateProfile({
+      account,
+      registry,
+      port: reactor.port,
+      organizationDriveId: ORG_DRIVE,
+      values: PROFILE,
+      now: AT,
+    });
+    reactor.remotes.push({ driveId: "local-1", url: ORG_URL });
+    reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
+    await expect(
+      savePrivateProfile({
+        account,
+        registry,
+        port: reactor.port,
+        organizationDriveId: ORG_DRIVE,
+        values: PROFILE,
+        now: LATER,
+      }),
+    ).rejects.toThrow(/organization's host/);
   });
 });
 

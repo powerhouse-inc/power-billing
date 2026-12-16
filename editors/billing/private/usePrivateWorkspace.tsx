@@ -22,6 +22,11 @@ import {
   resolveLocalReactor,
 } from "./connect-port.js";
 import { browserDeviceAnchors } from "./device-anchor.js";
+import {
+  createDeviceAttachmentService,
+  createPersonalAttachmentService,
+  indexedDbFileBackend,
+} from "./draft-files.js";
 import { publishDraftIndex } from "./draft-index.js";
 import { browserLegacyStorage } from "./legacy-storage.js";
 import {
@@ -35,6 +40,9 @@ import type {
 import { PrivateWorkspaceSettings } from "./PrivateWorkspaceSettings.js";
 import type { SettingsModel } from "./PrivateWorkspaceSettings.js";
 import { PRIVATE_INDEX_DOCUMENT_TYPE } from "./private-index-model.js";
+import { PROFILE_DOCUMENT_TYPE } from "./contributor-profile-model.js";
+import type { ContributorProfileState } from "./contributor-profile-model.js";
+import type { ContributorProfileValues } from "../../../billing/contributorProfile.js";
 import { concernsPrivateSpace, debounce } from "./refresh-filter.js";
 import type { PrivateScope } from "./refresh-filter.js";
 import { browserLock, createIndexRegistry } from "./registry.js";
@@ -46,6 +54,7 @@ import {
   loadPrivateWorkspace,
   privateSpaceProblem,
   resetPrivateSpace,
+  savePrivateProfile,
   setDraftDestination,
 } from "./workspace.js";
 import type {
@@ -68,6 +77,10 @@ export interface PrivateWorkspace {
   sourceLabel: string;
   /** The connected personal Switchboard drive, or null (top-bar sync state). */
   personalDriveId: string | null;
+  /** The saved private profile used to prefill new drafts, or null. */
+  profile: ContributorProfileState | null;
+  /** Saves the private profile in the private workspace. */
+  saveProfile: (values: ContributorProfileValues) => Promise<void>;
   /** The Settings > Private workspace panel (no heading: the shell owns it). */
   settings: ReactNode;
   /** Each private draft's latest submission to this app drive, by draft id. */
@@ -189,6 +202,15 @@ export function usePrivateWorkspace({
   // Derived during render: a view loaded for another identity is never shown.
   const view = loaded?.key === identityKey ? loaded.view : null;
 
+  // This account's device file store (ADR 0020): one IndexedDB database per
+  // account, opened on first use; null without browser storage.
+  const viewAccount = view?.kind === "ready" ? view.account : null;
+  const deviceFiles = useMemo(() => {
+    if (viewAccount === null) return null;
+    const backend = indexedDbFileBackend(viewAccount);
+    return backend ? createDeviceAttachmentService(backend) : null;
+  }, [viewAccount]);
+
   // The documents and drives whose changes reload the space.
   const scope = useRef<PrivateScope>(NO_SCOPE);
   useEffect(() => {
@@ -198,6 +220,7 @@ export function usePrivateWorkspace({
             documentIds: new Set([
               ...view.drafts.map((draft) => draft.document.header.id),
               ...view.indexDocumentIds,
+              ...view.profileDocumentIds,
             ]),
             driveIds: new Set(view.privateDriveIds),
           }
@@ -212,11 +235,14 @@ export function usePrivateWorkspace({
     const local = resolveLocalReactor();
     if (local.kind === "unavailable") return;
     const later = debounce(refresh, REFRESH_DEBOUNCE_MS);
-    const stops = [INVOICE_DOCUMENT_TYPE, PRIVATE_INDEX_DOCUMENT_TYPE].map(
-      (type) =>
-        local.client.read.subscribe({ type }, (event) => {
-          if (concernsPrivateSpace(event, scope.current)) later.call();
-        }),
+    const stops = [
+      INVOICE_DOCUMENT_TYPE,
+      PRIVATE_INDEX_DOCUMENT_TYPE,
+      PROFILE_DOCUMENT_TYPE,
+    ].map((type) =>
+      local.client.read.subscribe({ type }, (event) => {
+        if (concernsPrivateSpace(event, scope.current)) later.call();
+      }),
     );
     return () => {
       later.cancel();
@@ -248,9 +274,21 @@ export function usePrivateWorkspace({
             known: registry.organizationHosts(),
           }),
         onWriteStopped: refresh,
+        // Files stay where the draft is: this browser, or the personal
+        // Switchboard named explicitly (never Connect's first backend).
+        attachmentsFor: (entry, checkWrite) => {
+          if (entry.location === "device") return deviceFiles;
+          const personal = view.record.personal;
+          if (personal?.driveId !== entry.driveId) return null;
+          return createPersonalAttachmentService({
+            origin: personal.origin,
+            getToken: ambientRenownTokenProvider,
+            checkWrite,
+          });
+        },
       });
     }
-  }, [view, driveId, port, registry]);
+  }, [view, driveId, port, registry, deviceFiles]);
 
   // Close the space, and any open draft, as soon as a private drive starts
   // syncing somewhere it must not; while a sync only Connect can remove keeps
@@ -364,6 +402,8 @@ export function usePrivateWorkspace({
       create,
       sourceLabel: ready ? destinationLabel(ready) : LOADING_LABEL,
       personalDriveId: ready?.record.personal?.driveId ?? null,
+      profile: ready?.profile?.state ?? null,
+      saveProfile: model.saveProfile,
       settings: <PrivateWorkspaceSettings model={model} />,
       links,
       recordSubmission,
@@ -513,6 +553,19 @@ function useSettingsModel({
                 address: address.trim().toLowerCase(),
               }
             : null,
+        });
+        refresh();
+      },
+      saveProfile: async (values: ContributorProfileValues) => {
+        const { account: key, registry: reg } = assertCurrent({
+          needsOpen: true,
+        });
+        await savePrivateProfile({
+          account: key,
+          registry: reg,
+          port,
+          organizationDriveId,
+          values,
         });
         refresh();
       },

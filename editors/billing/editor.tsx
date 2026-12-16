@@ -257,6 +257,7 @@ function AuthenticatedBillingApp({
       ws.decided ?? [],
       ws.payments,
       ws.closedPayments ?? [],
+      ws.paid ?? [],
     ]) {
       const row = list.find((s) => s.id === openSubmissionId);
       if (row) return row.updatedAt;
@@ -1208,6 +1209,7 @@ function AuthenticatedBillingApp({
           pageEntries={pageEntries}
           decidedEntries={collections.decidedEntries}
           closedPaymentEntries={collections.closedPaymentEntries}
+          paidEntries={collections.paidEntries}
           reviewTab={reviewTab}
           onReviewTabChange={handleReviewTabChange}
           paymentsTab={paymentsTab}

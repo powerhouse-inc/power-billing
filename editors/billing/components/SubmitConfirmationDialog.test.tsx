@@ -696,7 +696,7 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
-  it("does not share a bare draft attachment ref: the contributor must choose its file", async () => {
+  it("never shares a draft attachment ref without its bytes: a draft that is not open in Billing has none here", async () => {
     const { client, upload } = makeFakeAttachmentClient();
     const onConfirm = vi.fn((_input: unknown) => Promise.resolve());
     const state = { ...makeDraftState(), baseInvoice: REF_A } as InvoiceState;
@@ -714,22 +714,32 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
         onClose={vi.fn()}
       />,
     );
-    expect(mounted.container.textContent).toContain("Choose the file to share");
+    await act(async () => {
+      await flushAsync();
+    });
+    expect(mounted.container.textContent).toContain(
+      "Open the draft in Billing to use its files.",
+    );
     const checkbox = mounted.container.findOne(
       (el) => el.tagName === "INPUT" && el.type === "checkbox",
     );
     expect(checkbox?.checked).toBe(false);
-    // Checking it without a file blocks Submit instead of sending a ref with no bytes.
+    // It can't be checked without a file, so no ref without bytes is sent.
     act(() => {
       checkbox?.click();
     });
+    expect(checkbox?.checked).toBe(false);
     await act(async () => {
       clickButton(mounted as MountedTree, "Submit for payment")?.click();
       await flushAsync();
     });
-    expect(onConfirm).not.toHaveBeenCalled();
     expect(upload).not.toHaveBeenCalled();
-    expect(mounted.container.textContent).toContain("Choose a file for every");
+    const call = onConfirm.mock.calls[0]?.[0] as {
+      evidence: unknown[];
+      invoice: { baseInvoice: string | null };
+    };
+    expect(call.evidence).toEqual([]);
+    expect(call.invoice.baseInvoice).toBeNull();
   });
 
   it("requires a one-line Change note for Resubmit correction and sends it in onConfirm (ADR 0007)", async () => {

@@ -20,6 +20,7 @@ import {
   bindPHStoreToWindow,
   createPHStore,
 } from "@powerhousedao/reactor-browser";
+import { isInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import { driveDocumentModelModule } from "@powerhousedao/shared/document-drive";
 import { beforeAll, describe, expect, it } from "vitest";
 import { documentModels } from "../../../document-models/document-models.js";
@@ -33,7 +34,11 @@ import { PrivateIndexTargetError } from "./guards.js";
 import { BillingPrivateIndex } from "./private-index-model.js";
 import { createIndexRegistry } from "./registry.js";
 import { ALICE, accountOf, memoryStorage } from "./test-reactor.js";
-import { loadPrivateWorkspace, privateSpaceProblem } from "./workspace.js";
+import {
+  loadPrivateWorkspace,
+  privateSpaceProblem,
+  savePrivateProfile,
+} from "./workspace.js";
 import type { PrivateStoragePort } from "./workspace.js";
 
 const ORG_URL = "https://org.example/graphql";
@@ -271,5 +276,60 @@ describe("private space on a real reactor", () => {
         graphqlEndpoint: ORG_URL,
       });
     }
+  }, 15_000);
+
+  it("saves a private profile and prefills a new draft issuer and payment routing on the real reactor", async () => {
+    const reg = registry();
+    await savePrivateProfile({
+      account,
+      registry: reg,
+      port,
+      organizationDriveId,
+      values: {
+        name: "Alice Consulting",
+        id: { taxId: "NL123", corpRegId: null },
+        contactInfo: { email: "alice@example.com", tel: null },
+        country: "NL",
+        currency: "EUR",
+        paymentRouting: {
+          wallet: {
+            chainName: "Ethereum",
+            chainId: "1",
+            rpc: "https://ethereum-rpc.publicnode.com",
+            address: "0x1111111111111111111111111111111111111111",
+          },
+        },
+      },
+      now: "2026-12-16T10:00:00.000Z",
+    });
+    const view = await loadPrivateWorkspace({
+      shellAddress: ALICE,
+      user: { address: ALICE, chainId: 1 },
+      organizationDriveId,
+      registry: reg,
+      port,
+    });
+    if (view.kind !== "ready") throw new Error(view.reason);
+    expect(view.profile?.state.name).toBe("Alice Consulting");
+    const draftId = await view.create();
+    const local = resolveLocalReactor();
+    if (local.kind !== "local") throw new Error(local.reason);
+    const document = await local.client.read.get(draftId);
+    if (!isInvoiceDocument(document)) throw new Error("not an invoice");
+    expect(document.state.global.currency).toBe("EUR");
+    expect(document.state.global.issuer).toMatchObject({
+      name: "Alice Consulting",
+      id: { taxId: "NL123", corpRegId: null },
+      contactInfo: { email: "alice@example.com", tel: null },
+      country: "NL",
+      paymentRouting: {
+        wallet: {
+          chainName: "Ethereum",
+          chainId: "1",
+          rpc: "https://ethereum-rpc.publicnode.com",
+          address: "0x1111111111111111111111111111111111111111",
+        },
+      },
+    });
   }, 15_000);
 });

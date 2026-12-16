@@ -760,6 +760,28 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
       ]);
     });
 
+    it("both payers keep the paid invoice under Paid; nobody else gains it (ADR 0017)", async () => {
+      for (const who of ["fiona", "rex"] as const) {
+        const payer = await ws(who);
+        expect(
+          payer.payments.some((r) => r.id === ids.second),
+          who,
+        ).toBe(false);
+        const row = payer.paid?.find((r) => r.id === ids.second);
+        expect(row?.status, who).toBe("PAYMENTRECEIVED");
+        expect(row?.paidAt, who).toEqual(expect.any(String));
+        expect(row?.can, who).toEqual([]);
+        expect(
+          (await ok(who, { type: "getSubmission", submissionId: ids.second }))
+            .submission!.status,
+          who,
+        ).toBe("PAYMENTRECEIVED");
+      }
+      for (const who of ["alice", "bob", "admin"] as const) {
+        expect((await ws(who)).paid ?? [], who).toEqual([]);
+      }
+    });
+
     it("Bob still sees nothing of Alice's", async () => {
       const bob = await ws("bob");
       expect([bob.mine, bob.review, bob.payments]).toEqual([[], [], []]);
