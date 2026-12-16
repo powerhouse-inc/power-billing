@@ -42,6 +42,10 @@ beforeAll(async () => {
   ]);
 });
 
+// Each test starts an in-memory PGlite database, which can take several
+// seconds on a busy machine; match the billing-api project's 20 s.
+vi.setConfig({ testTimeout: 20_000 });
+
 let db: IRelationalDb | undefined;
 
 afterEach(async () => {
