@@ -39,6 +39,7 @@ import {
 } from "../vocabulary.js";
 import { CorrectionComparison } from "./CorrectionComparison.js";
 import { EvidenceSection } from "./EvidenceSection.js";
+import { ExportPdfButton } from "./ExportPdfButton.js";
 import { OrgAttachmentScope } from "./OrgAttachmentScope.js";
 import { PaymentConfirmationSummary } from "./PaymentConfirmationSummary.js";
 import { ClosePaymentPanel, PayAgainPanel } from "./PaymentProblemPanels.js";
@@ -416,6 +417,9 @@ export function SubmissionDetailView({
           ) : null}
         </div>
         <div className="bl-row bl-wrap">
+          {/* Every status, for everyone who can open this invoice (ticket 40). */}
+          <ExportPdfButton invoice={invoiceState} />
+
           {canCorrectAndResubmit && onStartCorrectionDraft ? (
             <Button
               kind="primary"

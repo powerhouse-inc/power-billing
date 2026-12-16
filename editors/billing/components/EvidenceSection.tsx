@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import {
   AlertCircle,
   Clock,
@@ -28,6 +29,7 @@ import {
   mapAttachmentReadError,
 } from "../lib/evidence.js";
 import { Button } from "./Primitives.js";
+import { ZoomableImage } from "./ZoomableImage.js";
 
 function EvidenceIcon({ kind }: { kind: EvidenceKind }) {
   switch (kind) {
@@ -66,11 +68,19 @@ function EvidencePreviewPane({
   const previewMode = getPreviewMode(header?.mimeType);
   const sizeLabel = formatFileSize(header?.sizeBytes);
 
+  // Escape closes the preview, not the invoice around it.
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    event.preventDefault();
+    onClose();
+  };
+
   return (
     <div
       className="bl-evidence-preview"
       role="region"
       aria-label={`Preview of ${label}`}
+      onKeyDown={handleKeyDown}
     >
       <div className="bl-evidence-preview-head">
         <div className="bl-row">
@@ -123,9 +133,7 @@ function EvidencePreviewPane({
           <span>{mapAttachmentReadError(error)}</span>
         </div>
       ) : previewMode === "image" ? (
-        <div className="bl-evidence-preview-body">
-          <img src={url} alt={label} className="bl-evidence-preview-img" />
-        </div>
+        <ZoomableImage url={url} label={label} />
       ) : previewMode === "pdf" ? (
         <div className="bl-evidence-preview-body">
           <iframe
@@ -157,6 +165,13 @@ export function EvidenceSection({ detail }: { detail: SubmissionDetail }) {
   const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>(
     {},
   );
+  const previewButtons = useRef(new Map<string, HTMLButtonElement>());
+
+  /** Closes the open preview and returns focus to the button that opened it. */
+  function closePreview(itemKey: string) {
+    setOpenPreviewKey(null);
+    previewButtons.current.get(itemKey)?.focus();
+  }
 
   const lineDescriptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -250,6 +265,10 @@ export function EvidenceSection({ detail }: { detail: SubmissionDetail }) {
                 <div className="bl-evidence-actions">
                   <Button
                     kind="quiet"
+                    ref={(node) => {
+                      if (node) previewButtons.current.set(itemKey, node);
+                      else previewButtons.current.delete(itemKey);
+                    }}
                     disabled={!eligibility.eligible}
                     aria-expanded={isPreviewOpen}
                     onClick={() =>
@@ -315,7 +334,7 @@ export function EvidenceSection({ detail }: { detail: SubmissionDetail }) {
                       ev.label,
                     )
                   }
-                  onClose={() => setOpenPreviewKey(null)}
+                  onClose={() => closePreview(itemKey)}
                 />
               ) : null}
             </li>

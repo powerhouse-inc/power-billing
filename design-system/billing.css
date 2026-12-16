@@ -1645,6 +1645,60 @@
   object-fit: contain;
 }
 
+/* Image zoom (ticket 40): the frame keeps its fitted size and the image
+   scales inside it, like the invoice editor's attachment viewer. */
+.billing .bl-zoom {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bl-2);
+}
+
+.billing .bl-zoom-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--bl-1);
+}
+
+.billing .bl-zoom-controls .bl-btn {
+  border-color: var(--bl-line);
+  color: var(--bl-text);
+}
+
+.billing .bl-zoom-controls .bl-zoom-reset {
+  min-width: 4rem;
+  font-size: var(--bl-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.billing .bl-zoom-body {
+  padding: var(--bl-3);
+}
+
+.billing .bl-zoom-frame {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+  cursor: default;
+}
+
+.billing .bl-zoom-frame[data-zoomed="true"] {
+  cursor: grab;
+}
+
+.billing .bl-zoom-frame[data-zoomed="dragging"] {
+  cursor: grabbing;
+}
+
+.billing .bl-zoom-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform-origin: center center;
+}
+
 .billing .bl-evidence-preview-frame {
   display: block;
   width: 100%;

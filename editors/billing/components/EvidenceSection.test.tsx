@@ -10,9 +10,11 @@ import {
   HASH_A,
   REF_A,
   findButton,
+  findByLabel,
   makeDetail,
   mount,
 } from "./test-fixtures.js";
+import type { FakeElement } from "./testDom.js";
 
 const mockSaveAttachment = vi.fn();
 let mockAttachmentsClient: OrgAttachmentClient | undefined;
@@ -169,6 +171,176 @@ describe("EvidenceSection (submission detail download & preview)", () => {
       expect(alert.textContent).toContain("This file is not available to you.");
       expect(alert.textContent).not.toMatch(/not found|exist/i);
     }
+  });
+
+  describe("image zoom (ticket 40)", () => {
+    const IMAGE_URL = "blob:https://connect.example/receipt-1";
+
+    function openImagePreview() {
+      mockPreviewReturn = {
+        ...mockPreviewReturn,
+        url: IMAGE_URL,
+        header: {
+          ...mockPreviewReturn.header!,
+          mimeType: "image/png",
+          fileName: "receipt.png",
+          extension: "png",
+        },
+      };
+      const mounted = mount(
+        <EvidenceSection
+          detail={makeSubmissionDetail({
+            evidence: [{ ref: REF_A, kind: "receipt", label: "receipt.png" }],
+          })}
+        />,
+      );
+      act(() => findButton(mounted, "Preview")?.click());
+      return mounted;
+    }
+
+    const image = (mounted: ReturnType<typeof mount>) =>
+      mounted.container.findOne((el) => el.tagName === "IMG");
+
+    /** The image reports its size, as a browser does once it has loaded. */
+    function loadImage(mounted: ReturnType<typeof mount>, w = 800, h = 600) {
+      const img = image(mounted)!;
+      Object.assign(img, { naturalWidth: w, naturalHeight: h });
+      act(() => {
+        img.dispatchEvent(new Event("load") as never);
+      });
+    }
+
+    const scaleOf = (mounted: ReturnType<typeof mount>) =>
+      image(mounted)?.style.transform ?? "";
+
+    function fire(
+      target: FakeElement,
+      type: string,
+      init: Record<string, unknown>,
+    ) {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true });
+      Object.assign(event, init);
+      act(() => {
+        target.dispatchEvent(event as never);
+      });
+      return event;
+    }
+
+    it("shows the fetched image in a fixed frame with zoom in, zoom out and reset that change the scale", () => {
+      const mounted = openImagePreview();
+      expect(image(mounted)?.getAttribute("src")).toBe(IMAGE_URL);
+      expect(mockPreviewCalls).toHaveLength(1);
+      loadImage(mounted);
+
+      const frame = mounted.container.findOne((el) =>
+        el.className.includes("bl-zoom-frame"),
+      )!;
+      // 800×600 fits a 480px-high frame at 640×480 and keeps that size.
+      expect(frame.style.width).toBe("640px");
+      expect(frame.style.height).toBe("480px");
+      expect(scaleOf(mounted)).toContain("scale(1)");
+
+      const zoomIn = findByLabel(mounted, "Zoom in")!;
+      const zoomOut = findByLabel(mounted, "Zoom out")!;
+      expect(zoomOut.disabled).toBe(true);
+
+      act(() => zoomIn.click());
+      act(() => zoomIn.click());
+      expect(scaleOf(mounted)).toContain("scale(1.5)");
+      expect(findByLabel(mounted, "Reset zoom, now 150%")).not.toBeNull();
+      expect(zoomOut.disabled).toBe(false);
+
+      act(() => zoomOut.click());
+      expect(scaleOf(mounted)).toContain("scale(1.25)");
+
+      act(() => findByLabel(mounted, "Reset zoom, now 125%")?.click());
+      expect(scaleOf(mounted)).toContain("translate(0px, 0px) scale(1)");
+      // The frame never changed size.
+      expect(frame.style.width).toBe("640px");
+
+      for (let i = 0; i < 20; i += 1) act(() => zoomIn.click());
+      expect(scaleOf(mounted)).toContain("scale(5)");
+      expect(zoomIn.disabled).toBe(true);
+    });
+
+    it("zooms with the wheel or a pinch over the image and pans by dragging, within the frame", () => {
+      const mounted = openImagePreview();
+      loadImage(mounted);
+      const frame = mounted.container.findOne((el) =>
+        el.className.includes("bl-zoom-frame"),
+      )!;
+      Object.assign(frame, {
+        getBoundingClientRect: () => ({
+          left: 0,
+          top: 0,
+          width: 640,
+          height: 480,
+        }),
+      });
+
+      // Wheel up (or a pinch out) over the centre zooms in and is kept from scrolling the page.
+      const wheel = fire(frame, "wheel", {
+        deltaY: -120,
+        clientX: 320,
+        clientY: 240,
+      });
+      expect(wheel.defaultPrevented).toBe(true);
+      expect(scaleOf(mounted)).toMatch(/scale\(1\.19\d*\)/);
+
+      act(() => findByLabel(mounted, "Zoom in")?.click());
+      expect(frame.getAttribute("data-zoomed")).toBe("true");
+      const before = scaleOf(mounted);
+
+      fire(frame, "mousedown", { clientX: 300, clientY: 200 });
+      expect(frame.getAttribute("data-zoomed")).toBe("dragging");
+      fire(frame, "mousemove", { clientX: 340, clientY: 230 });
+      expect(scaleOf(mounted)).not.toBe(before);
+      expect(scaleOf(mounted)).toMatch(/^translate\(40px, 30px\)/);
+      // Dragging far stops at the image's edge.
+      fire(frame, "mousemove", { clientX: 5000, clientY: 5000 });
+      const match = /translate\(([\d.]+)px, ([\d.]+)px\)/.exec(
+        scaleOf(mounted),
+      );
+      expect(Number(match?.[1])).toBeLessThan(640);
+      expect(Number(match?.[2])).toBeLessThan(480);
+      fire(frame, "mouseup", {});
+      expect(frame.getAttribute("data-zoomed")).toBe("true");
+
+      // Wheel down all the way returns to 100% and centres the image.
+      for (let i = 0; i < 20; i += 1) {
+        fire(frame, "wheel", { deltaY: 120, clientX: 0, clientY: 0 });
+      }
+      expect(scaleOf(mounted)).toBe("translate(0px, 0px) scale(1)");
+    });
+
+    it("gives a PDF preview no zoom controls", () => {
+      const mounted = mount(
+        <EvidenceSection detail={makeSubmissionDetail()} />,
+      );
+      act(() => findButton(mounted, "Preview")?.click());
+      expect(
+        mounted.container.findOne((el) => el.tagName === "IFRAME"),
+      ).not.toBeNull();
+      expect(findByLabel(mounted, "Zoom in")).toBeNull();
+      expect(findByLabel(mounted, "Zoom out")).toBeNull();
+      expect(mounted.container.textContent).not.toContain("100%");
+    });
+
+    it("closes the preview with Escape and returns focus to its Preview button", () => {
+      const mounted = openImagePreview();
+      const zoomIn = findByLabel(mounted, "Zoom in")!;
+      zoomIn.focus();
+      const event = new Event("keydown", { bubbles: true, cancelable: true });
+      Object.assign(event, { key: "Escape" });
+      act(() => {
+        zoomIn.dispatchEvent(event as never);
+      });
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(findByLabel(mounted, "Preview of receipt.png")).toBeNull();
+      const previewButton = findButton(mounted, "Preview");
+      expect(previewButton?.ownerDocument?.activeElement).toBe(previewButton);
+    });
   });
 
   it("disables download and preview cleanly when detail.documentId is null", () => {

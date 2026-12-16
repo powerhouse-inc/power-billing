@@ -19,6 +19,8 @@ import {
   mount,
 } from "./test-fixtures.js";
 import type * as EditorGuards from "../private/editor-guards.js";
+import type { InvoiceState } from "../private/index.js";
+import type * as InvoicePdfModule from "../lib/invoicePdf.js";
 
 // reactor-browser decides at import time whether it runs in a browser; give it
 // a window so its store setters work under Vitest's Node environment.
@@ -46,6 +48,30 @@ vi.mock("../private/index.js", async () => {
     },
   };
 });
+
+// Export PDF (ticket 40): the renderer and the download are stand-ins, so a
+// test sees what would be drawn and saved without rendering a real PDF.
+const pdfMocks = vi.hoisted(() => {
+  const blob = new Blob(["%PDF-1.7 test"], { type: "application/pdf" });
+  return {
+    blob,
+    document: { type: "invoice-pdf-document" },
+    pdf: vi.fn((_document: unknown) => ({
+      toBlob: () => Promise.resolve(blob),
+    })),
+    invoicePdfDocument:
+      vi.fn<(invoice: InvoiceState, fiatMode: boolean) => unknown>(),
+    downloadBlob: vi.fn(),
+  };
+});
+vi.mock("@react-pdf/renderer", () => ({ pdf: pdfMocks.pdf }));
+vi.mock("./InvoicePdfDocument.js", () => ({
+  invoicePdfDocument: pdfMocks.invoicePdfDocument,
+}));
+vi.mock("../lib/invoicePdf.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof InvoicePdfModule>()),
+  downloadBlob: pdfMocks.downloadBlob,
+}));
 
 import { SubmissionDetailView } from "./SubmissionDetailView.js";
 
@@ -757,5 +783,118 @@ describe("SubmissionDetailView (payment problems, corrections, former member)", 
     expect(mounted.container.textContent).toContain(
       "No bank account or wallet on this invoice.",
     );
+  });
+});
+
+describe("SubmissionDetailView (Export PDF, ticket 40)", () => {
+  beforeEach(() => {
+    pdfMocks.pdf.mockClear();
+    pdfMocks.invoicePdfDocument.mockReset();
+    pdfMocks.invoicePdfDocument.mockReturnValue(pdfMocks.document);
+    pdfMocks.downloadBlob.mockReset();
+  });
+
+  const exportButton = (tree: ReturnType<typeof mount>) =>
+    findButton(tree, "Export PDF", true);
+
+  const viewers: [
+    string,
+    (detail: SubmissionDetail) => ReturnType<typeof view>,
+  ][] = [
+    ["the contributor who submitted it", (d) => view(d)],
+    ["a reviewer", (d) => asFinance(d, ["reviewer"])],
+    ["a payment operator", (d) => asFinance(d, ["payments"])],
+    [
+      "a former member viewing their own invoice",
+      (d) => view(d, { meRoles: [] }),
+    ],
+  ];
+  const statuses: SubmissionDetail["status"][] = [
+    "ISSUED",
+    "ACCEPTED",
+    "PAYMENTRECEIVED",
+    "PAYMENTCLOSED",
+  ];
+
+  for (const [who, render] of viewers) {
+    it.each(statuses)(`offers Export PDF to ${who} at %s`, (status) => {
+      const mounted = mount(render(makeDetail({ status })));
+      const button = exportButton(mounted);
+      expect(button).not.toBeNull();
+      expect(button?.disabled).toBe(false);
+    });
+  }
+
+  it("draws the PDF in the browser from the published invoice and saves it as invoice-<number>.pdf", async () => {
+    const detail = makeDetail({ status: "ACCEPTED" });
+    const mounted = mount(asFinance(detail, ["payments"]));
+
+    await act(async () => {
+      exportButton(mounted)?.click();
+      await vi.waitFor(() => {
+        expect(pdfMocks.downloadBlob).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    expect(pdfMocks.invoicePdfDocument).toHaveBeenCalledTimes(1);
+    const [invoice, fiatMode] = pdfMocks.invoicePdfDocument.mock.calls[0];
+    expect(invoice).toMatchObject({
+      invoiceNo: "INV-099",
+      currency: "USD",
+      issuer: { name: "Alice Consulting" },
+      payer: { name: "Powerhouse" },
+      totalPriceTaxIncl: 1000,
+      lineItems: [{ id: "line-1", description: "Work" }],
+    });
+    // USD is fiat: the PDF shows the bank account, as the draft export does.
+    expect(fiatMode).toBe(true);
+    expect(pdfMocks.pdf).toHaveBeenCalledWith(pdfMocks.document);
+    expect(pdfMocks.downloadBlob).toHaveBeenCalledWith(
+      pdfMocks.blob,
+      "invoice-INV-099.pdf",
+    );
+    expect(exportButton(mounted)?.disabled).toBe(false);
+  });
+
+  it("uses the wallet for a token invoice and invoice-export.pdf when the invoice has no number", async () => {
+    const base = makeDetail();
+    const detail = makeDetail({
+      invoice: { ...base.invoice, invoiceNo: "", currency: "USDS" },
+    });
+    const mounted = mount(view(detail));
+
+    await act(async () => {
+      exportButton(mounted)?.click();
+      await vi.waitFor(() => {
+        expect(pdfMocks.downloadBlob).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    expect(pdfMocks.invoicePdfDocument.mock.calls[0][1]).toBe(false);
+    expect(pdfMocks.downloadBlob).toHaveBeenCalledWith(
+      pdfMocks.blob,
+      "invoice-export.pdf",
+    );
+  });
+
+  it("says so when the PDF cannot be drawn, and saves nothing", async () => {
+    pdfMocks.invoicePdfDocument.mockImplementation(() => {
+      throw new Error("layout failed");
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const mounted = mount(view(makeDetail()));
+
+    await act(async () => {
+      exportButton(mounted)?.click();
+      await vi.waitFor(() => {
+        expect(error).toHaveBeenCalled();
+      });
+    });
+
+    expect(mounted.container.textContent).toContain(
+      "Could not export the PDF. Try again.",
+    );
+    expect(pdfMocks.downloadBlob).not.toHaveBeenCalled();
+    error.mockRestore();
   });
 });
