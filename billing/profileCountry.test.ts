@@ -6,31 +6,41 @@ import {
 } from "./profileCountry.js";
 
 describe("profile country codes", () => {
-  it("maps legacy country names and codes to ISO alpha-2 codes", () => {
-    expect(getCountryCodeFromName("United States")).toBe("US");
-    expect(getCountryCodeFromName("UnitedStates")).toBe("US");
-    expect(getCountryCodeFromName("united states of america")).toBe("US");
-    expect(getCountryCodeFromName("USA")).toBe("US");
-    expect(getCountryCodeFromName("Deutschland")).toBe("DE");
-    expect(getCountryCodeFromName("UK")).toBe("GB");
-    expect(getCountryCodeFromName("NL")).toBe("NL");
-    expect(getCountryCodeFromName("us")).toBe("US");
-    expect(getCountryCodeFromName("")).toBe("");
+  it.each([
+    ["United States", "US"],
+    ["UnitedStates", "US"],
+    ["united states of america", "US"],
+    ["USA", "US"],
+    ["Deutschland", "DE"],
+    ["UK", "GB"],
+    ["NL", "NL"],
+    ["us", "US"],
+    ["", ""],
+    // A value it cannot map is kept.
+    ["Atlantis", "Atlantis"],
+  ])("getCountryCodeFromName maps %j to %j", (name, code) => {
+    expect(getCountryCodeFromName(name)).toBe(code);
   });
 
-  it("keeps a value it cannot map", () => {
-    expect(getCountryCodeFromName("Atlantis")).toBe("Atlantis");
-    expect(normalizeCountryValue("Atlantis")).toBe("Atlantis");
-    expect(normalizeCountryValue("  UnitedStates  ")).toBe("US");
-    expect(normalizeCountryValue("United States")).toBe("US");
-    expect(normalizeCountryValue(null)).toBe("");
+  it.each([
+    ["Atlantis", "Atlantis"],
+    ["  UnitedStates  ", "US"],
+    ["United States", "US"],
+    [null, ""],
+  ])("normalizeCountryValue maps %j to %j", (value, normalized) => {
+    expect(normalizeCountryValue(value)).toBe(normalized);
   });
 
-  it("recognises the country codes offered by CountryCodeField", () => {
-    expect(isCountryCode("US")).toBe(true);
-    expect(isCountryCode("NL")).toBe(true);
-    expect(isCountryCode("PR")).toBe(true);
-    expect(isCountryCode("UnitedStates")).toBe(false);
-    expect(isCountryCode("AQ")).toBe(false);
-  });
+  it.each([
+    ["US", true],
+    ["NL", true],
+    ["PR", true],
+    ["UnitedStates", false],
+    ["AQ", false],
+  ])(
+    "isCountryCode(%j) is %s: it knows the codes offered by CountryCodeField",
+    (value, known) => {
+      expect(isCountryCode(value)).toBe(known);
+    },
+  );
 });

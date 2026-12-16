@@ -38,53 +38,45 @@ function makeLineItem(
 }
 
 describe("formatFieldPath", () => {
-  it("maps known invoice, party, payment routing, and line-item paths to human labels", () => {
-    expect(formatFieldPath("invoiceNo")).toBe("Invoice number");
-    expect(formatFieldPath("dateIssued")).toBe("Issue date");
-    expect(formatFieldPath("dateDue")).toBe("Due date");
-    expect(formatFieldPath("dateDelivered")).toBe("Delivery date");
-    expect(formatFieldPath("currency")).toBe("Currency");
-    expect(formatFieldPath("issuer.name")).toBe("Issuer name");
-    expect(formatFieldPath("issuer.address.city")).toBe(
-      "Issuer address · City",
-    );
-    expect(formatFieldPath("issuer.paymentRouting.wallet.address")).toBe(
-      "Wallet address",
-    );
-    expect(formatFieldPath("issuer.paymentRouting.bank.iban")).toBe(
-      "Bank · IBAN",
-    );
-    expect(formatFieldPath("payer.id.taxId")).toBe("Payer tax ID");
-    expect(formatFieldPath("invoiceTags")).toBe("Invoice tags");
-    expect(formatFieldPath("quantity")).toBe("Quantity");
-    expect(formatFieldPath("unitPriceTaxExcl")).toBe("Unit price (excl. tax)");
-    expect(formatFieldPath("totalPriceTaxIncl")).toBe("Total (incl. tax)");
-  });
-
-  it("formats unknown dotted paths cleanly without raw camelCase", () => {
-    expect(formatFieldPath("issuer.customGroup.postalCode")).toBe(
-      "Issuer · Custom group · Postal code",
-    );
+  it.each([
+    ["invoiceNo", "Invoice number"],
+    ["dateIssued", "Issue date"],
+    ["dateDue", "Due date"],
+    ["dateDelivered", "Delivery date"],
+    ["currency", "Currency"],
+    ["issuer.name", "Issuer name"],
+    ["issuer.address.city", "Issuer address · City"],
+    ["issuer.paymentRouting.wallet.address", "Wallet address"],
+    ["issuer.paymentRouting.bank.iban", "Bank · IBAN"],
+    ["payer.id.taxId", "Payer tax ID"],
+    ["invoiceTags", "Invoice tags"],
+    ["quantity", "Quantity"],
+    ["unitPriceTaxExcl", "Unit price (excl. tax)"],
+    ["totalPriceTaxIncl", "Total (incl. tax)"],
+    // Unknown dotted paths read cleanly, without raw camelCase.
+    ["issuer.customGroup.postalCode", "Issuer · Custom group · Postal code"],
+  ])("labels %s as %s", (path, label) => {
+    expect(formatFieldPath(path)).toBe(label);
   });
 });
 
 describe("formatFieldValue", () => {
-  it("formats nulls, booleans, ISO dates, tag arrays, and plain scalars", () => {
-    expect(formatFieldValue("dateDue", null)).toBe("—");
-    expect(formatFieldValue("dateDue", "")).toBe("—");
-    expect(formatFieldValue("dateDue", "2027-01-05T00:00:00.000Z")).toBe(
-      "05 Jan 2027",
-    );
-    expect(formatFieldValue("active", true)).toBe("Yes");
-    expect(formatFieldValue("active", false)).toBe("No");
-    expect(
-      formatFieldValue(
-        "invoiceTags",
-        JSON.stringify([{ name: "Q4" }, { name: "Engineering" }]),
-      ),
-    ).toBe("Q4, Engineering");
-    expect(formatFieldValue("invoiceTags", "[]")).toBe("—");
-    expect(formatFieldValue("quantity", 8)).toBe("8");
+  it.each([
+    ["null", "dateDue", null, "—"],
+    ["an empty string", "dateDue", "", "—"],
+    ["an ISO date", "dateDue", "2027-01-05T00:00:00.000Z", "05 Jan 2027"],
+    ["true", "active", true, "Yes"],
+    ["false", "active", false, "No"],
+    [
+      "a tag array",
+      "invoiceTags",
+      JSON.stringify([{ name: "Q4" }, { name: "Engineering" }]),
+      "Q4, Engineering",
+    ],
+    ["an empty tag array", "invoiceTags", "[]", "—"],
+    ["a plain number", "quantity", 8, "8"],
+  ])("formats %s", (_name, field, value, text) => {
+    expect(formatFieldValue(field, value)).toBe(text);
   });
 });
 
@@ -228,7 +220,7 @@ describe("buildCorrectionComparison", () => {
     ]);
   });
 
-  it("uses each changed line item's own currency rather than the invoice currency (L3)", () => {
+  it("uses each changed line item's own currency rather than the invoice currency", () => {
     const changes: SubmissionChanges = {
       fields: [],
       lineItems: {
@@ -315,23 +307,32 @@ describe("buildCorrectionComparison", () => {
 });
 
 describe("validateChangeNote", () => {
-  it("requires a non-empty single-line note up to 200 characters", () => {
-    expect(validateChangeNote("")).toEqual({
-      ok: false,
-      message: "Enter a one-line change note describing what changed.",
-    });
-    expect(validateChangeNote("   ")).toEqual({
-      ok: false,
-      message: "Enter a one-line change note describing what changed.",
-    });
-    expect(validateChangeNote("Line 1\nLine 2")).toEqual({
-      ok: false,
-      message: "Describe what the correction changed in one line.",
-    });
-    expect(validateChangeNote("a".repeat(201))).toEqual({
-      ok: false,
-      message: "Change note must be 200 characters or fewer.",
-    });
+  it.each([
+    [
+      "an empty note",
+      "",
+      "Enter a one-line change note describing what changed.",
+    ],
+    [
+      "a blank note",
+      "   ",
+      "Enter a one-line change note describing what changed.",
+    ],
+    [
+      "a multi-line note",
+      "Line 1\nLine 2",
+      "Describe what the correction changed in one line.",
+    ],
+    [
+      "a note over 200 characters",
+      "a".repeat(201),
+      "Change note must be 200 characters or fewer.",
+    ],
+  ])("rejects %s", (_name, note, message) => {
+    expect(validateChangeNote(note)).toEqual({ ok: false, message });
+  });
+
+  it("accepts a one-line note and trims it", () => {
     expect(validateChangeNote("  Fixed hours from 10 to 8  ")).toEqual({
       ok: true,
       value: "Fixed hours from 10 to 8",

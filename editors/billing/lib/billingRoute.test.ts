@@ -5,7 +5,7 @@ import {
   readBillingRoute,
 } from "./billingRoute.js";
 
-describe("Billing route in the URL (C10)", () => {
+describe("Billing route in the URL", () => {
   it("reads the page, tab and open invoice, and ignores unknown values", () => {
     expect(readBillingRoute({})).toEqual({
       page: null,
@@ -92,42 +92,32 @@ describe("Billing route in the URL (C10)", () => {
     });
   });
 
-  it("keeps the Settings section and People/Policies tab in the URL (15b)", () => {
-    expect(
-      readBillingRoute({ page: "settings", tab: "policies" }),
-    ).toMatchObject({
-      page: "Settings",
-      settingsTab: "People and access",
-      settingsAccessTab: "Policies",
-    });
-    expect(
-      readBillingRoute({ page: "settings", tab: "organization" }),
-    ).toMatchObject({
-      settingsTab: "Organization",
-      settingsAccessTab: "People",
-    });
-    expect(
-      readBillingRoute({ page: "settings", tab: "private-workspace" }),
-    ).toMatchObject({
-      settingsTab: "Private workspace",
-      settingsAccessTab: "People",
-    });
-    expect(
-      readBillingRoute({ page: "settings", tab: "changes" }),
-    ).toMatchObject({
-      settingsTab: "People and access",
-      settingsAccessTab: "Changes",
-    });
-    expect(
-      readBillingRoute({ page: "settings", tab: "role-permissions" }),
-    ).toMatchObject({
-      settingsTab: "People and access",
-      settingsAccessTab: "Role permissions",
-    });
-    expect(readBillingRoute({ page: "settings", tab: "bogus" })).toMatchObject({
-      settingsTab: null,
-      settingsAccessTab: "People",
-    });
+  it.each([
+    [{ page: "settings", tab: "policies" }, "People and access", "Policies"],
+    [{ page: "settings", tab: "organization" }, "Organization", "People"],
+    [
+      { page: "settings", tab: "private-workspace" },
+      "Private workspace",
+      "People",
+    ],
+    [{ page: "settings", tab: "changes" }, "People and access", "Changes"],
+    [
+      { page: "settings", tab: "role-permissions" },
+      "People and access",
+      "Role permissions",
+    ],
+    [{ page: "settings", tab: "bogus" }, null, "People"],
+  ])(
+    "reads the Settings section and People/Policies tab from %o",
+    (search, settingsTab, settingsAccessTab) => {
+      expect(readBillingRoute(search)).toMatchObject({
+        settingsTab,
+        settingsAccessTab,
+      });
+    },
+  );
+
+  it("ignores a Settings tab on another page", () => {
     expect(readBillingRoute({ page: "review", tab: "policies" })).toMatchObject(
       {
         settingsTab: null,
@@ -135,16 +125,16 @@ describe("Billing route in the URL (C10)", () => {
         reviewTab: "Waiting for review",
       },
     );
+  });
 
-    for (const search of [
-      { page: "settings", tab: "policies" },
-      { page: "settings", tab: "organization" },
-      { page: "settings", tab: "private-workspace" },
-      { page: "settings", tab: "people" },
-    ]) {
-      expect(
-        definedSearch(billingRouteSearch(readBillingRoute(search))),
-      ).toEqual(search);
-    }
+  it.each([
+    { page: "settings", tab: "policies" },
+    { page: "settings", tab: "organization" },
+    { page: "settings", tab: "private-workspace" },
+    { page: "settings", tab: "people" },
+  ])("round-trips the Settings URL %o", (search) => {
+    expect(definedSearch(billingRouteSearch(readBillingRoute(search)))).toEqual(
+      search,
+    );
   });
 });

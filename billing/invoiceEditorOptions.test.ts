@@ -114,14 +114,26 @@ describe("profile options copied from the Invoice editor bundle (2.0.1)", () => 
     }
   });
 
-  it("finds chain presets by id or legacy name and normalises US states", () => {
-    expect(chainPresetFor("8453", null)?.chainName).toBe("Base");
+  it.each([
+    ["8453", null, "Base"],
+    [null, "Arbitrum", "Arbitrum One"],
+    ["999", "Unknown", undefined],
+  ] as const)(
+    "chainPresetFor(%j, %j) finds %j by id or legacy name",
+    (id, name, chainName) => {
+      expect(chainPresetFor(id, name)?.chainName).toBe(chainName);
+    },
+  );
+  it("finds the Ethereum preset by the legacy name eth", () => {
     expect(chainPresetFor(null, "eth")?.chainId).toBe("1");
-    expect(chainPresetFor(null, "Arbitrum")?.chainName).toBe("Arbitrum One");
-    expect(chainPresetFor("999", "Unknown")).toBeUndefined();
-    expect(normalizeUsStateProvince("CA")).toBe("CA");
-    expect(normalizeUsStateProvince("California")).toBe("CA");
-    expect(normalizeUsStateProvince("new york")).toBe("NY");
-    expect(normalizeUsStateProvince("Ontario")).toBe("Ontario");
+  });
+
+  it.each([
+    ["CA", "CA"],
+    ["California", "CA"],
+    ["new york", "NY"],
+    ["Ontario", "Ontario"],
+  ])("normalizeUsStateProvince maps %j to %j", (input, state) => {
+    expect(normalizeUsStateProvince(input)).toBe(state);
   });
 });

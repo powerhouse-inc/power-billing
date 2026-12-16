@@ -56,7 +56,7 @@ const bare: Party = {
   country: null,
 };
 
-describe("invoiceDetails (ticket 20)", () => {
+describe("invoiceDetails", () => {
   it("formats a postal address on one line and skips empty parts", () => {
     expect(formatPostalAddress(null)).toBe("");
     expect(
@@ -171,11 +171,13 @@ describe("invoiceDetails (ticket 20)", () => {
     expect(formatTaxPercent(Number.NaN)).toBe("0%");
   });
 
-  it("knows when the pay-after date has not come yet", () => {
+  it.each([
+    ["no pay-after date", null, false],
+    ["an unparsable date", "not a date", false],
+    ["a date earlier today", "2026-12-16T00:00:00.000Z", false],
+    ["a date tomorrow", "2026-12-17T00:00:00.000Z", true],
+  ])("isBeforePayAfter with %s is %s", (_name, payAfter, before) => {
     const now = new Date("2026-12-16T15:00:00.000Z");
-    expect(isBeforePayAfter(null, now)).toBe(false);
-    expect(isBeforePayAfter("not a date", now)).toBe(false);
-    expect(isBeforePayAfter("2026-12-16T00:00:00.000Z", now)).toBe(false);
-    expect(isBeforePayAfter("2026-12-17T00:00:00.000Z", now)).toBe(true);
+    expect(isBeforePayAfter(payAfter, now)).toBe(before);
   });
 });

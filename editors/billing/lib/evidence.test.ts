@@ -95,16 +95,21 @@ function makeFile(name: string, content: string, type: string): File {
 }
 
 describe("evidence helpers", () => {
-  it("validates attachment://v1:<64-hex> refs strictly (23 B6)", () => {
-    expect(isAttachmentRef(REF_A)).toBe(true);
-    expect(isAttachmentRef(`attachment://v2:${HASH_B}`)).toBe(false);
-    expect(isAttachmentRef(`attachment://v0:${HASH_B}`)).toBe(false);
-    expect(isAttachmentRef(`attachment://v10:${HASH_B}`)).toBe(false);
-    expect(isAttachmentRef("attachment://v1:short")).toBe(false);
-    expect(isAttachmentRef(`attachment://v1:${"G".repeat(64)}`)).toBe(false);
-    expect(isAttachmentRef("https://example.com/file.pdf")).toBe(false);
-    expect(isAttachmentRef("")).toBe(false);
-  });
+  it.each([
+    ["a v1 ref with a 64-hex hash", REF_A, true],
+    ["version v2", `attachment://v2:${HASH_B}`, false],
+    ["version v0", `attachment://v0:${HASH_B}`, false],
+    ["version v10", `attachment://v10:${HASH_B}`, false],
+    ["a short hash", "attachment://v1:short", false],
+    ["a non-hex hash", `attachment://v1:${"G".repeat(64)}`, false],
+    ["an https URL", "https://example.com/file.pdf", false],
+    ["an empty string", "", false],
+  ])(
+    "isAttachmentRef accepts only attachment://v1:<64-hex>: %s",
+    (_name, ref, valid) => {
+      expect(isAttachmentRef(ref)).toBe(valid);
+    },
+  );
 
   it("normalizes files without a MIME type to application/octet-stream", () => {
     const unknown = makeFile("receipt.bin", "bytes", "");
@@ -116,27 +121,37 @@ describe("evidence helpers", () => {
     expect(normalizeUploadFile(pdf)).toBe(pdf);
   });
 
-  it("formats evidence kind labels and file sizes in plain language", () => {
-    expect(evidenceKindLabel("baseInvoice")).toBe("Base invoice");
-    expect(evidenceKindLabel("timeTrackingReport")).toBe(
-      "Time tracking report",
-    );
-    expect(evidenceKindLabel("receipt")).toBe("Line item receipt");
+  it.each([
+    ["baseInvoice", "Base invoice"],
+    ["timeTrackingReport", "Time tracking report"],
+    ["receipt", "Line item receipt"],
+  ] as const)(
+    "labels the %s evidence kind in plain language",
+    (kind, label) => {
+      expect(evidenceKindLabel(kind)).toBe(label);
+    },
+  );
 
-    expect(formatFileSize(512)).toBe("512 B");
-    expect(formatFileSize(1536)).toBe("1.5 KB");
-    expect(formatFileSize(2 * 1024 * 1024)).toBe("2.0 MB");
+  it.each([
+    [512, "512 B"],
+    [1536, "1.5 KB"],
+    [2 * 1024 * 1024, "2.0 MB"],
+  ])("formats %i bytes as %s", (bytes, text) => {
+    expect(formatFileSize(bytes)).toBe(text);
   });
 
-  it("classifies previewable MIME types safely (never inline-renders HTML or SVG)", () => {
-    expect(getPreviewMode("application/pdf")).toBe("pdf");
-    expect(getPreviewMode("image/png")).toBe("image");
-    expect(getPreviewMode("image/jpeg")).toBe("image");
-    expect(getPreviewMode("image/webp")).toBe("image");
-    expect(getPreviewMode("image/svg+xml")).toBe("unsupported");
-    expect(getPreviewMode("text/html")).toBe("unsupported");
-    expect(getPreviewMode("application/octet-stream")).toBe("unsupported");
-    expect(getPreviewMode(undefined)).toBe("unsupported");
+  it.each([
+    ["application/pdf", "pdf"],
+    ["image/png", "image"],
+    ["image/jpeg", "image"],
+    ["image/webp", "image"],
+    // Never inline-render HTML or SVG.
+    ["image/svg+xml", "unsupported"],
+    ["text/html", "unsupported"],
+    ["application/octet-stream", "unsupported"],
+    [undefined, "unsupported"],
+  ])("previews %s as %s", (mime, mode) => {
+    expect(getPreviewMode(mime)).toBe(mode);
   });
 });
 
@@ -503,92 +518,58 @@ describe("getEvidenceDownloadEligibility", () => {
     });
   });
 
-  it("refuses download when detail.documentId is null or blank", () => {
-    const resNull = getEvidenceDownloadEligibility({
-      documentId: null,
-      ref: REF_A,
-      hasAttachmentClient: true,
+  it.each([
+    [
+      "the document id is null",
+      { documentId: null, ref: REF_A, hasAttachmentClient: true },
+      "missing-document-id",
+    ],
+    [
+      "the document id is blank",
+      { documentId: "   ", ref: REF_A, hasAttachmentClient: true },
+      "missing-document-id",
+    ],
+    [
+      "the attachment client is unavailable",
+      { documentId: "inv-doc-42", ref: REF_A, hasAttachmentClient: false },
+      "no-client",
+    ],
+    [
+      "the ref is invalid",
+      { documentId: "inv-doc-42", ref: "not-a-ref", hasAttachmentClient: true },
+      "invalid-ref",
+    ],
+  ])("refuses download when %s", (_name, input, reason) => {
+    expect(getEvidenceDownloadEligibility(input)).toMatchObject({
+      eligible: false,
+      reason,
     });
-    expect(resNull.eligible).toBe(false);
-    if (!resNull.eligible) {
-      expect(resNull.reason).toBe("missing-document-id");
-    }
-
-    const resBlank = getEvidenceDownloadEligibility({
-      documentId: "   ",
-      ref: REF_A,
-      hasAttachmentClient: true,
-    });
-    expect(resBlank.eligible).toBe(false);
-    if (!resBlank.eligible) {
-      expect(resBlank.reason).toBe("missing-document-id");
-    }
-  });
-
-  it("refuses download when attachment client is unavailable or ref is invalid", () => {
-    const noClient = getEvidenceDownloadEligibility({
-      documentId: "inv-doc-42",
-      ref: REF_A,
-      hasAttachmentClient: false,
-    });
-    expect(noClient.eligible).toBe(false);
-    if (!noClient.eligible) {
-      expect(noClient.reason).toBe("no-client");
-    }
-
-    const badRef = getEvidenceDownloadEligibility({
-      documentId: "inv-doc-42",
-      ref: "not-a-ref",
-      hasAttachmentClient: true,
-    });
-    expect(badRef.eligible).toBe(false);
-    if (!badRef.eligible) {
-      expect(badRef.reason).toBe("invalid-ref");
-    }
   });
 });
 
 describe("mapAttachmentReadError", () => {
-  it('shows "not available to you" for AttachmentNotFound, AttachmentPending, and HTTP 401/403/404 without revealing existence', () => {
-    const notFound = Object.assign(new Error("Attachment not found: abc"), {
-      name: "AttachmentNotFound",
-    });
-    expect(mapAttachmentReadError(notFound)).toBe(
-      ATTACHMENT_UNAVAILABLE_MESSAGE,
-    );
-    expect(mapAttachmentReadError(notFound)).toMatch(/not available to you/i);
-    expect(mapAttachmentReadError(notFound)).not.toMatch(/not found|exist/i);
+  it.each([
+    ["AttachmentNotFound", {}],
+    ["AttachmentPending", {}],
+    ["AttachmentTransferError", { status: 401 }],
+    ["AttachmentTransferError", { status: 403 }],
+    ["AttachmentTransferError", { status: 404 }],
+  ])(
+    'shows "not available to you" for %s %o, without revealing existence',
+    (name, extra) => {
+      const error = Object.assign(new Error(`${name}: abc`), {
+        name,
+        ...extra,
+      });
+      expect(mapAttachmentReadError(error)).toBe(
+        ATTACHMENT_UNAVAILABLE_MESSAGE,
+      );
+    },
+  );
 
-    const pending = Object.assign(new Error("Attachment pending"), {
-      name: "AttachmentPending",
-    });
-    expect(mapAttachmentReadError(pending)).toBe(
-      ATTACHMENT_UNAVAILABLE_MESSAGE,
-    );
-
-    const status403 = Object.assign(new Error("transfer failed"), {
-      name: "AttachmentTransferError",
-      status: 403,
-    });
-    expect(mapAttachmentReadError(status403)).toBe(
-      ATTACHMENT_UNAVAILABLE_MESSAGE,
-    );
-
-    const status404 = Object.assign(new Error("transfer failed"), {
-      name: "AttachmentTransferError",
-      status: 404,
-    });
-    expect(mapAttachmentReadError(status404)).toBe(
-      ATTACHMENT_UNAVAILABLE_MESSAGE,
-    );
-
-    const status401 = Object.assign(new Error("transfer failed"), {
-      name: "AttachmentTransferError",
-      status: 401,
-    });
-    expect(mapAttachmentReadError(status401)).toBe(
-      ATTACHMENT_UNAVAILABLE_MESSAGE,
-    );
+  it("words the unavailable message without saying the file exists or was not found", () => {
+    expect(ATTACHMENT_UNAVAILABLE_MESSAGE).toMatch(/not available to you/i);
+    expect(ATTACHMENT_UNAVAILABLE_MESSAGE).not.toMatch(/not found|exist/i);
   });
 
   it("maps transient transport failures to a safe retry message without leaking URLs or tokens", () => {

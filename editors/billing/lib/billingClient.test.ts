@@ -47,38 +47,29 @@ const SAMPLE_WORKSPACE: Workspace = {
 };
 
 describe("deriveBillingEndpoint", () => {
-  it("derives /graphql/billing-api from the located Switchboard URL and preserves proxy prefixes", () => {
-    expect(
-      deriveBillingEndpoint({
-        locatedSwitchboardUrl: "https://billing.powerhouse.inc/graphql",
-      }),
-    ).toEqual({
-      ok: true,
-      url: "https://billing.powerhouse.inc/graphql/billing-api",
-      source: "located-switchboard",
-    });
-
-    expect(
-      deriveBillingEndpoint({
-        locatedSwitchboardUrl:
-          "https://billing.powerhouse.inc/api/reactor/graphql/r",
-      }),
-    ).toEqual({
-      ok: true,
-      url: "https://billing.powerhouse.inc/api/reactor/graphql/billing-api",
-      source: "located-switchboard",
-    });
-
-    expect(
-      deriveBillingEndpoint({
-        locatedSwitchboardUrl: "http://127.0.0.1:7292/d/powerhouse",
-      }),
-    ).toEqual({
-      ok: true,
-      url: "http://127.0.0.1:7292/graphql/billing-api",
-      source: "located-switchboard",
-    });
-  });
+  it.each([
+    [
+      "https://billing.powerhouse.inc/graphql",
+      "https://billing.powerhouse.inc/graphql/billing-api",
+    ],
+    [
+      "https://billing.powerhouse.inc/api/reactor/graphql/r",
+      "https://billing.powerhouse.inc/api/reactor/graphql/billing-api",
+    ],
+    [
+      "http://127.0.0.1:7292/d/powerhouse",
+      "http://127.0.0.1:7292/graphql/billing-api",
+    ],
+  ])(
+    "derives /graphql/billing-api from the located Switchboard URL %s, keeping proxy prefixes",
+    (locatedSwitchboardUrl, url) => {
+      expect(deriveBillingEndpoint({ locatedSwitchboardUrl })).toEqual({
+        ok: true,
+        url,
+        source: "located-switchboard",
+      });
+    },
+  );
 
   it("falls back to the synced drive channel URL when no located backend is present", () => {
     expect(
@@ -92,7 +83,7 @@ describe("deriveBillingEndpoint", () => {
     });
   });
 
-  it("prefers locatedSwitchboardUrl when both share the same origin, and refuses when origins disagree (L4)", () => {
+  it("prefers locatedSwitchboardUrl over the other sources when its origin agrees", () => {
     expect(
       deriveBillingEndpoint({
         locatedSwitchboardUrl: "https://org.example/graphql",
@@ -105,18 +96,9 @@ describe("deriveBillingEndpoint", () => {
       url: "https://org.example/graphql/billing-api",
       source: "located-switchboard",
     });
-
-    const mismatch = deriveBillingEndpoint({
-      locatedSwitchboardUrl: "https://other.example/graphql",
-      syncedDriveChannelUrl: "https://org.example/graphql/r",
-    });
-    expect(mismatch.ok).toBe(false);
-    if (!mismatch.ok) {
-      expect(mismatch.error.code).toBe("UNAVAILABLE");
-    }
   });
 
-  it("accepts a localDevOverride ONLY when both pageOrigin and override are loopback", () => {
+  it("accepts a localDevOverride when both pageOrigin and override are loopback", () => {
     expect(
       deriveBillingEndpoint({
         localDevOverride: "http://localhost:7292/graphql/billing-api",
@@ -127,73 +109,73 @@ describe("deriveBillingEndpoint", () => {
       url: "http://localhost:7292/graphql/billing-api",
       source: "local-dev-override",
     });
-
-    const nonLoopbackPage = deriveBillingEndpoint({
-      localDevOverride: "http://localhost:7292/graphql/billing-api",
-      pageOrigin: "https://connect.powerhouse.inc",
-    });
-    expect(nonLoopbackPage.ok).toBe(false);
-
-    const nonLoopbackTarget = deriveBillingEndpoint({
-      localDevOverride: "https://evil.example/graphql/billing-api",
-      pageOrigin: "http://localhost:6292",
-    });
-    expect(nonLoopbackTarget.ok).toBe(false);
   });
 
-  it("rejects insecure non-loopback HTTP, credentials, query params, and local-only drives", () => {
-    expect(
-      deriveBillingEndpoint({
-        locatedSwitchboardUrl: "http://org.example/graphql",
-      }).ok,
-    ).toBe(false);
-
-    expect(
-      deriveBillingEndpoint({
-        locatedSwitchboardUrl: "https://user:pass@org.example/graphql",
-      }).ok,
-    ).toBe(false);
-
-    expect(
-      deriveBillingEndpoint({
-        locatedSwitchboardUrl: "https://org.example/graphql?token=leak",
-      }).ok,
-    ).toBe(false);
-
-    expect(
-      deriveBillingEndpoint({
-        syncedDriveChannelUrl: "javascript:alert(1)",
-      }).ok,
-    ).toBe(false);
-
-    const localOnly = deriveBillingEndpoint({
-      pageOrigin: "https://connect.powerhouse.inc",
-    });
-    expect(localOnly.ok).toBe(false);
-    if (!localOnly.ok) {
-      expect(localOnly.error.code).toBe("UNAVAILABLE");
-    }
+  it.each([
+    [
+      "located and synced origins disagree",
+      {
+        locatedSwitchboardUrl: "https://other.example/graphql",
+        syncedDriveChannelUrl: "https://org.example/graphql/r",
+      },
+    ],
+    [
+      "a localDevOverride is used from a non-loopback page",
+      {
+        localDevOverride: "http://localhost:7292/graphql/billing-api",
+        pageOrigin: "https://connect.powerhouse.inc",
+      },
+    ],
+    [
+      "a localDevOverride points to a non-loopback target",
+      {
+        localDevOverride: "https://evil.example/graphql/billing-api",
+        pageOrigin: "http://localhost:6292",
+      },
+    ],
+    [
+      "the located URL is insecure non-loopback HTTP",
+      { locatedSwitchboardUrl: "http://org.example/graphql" },
+    ],
+    [
+      "the located URL carries credentials",
+      { locatedSwitchboardUrl: "https://user:pass@org.example/graphql" },
+    ],
+    [
+      "the located URL carries a query string",
+      { locatedSwitchboardUrl: "https://org.example/graphql?token=leak" },
+    ],
+    [
+      "the synced drive URL is not http(s)",
+      { syncedDriveChannelUrl: "javascript:alert(1)" },
+    ],
+    [
+      "the drive is local-only (no backend at all)",
+      { pageOrigin: "https://connect.powerhouse.inc" },
+    ],
+  ])("refuses an endpoint when %s", (_name, input) => {
+    const result = deriveBillingEndpoint(input);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("UNAVAILABLE");
   });
 });
 
 describe("BillingApiClient", () => {
-  it("refuses construction with an untrusted or wrong-path endpoint", () => {
-    expect(
-      () =>
-        new BillingApiClient({
-          endpoint: "https://org.example/graphql",
-          getToken: () => Promise.resolve("tok"),
-        }),
-    ).toThrow();
-
-    expect(
-      () =>
-        new BillingApiClient({
-          endpoint: "http://org.example/graphql/billing-api",
-          getToken: () => Promise.resolve("tok"),
-        }),
-    ).toThrow();
-  });
+  it.each([
+    ["a wrong path", "https://org.example/graphql"],
+    ["insecure non-loopback HTTP", "http://org.example/graphql/billing-api"],
+  ])(
+    "refuses construction with an untrusted endpoint: %s",
+    (_name, endpoint) => {
+      expect(
+        () =>
+          new BillingApiClient({
+            endpoint,
+            getToken: () => Promise.resolve("tok"),
+          }),
+      ).toThrow();
+    },
+  );
 
   it("fails closed with UNAUTHENTICATED without calling fetch when Renown token is missing", async () => {
     const fetchImpl = vi.fn<FetchLike>();
@@ -431,65 +413,67 @@ describe("BillingApiClient", () => {
     });
   });
 
-  it("maps GraphQL errors, HTTP 401/403/500, and network failures to typed BillingError codes", async () => {
-    const gqlErrorClient = new BillingApiClient({
-      endpoint: "https://org.example/graphql/billing-api",
-      getToken: () => Promise.resolve("tok"),
-      fetchImpl: () =>
+  it.each([
+    [
+      "a GraphQL error without a code",
+      () =>
         Promise.resolve(
           jsonResponse({
             data: null,
             errors: [{ message: "Subgraph failed" }],
           }),
         ),
-    });
-    const gqlRes = await gqlErrorClient.fetchWorkspace("drive-1");
-    expect(gqlRes.ok).toBe(false);
-    if (!gqlRes.ok) {
-      expect(gqlRes.error.code).toBe("UNAVAILABLE");
-      expect(gqlRes.error.message).toContain("Subgraph failed");
-    }
+      "UNAVAILABLE",
+      "Subgraph failed",
+    ],
+    [
+      "HTTP 401",
+      () => Promise.resolve(new Response("Unauthorized", { status: 401 })),
+      "UNAUTHENTICATED",
+      undefined,
+    ],
+    [
+      // A proxy or WAF 403 maps to UNAVAILABLE so cached data is preserved;
+      // domain FORBIDDEN comes back as a GraphQL error with extensions.code.
+      "HTTP 403 from the transport",
+      () => Promise.resolve(new Response("Forbidden", { status: 403 })),
+      "UNAVAILABLE",
+      undefined,
+    ],
+    [
+      "a network failure",
+      () => Promise.reject(new TypeError("Failed to fetch")),
+      "UNAVAILABLE",
+      undefined,
+    ],
+  ])(
+    "maps %s to a typed BillingError",
+    async (_name, fetchImpl, code, message) => {
+      const client = new BillingApiClient({
+        endpoint: "https://org.example/graphql/billing-api",
+        getToken: () => Promise.resolve("tok"),
+        fetchImpl,
+      });
+      const result = await client.fetchWorkspace("drive-1");
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error.code).toBe(code);
+        if (message) expect(result.error.message).toContain(message);
+      }
+    },
+  );
 
-    const http401Client = new BillingApiClient({
-      endpoint: "https://org.example/graphql/billing-api",
-      getToken: () => Promise.resolve("tok"),
-      fetchImpl: () =>
-        Promise.resolve(new Response("Unauthorized", { status: 401 })),
-    });
-    const res401 = await http401Client.fetchWorkspace("drive-1");
-    expect(res401.ok).toBe(false);
-    if (!res401.ok) expect(res401.error.code).toBe("UNAUTHENTICATED");
-
-    const http403Client = new BillingApiClient({
-      endpoint: "https://org.example/graphql/billing-api",
-      getToken: () => Promise.resolve("tok"),
-      fetchImpl: () =>
-        Promise.resolve(new Response("Forbidden", { status: 403 })),
-    });
-    const res403 = await http403Client.fetchWorkspace("drive-1");
-    expect(res403.ok).toBe(false);
-    // L2: transport HTTP 403 (proxy/WAF) maps to UNAVAILABLE so cached data is preserved;
-    // domain FORBIDDEN comes back as a GraphQL error with extensions.code.
-    if (!res403.ok) expect(res403.error.code).toBe("UNAVAILABLE");
-
-    const networkFailClient = new BillingApiClient({
-      endpoint: "https://org.example/graphql/billing-api",
-      getToken: () => Promise.resolve("tok"),
-      fetchImpl: () => Promise.reject(new TypeError("Failed to fetch")),
-    });
-    const netRes = await networkFailClient.fetchWorkspace("drive-1");
-    expect(netRes.ok).toBe(false);
-    if (!netRes.ok) expect(netRes.error.code).toBe("UNAVAILABLE");
-  });
-
-  it("clears cached workspace on UNAUTHENTICATED or workspace-fetch FORBIDDEN, never on command FORBIDDEN (M1)", () => {
-    expect(shouldClearWorkspaceOnError("UNAUTHENTICATED", "fetch")).toBe(true);
-    expect(shouldClearWorkspaceOnError("UNAUTHENTICATED", "command")).toBe(
-      true,
-    );
-    expect(shouldClearWorkspaceOnError("FORBIDDEN", "fetch")).toBe(true);
-    expect(shouldClearWorkspaceOnError("FORBIDDEN", "command")).toBe(false);
-    expect(shouldClearWorkspaceOnError("UNAVAILABLE", "fetch")).toBe(false);
-    expect(shouldClearWorkspaceOnError("UNAVAILABLE", "command")).toBe(false);
-  });
+  it.each([
+    ["UNAUTHENTICATED", "fetch", true],
+    ["UNAUTHENTICATED", "command", true],
+    ["FORBIDDEN", "fetch", true],
+    ["FORBIDDEN", "command", false],
+    ["UNAVAILABLE", "fetch", false],
+    ["UNAVAILABLE", "command", false],
+  ] as const)(
+    "shouldClearWorkspaceOnError(%s, %s) is %s: a command FORBIDDEN never clears the cache",
+    (code, source, clears) => {
+      expect(shouldClearWorkspaceOnError(code, source)).toBe(clears);
+    },
+  );
 });

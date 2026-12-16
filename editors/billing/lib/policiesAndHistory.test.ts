@@ -32,34 +32,47 @@ describe("policiesAndHistory helpers", () => {
     }
   });
 
-  it("checks workspace abilities strictly from workspace.can without inferring permissions", () => {
-    expect(hasWorkspaceAbility(null, "setPolicies")).toBe(false);
-    expect(hasWorkspaceAbility({ can: undefined }, "setPolicies")).toBe(false);
-    expect(hasWorkspaceAbility({ can: [] }, "setPolicies")).toBe(false);
-    expect(
-      hasWorkspaceAbility(
-        { can: ["saveDirectory", "setPolicies", "directoryHistory"] },
-        "setPolicies",
-      ),
-    ).toBe(true);
+  it.each([
+    ["no workspace", null, false],
+    ["an undefined can list", { can: undefined }, false],
+    ["an empty can list", { can: [] }, false],
+    [
+      "a can list that has it",
+      { can: ["saveDirectory", "setPolicies", "directoryHistory"] },
+      true,
+    ],
+  ] as const)(
+    "hasWorkspaceAbility(setPolicies) with %s is %s: abilities come only from workspace.can",
+    (_name, workspace, allowed) => {
+      expect(hasWorkspaceAbility(workspace as never, "setPolicies")).toBe(
+        allowed,
+      );
+    },
+  );
+
+  it("does not infer an ability the can list lacks", () => {
     expect(
       hasWorkspaceAbility(
         { can: ["saveDirectory", "setPolicies"] },
         "directoryHistory",
       ),
     ).toBe(false);
+  });
 
-    expect(canAdminChangeOwnRoles(undefined)).toBe(true);
-    expect(canAdminChangeOwnRoles(["saveDirectory", "setPolicies"])).toBe(
+  it.each([
+    ["an unknown can list", undefined, true],
+    [
+      "a can list without changeOwnRoles",
+      ["saveDirectory", "setPolicies"],
       false,
-    );
-    expect(
-      canAdminChangeOwnRoles([
-        "saveDirectory",
-        "setPolicies",
-        "changeOwnRoles",
-      ]),
-    ).toBe(true);
+    ],
+    [
+      "a can list with changeOwnRoles",
+      ["saveDirectory", "setPolicies", "changeOwnRoles"],
+      true,
+    ],
+  ] as const)("canAdminChangeOwnRoles with %s is %s", (_name, can, allowed) => {
+    expect(canAdminChangeOwnRoles(can as never)).toBe(allowed);
   });
 
   it("toggles one policy while preserving the other policy's value", () => {
@@ -180,163 +193,155 @@ describe("policiesAndHistory helpers", () => {
     });
   });
 
-  it("classifies FORBIDDEN, too-long UNAVAILABLE, and transient UNAVAILABLE directoryHistory errors", () => {
-    expect(
-      classifyDirectoryHistoryError({
-        code: "FORBIDDEN",
-        message: "Only an administrator can see the change history.",
-      }),
-    ).toEqual({
-      message: "Only an administrator can see the change history.",
-      isTooLong: false,
-      canRetry: false,
-    });
+  it.each([
+    [
+      "FORBIDDEN",
+      "FORBIDDEN",
+      "Only an administrator can see the change history.",
+      { isTooLong: false, canRetry: false },
+    ],
+    [
+      "a too-long UNAVAILABLE",
+      "UNAVAILABLE",
+      "The change history is too long to show here. Ask the operator for it.",
+      { isTooLong: true, canRetry: false },
+    ],
+    [
+      "a transient UNAVAILABLE",
+      "UNAVAILABLE",
+      "The change history cannot be shown right now. Try again later, or ask the operator.",
+      { isTooLong: false, canRetry: true },
+    ],
+  ] as const)(
+    "classifies a directoryHistory error: %s",
+    (_name, code, message, flags) => {
+      expect(classifyDirectoryHistoryError({ code, message })).toEqual({
+        message,
+        ...flags,
+      });
+    },
+  );
 
-    expect(
-      classifyDirectoryHistoryError({
-        code: "UNAVAILABLE",
-        message:
-          "The change history is too long to show here. Ask the operator for it.",
-      }),
-    ).toEqual({
-      message:
-        "The change history is too long to show here. Ask the operator for it.",
-      isTooLong: true,
-      canRetry: false,
-    });
+  it.each([
+    [
+      "the invoice number of an open draft",
+      "INV-008",
+      true,
+      null,
+      false,
+      "INV-008",
+    ],
+    [
+      "Untitled draft for an open draft with no number",
+      "",
+      true,
+      null,
+      false,
+      "Untitled draft",
+    ],
+    [
+      "the last known title once the private space closes",
+      undefined,
+      false,
+      "INV-008",
+      true,
+      "INV-008",
+    ],
+    [
+      "Draft unavailable when closed with no known title",
+      undefined,
+      false,
+      null,
+      true,
+      "Draft unavailable",
+    ],
+  ])(
+    "draft header title is %s",
+    (_name, invoiceNo, hasDraftDoc, lastKnownTitle, privateClosed, title) => {
+      expect(
+        resolveDraftHeaderTitle({
+          invoiceNo,
+          hasDraftDoc,
+          lastKnownTitle,
+          privateClosed,
+        }),
+      ).toBe(title);
+    },
+  );
 
-    expect(
-      classifyDirectoryHistoryError({
-        code: "UNAVAILABLE",
-        message:
-          "The change history cannot be shown right now. Try again later, or ask the operator.",
-      }),
-    ).toEqual({
-      message:
-        "The change history cannot be shown right now. Try again later, or ask the operator.",
-      isTooLong: false,
-      canRetry: true,
-    });
-  });
-
-  it("resolves draft header title to last known title or Draft unavailable when private space closes", () => {
-    expect(
-      resolveDraftHeaderTitle({
-        invoiceNo: "INV-008",
-        hasDraftDoc: true,
-        lastKnownTitle: null,
-        privateClosed: false,
-      }),
-    ).toBe("INV-008");
-
-    expect(
-      resolveDraftHeaderTitle({
-        invoiceNo: "",
-        hasDraftDoc: true,
-        lastKnownTitle: null,
-        privateClosed: false,
-      }),
-    ).toBe("Untitled draft");
-
-    expect(
-      resolveDraftHeaderTitle({
-        invoiceNo: undefined,
-        hasDraftDoc: false,
-        lastKnownTitle: "INV-008",
-        privateClosed: true,
-      }),
-    ).toBe("INV-008");
-
-    expect(
-      resolveDraftHeaderTitle({
-        invoiceNo: undefined,
-        hasDraftDoc: false,
-        lastKnownTitle: null,
-        privateClosed: true,
-      }),
-    ).toBe("Draft unavailable");
-  });
-
-  it("formats ADR 0013 history entries for asked, confirmed, withdrawn, and declined naming the policies", () => {
-    const asked = formatDirectoryHistoryEntry({
-      id: "op-req-1",
+  const SEPARATE = "Payment must be made by someone other than the approver";
+  const ADMIN_ROLES = "Only another admin can change your roles";
+  const historyChange = (
+    actor: string,
+    change: DirectoryHistoryEntry["changes"][number],
+  ) =>
+    formatDirectoryHistoryEntry({
+      id: "op-1",
       at: "2026-12-16T03:00:00.000Z",
-      actor: ALICE,
-      actorName: "Alice Admin",
-      changes: [
-        {
-          kind: "policyOffRequested",
-          policies: ["separateApproverAndPayer"],
-        },
-      ],
-    });
-    expect(asked.changes[0]).toEqual({
-      text: 'Asked to turn off "Payment must be made by someone other than the approver"',
-      badge: { label: "Policy off requested", tone: "amber" },
-    });
+      actor,
+      actorName: "Actor",
+      changes: [change],
+    }).changes[0];
 
-    const confirmed = formatDirectoryHistoryEntry({
-      id: "op-conf-2",
-      at: "2026-12-16T03:10:00.000Z",
-      actor: BOB,
-      actorName: "Bob Admin",
-      changes: [
-        {
-          kind: "policyOffConfirmed",
-          policies: [
-            "separateApproverAndPayer",
-            "adminRoleChangesNeedAnotherAdmin",
-          ],
-          requestedBy: ALICE,
-          requestedByName: "Alice Admin",
-        },
-      ],
-    });
-    expect(confirmed.changes[0]).toEqual({
-      text: 'Confirmed Alice Admin\'s request to turn off "Payment must be made by someone other than the approver" and "Only another admin can change your roles"',
-      badge: { label: "Policy off confirmed", tone: "amber" },
-    });
-
-    // Withdrawn: actor matches requestedBy (case-insensitive)
-    const withdrawn = formatDirectoryHistoryEntry({
-      id: "op-with-3",
-      at: "2026-12-16T03:15:00.000Z",
-      actor: ALICE.toUpperCase(),
-      actorName: "Alice Admin",
-      changes: [
-        {
-          kind: "policyOffCancelled",
-          policies: ["adminRoleChangesNeedAnotherAdmin"],
-          requestedBy: ALICE,
-          requestedByName: "Alice Admin",
-        },
-      ],
-    });
-    expect(withdrawn.changes[0]).toEqual({
-      text: 'Withdrew request to turn off "Only another admin can change your roles"',
-      badge: { label: "Request withdrawn", tone: "slate" },
-    });
-
-    // Declined: actor is a different administrator
-    const declined = formatDirectoryHistoryEntry({
-      id: "op-dec-4",
-      at: "2026-12-16T03:20:00.000Z",
-      actor: BOB,
-      actorName: "Bob Admin",
-      changes: [
-        {
-          kind: "policyOffCancelled",
-          policies: ["separateApproverAndPayer"],
-          requestedBy: ALICE,
-          requestedByName: "Alice Admin",
-        },
-      ],
-    });
-    expect(declined.changes[0]).toEqual({
-      text: 'Declined Alice Admin\'s request to turn off "Payment must be made by someone other than the approver"',
-      badge: { label: "Request declined", tone: "slate" },
-    });
-  });
+  it.each([
+    [
+      "asked",
+      ALICE,
+      { kind: "policyOffRequested", policies: ["separateApproverAndPayer"] },
+      `Asked to turn off "${SEPARATE}"`,
+      { label: "Policy off requested", tone: "amber" },
+    ],
+    [
+      "confirmed, naming both policies",
+      BOB,
+      {
+        kind: "policyOffConfirmed",
+        policies: [
+          "separateApproverAndPayer",
+          "adminRoleChangesNeedAnotherAdmin",
+        ],
+        requestedBy: ALICE,
+        requestedByName: "Alice Admin",
+      },
+      `Confirmed Alice Admin's request to turn off "${SEPARATE}" and "${ADMIN_ROLES}"`,
+      { label: "Policy off confirmed", tone: "amber" },
+    ],
+    [
+      "withdrawn (the actor is the requester, case-insensitive)",
+      ALICE.toUpperCase(),
+      {
+        kind: "policyOffCancelled",
+        policies: ["adminRoleChangesNeedAnotherAdmin"],
+        requestedBy: ALICE,
+        requestedByName: "Alice Admin",
+      },
+      `Withdrew request to turn off "${ADMIN_ROLES}"`,
+      { label: "Request withdrawn", tone: "slate" },
+    ],
+    [
+      "declined (the actor is another administrator)",
+      BOB,
+      {
+        kind: "policyOffCancelled",
+        policies: ["separateApproverAndPayer"],
+        requestedBy: ALICE,
+        requestedByName: "Alice Admin",
+      },
+      `Declined Alice Admin's request to turn off "${SEPARATE}"`,
+      { label: "Request declined", tone: "slate" },
+    ],
+  ] as [
+    string,
+    string,
+    DirectoryHistoryEntry["changes"][number],
+    string,
+    { label: string; tone: string },
+  ][])(
+    "formats an ADR 0013 history entry that is %s, naming the policies",
+    (_name, actor, change, text, badge) => {
+      expect(historyChange(actor, change)).toEqual({ text, badge });
+    },
+  );
 
   it("derives policy turn-off payloads, pending-admin badge state, and refusal copy", () => {
     expect(buildSinglePolicyTurnOff("separateApproverAndPayer")).toEqual({
@@ -363,7 +368,6 @@ describe("policiesAndHistory helpers", () => {
       requestedByName: "Alice Admin",
       requestedAt: "2026-12-16T03:00:00.000Z",
     };
-    // Waiting for another admin (confirmPolicyOff in can)
     expect(
       hasPendingPolicyRequestForAdmin({
         policyRequest: openRequest,
@@ -374,27 +378,25 @@ describe("policiesAndHistory helpers", () => {
           "cancelPolicyOff",
         ],
       }),
+      "waiting for another admin: confirmPolicyOff in can",
     ).toBe(true);
-    // Requester (no confirmPolicyOff in can)
     expect(
       hasPendingPolicyRequestForAdmin({
         policyRequest: openRequest,
         can: ["saveDirectory", "setPolicies", "cancelPolicyOff"],
       }),
+      "the requester has no confirmPolicyOff",
     ).toBe(false);
-    // Non-admin (empty can)
     expect(
-      hasPendingPolicyRequestForAdmin({
-        policyRequest: openRequest,
-        can: [],
-      }),
+      hasPendingPolicyRequestForAdmin({ policyRequest: openRequest, can: [] }),
+      "a non-admin has an empty can",
     ).toBe(false);
-    // No open request
     expect(
       hasPendingPolicyRequestForAdmin({
         policyRequest: null,
         can: ["saveDirectory", "setPolicies", "confirmPolicyOff"],
       }),
+      "no open request",
     ).toBe(false);
 
     expect(

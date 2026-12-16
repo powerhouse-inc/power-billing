@@ -100,6 +100,28 @@ function makeSubmission(
   };
 }
 
+function collect(
+  workspace: Workspace,
+  options: {
+    drafts?: ReturnType<typeof createInvoiceDocument>[];
+    locations?: Record<string, "device" | "personal">;
+    draftLinks?: Map<string, DraftSubmissionLink>;
+    displayName?: string;
+    sourceLabel?: string;
+  } = {},
+) {
+  return buildWorkspaceCollections({
+    workspace,
+    viewModel: deriveRoleViewModel(workspace),
+    drafts: options.drafts ?? [],
+    locations: options.locations ?? {},
+    draftLinks: options.draftLinks ?? new Map(),
+    address: ALICE,
+    displayName: options.displayName ?? "Alice",
+    sourceLabel: options.sourceLabel ?? "This device",
+  });
+}
+
 describe("deriveRoleViewModel", () => {
   it("routes unconfigured + canBootstrap to bootstrap and non-operator to unconfigured", () => {
     const op = deriveRoleViewModel(
@@ -137,7 +159,7 @@ describe("deriveRoleViewModel", () => {
     expect(waiting.canSubmitToOrg).toBe(false);
   });
 
-  it("enforces admin-only sees NO invoices and lands on Settings", () => {
+  it("admin-only sees no invoices and lands on Settings", () => {
     const vm = deriveRoleViewModel(
       makeWorkspace({ phase: "active", roles: ["admin"] }),
     );
@@ -152,32 +174,25 @@ describe("deriveRoleViewModel", () => {
     expect(vm.shellLocked).toBe(true);
   });
 
-  it("locks shell search and agent during bootstrap, setup, and admin-only; unlocks when invoices or private drafts are available (D3)", () => {
-    expect(
-      deriveRoleViewModel(
-        makeWorkspace({ phase: "unconfigured", canBootstrap: true }),
-      ).shellLocked,
-    ).toBe(true);
-    expect(
-      deriveRoleViewModel(makeWorkspace({ phase: "setup", roles: ["admin"] }))
-        .shellLocked,
-    ).toBe(true);
-    expect(
-      deriveRoleViewModel(
-        makeWorkspace({ phase: "unconfigured", canBootstrap: false }),
-      ).shellLocked,
-    ).toBe(false);
-    expect(
-      deriveRoleViewModel(
-        makeWorkspace({ phase: "active", roles: ["contributor"] }),
-      ).shellLocked,
-    ).toBe(false);
-    expect(
-      deriveRoleViewModel(
-        makeWorkspace({ phase: "active", roles: ["reviewer"] }),
-      ).shellLocked,
-    ).toBe(false);
-  });
+  it.each([
+    ["bootstrap", { phase: "unconfigured", canBootstrap: true }, true],
+    ["setup for an admin", { phase: "setup", roles: ["admin"] }, true],
+    ["admin-only", { phase: "active", roles: ["admin"] }, true],
+    [
+      "unconfigured guest (private drafts)",
+      { phase: "unconfigured", canBootstrap: false },
+      false,
+    ],
+    ["contributor", { phase: "active", roles: ["contributor"] }, false],
+    ["reviewer", { phase: "active", roles: ["reviewer"] }, false],
+  ] as [string, Parameters<typeof makeWorkspace>[0], boolean][])(
+    "shell search and agent lock: %s -> %s",
+    (_name, overrides, locked) => {
+      expect(deriveRoleViewModel(makeWorkspace(overrides)).shellLocked).toBe(
+        locked,
+      );
+    },
+  );
 
   it("gives contributor-only the contributor navigation and draft/submit permissions", () => {
     const vm = deriveRoleViewModel(
@@ -246,7 +261,7 @@ describe("deriveRoleViewModel", () => {
     expect(revoked.canSubmitToOrg).toBe(false);
   });
 
-  it("routes former members to a narrow view of their own submitted invoices only, ignoring non-empty queues (ADR 0008, M5)", () => {
+  it("routes former members to a narrow view of their own submitted invoices only, ignoring non-empty queues (ADR 0008)", () => {
     const foreign = makeSubmission({
       id: "sub-foreign",
       contributor: { address: JEROEN, name: "Jeroen" },
@@ -298,154 +313,164 @@ describe("deriveRoleViewModel", () => {
   });
 });
 
-describe("getSubmissionActions (no self-approval / no self-payment)", () => {
-  it("blocks reviewer and payments actions on the caller's own submission even if server can lists them", () => {
-    const ownIssued = makeSubmission({
+describe("getSubmissionActions (no self-approval, no self-payment)", () => {
+  const sub = (
+    status: SubmissionSummary["status"],
+    can: SubmissionSummary["can"],
+    problemActions?: SubmissionSummary["problemActions"],
+  ) =>
+    makeSubmission({
       contributor: { address: ALICE, name: "Alice" },
-      status: "ISSUED",
-      can: ["accept", "reject"],
+      status,
+      can,
+      ...(problemActions ? { problemActions } : {}),
     });
-    const reviewPerm = getSubmissionActions(ownIssued, ALICE.toUpperCase(), [
-      "contributor",
-      "reviewer",
-      "payments",
-    ]);
-    expect(reviewPerm.actions).toEqual([]);
-    expect(reviewPerm.selfActionBlocked).toBe(true);
+  const result = (
+    actions: string[],
+    problemActions: string[] = [],
+    selfActionBlocked = false,
+  ) => ({ actions, problemActions, selfActionBlocked });
+  const issued = sub("ISSUED", ["accept", "reject"]);
+  const accepted = sub("ACCEPTED", ["schedulePayment"]);
+  const sent = sub(
+    "PAYMENTSENT",
+    ["confirmReceipt", "reportPaymentIssue"],
+    ["reportPaymentIssue"],
+  );
+  const issue = sub("PAYMENTISSUE", [], ["payAgain", "closePayment"]);
+  const closed = sub("PAYMENTCLOSED", [], ["payAgain", "closePayment"]);
+  const acceptedWithProblems = sub(
+    "ACCEPTED",
+    ["schedulePayment"],
+    ["closePayment", "payAgain"],
+  );
 
-    const ownAccepted = makeSubmission({
-      contributor: { address: ALICE, name: "Alice" },
-      status: "ACCEPTED",
-      can: ["schedulePayment"],
-    });
-    const payPerm = getSubmissionActions(ownAccepted, ALICE, [
-      "contributor",
-      "payments",
-    ]);
-    expect(payPerm.actions).toEqual([]);
-    expect(payPerm.selfActionBlocked).toBe(true);
-  });
-
-  it("allows finance actions only for non-owner with the matching role", () => {
-    const issued = makeSubmission({
-      contributor: { address: ALICE, name: "Alice" },
-      status: "ISSUED",
-      can: ["accept", "reject"],
-    });
-    expect(getSubmissionActions(issued, JEROEN, ["reviewer"])).toEqual({
-      actions: ["accept", "reject"],
-      problemActions: [],
-      selfActionBlocked: false,
-    });
-
-    // Admin alone gets zero actions even if server list were permissive
-    expect(getSubmissionActions(issued, JEROEN, ["admin"])).toEqual({
-      actions: [],
-      problemActions: [],
-      selfActionBlocked: false,
-    });
-  });
-
-  it("allows confirmReceipt and owner reportPaymentIssue when PAYMENTSENT for contributor, former member, and non-contributor owner", () => {
-    const sent = makeSubmission({
-      contributor: { address: ALICE, name: "Alice" },
-      status: "PAYMENTSENT",
-      can: ["confirmReceipt", "reportPaymentIssue"],
-      problemActions: ["reportPaymentIssue"],
-    });
-
-    // Active contributor owner
-    expect(getSubmissionActions(sent, ALICE, ["contributor"])).toEqual({
-      actions: ["confirmReceipt"],
-      problemActions: ["reportPaymentIssue"],
-      selfActionBlocked: false,
-    });
-
-    // Former member owner (roles: [])
-    expect(getSubmissionActions(sent, ALICE, [])).toEqual({
-      actions: ["confirmReceipt"],
-      problemActions: ["reportPaymentIssue"],
-      selfActionBlocked: false,
-    });
-
-    // Member who lost contributor role (now reviewer only)
-    expect(getSubmissionActions(sent, ALICE, ["reviewer"])).toEqual({
-      actions: ["confirmReceipt"],
-      problemActions: ["reportPaymentIssue"],
-      selfActionBlocked: false,
-    });
-
-    // Payment operator (non-owner) gets finance reportPaymentIssue from `can`, not owner problemActions
-    expect(getSubmissionActions(sent, JEROEN, ["payments"])).toEqual({
-      actions: ["reportPaymentIssue"],
-      problemActions: [],
-      selfActionBlocked: false,
-    });
-  });
-
-  it("exposes payAgain and closePayment only to non-owner payment operators for eligible statuses (ADR 0004)", () => {
-    const issue = makeSubmission({
-      contributor: { address: ALICE, name: "Alice" },
-      status: "PAYMENTISSUE",
-      can: [],
-      problemActions: ["payAgain", "closePayment"],
-    });
-    expect(getSubmissionActions(issue, JEROEN, ["payments"])).toEqual({
-      actions: [],
-      problemActions: ["payAgain", "closePayment"],
-      selfActionBlocked: false,
-    });
-    // Owner with payments role is blocked from acting on own payment issue
-    expect(
-      getSubmissionActions(issue, ALICE, ["contributor", "payments"]),
-    ).toEqual({
-      actions: [],
-      problemActions: [],
-      selfActionBlocked: true,
-    });
-    // Reviewer without payments role gets none
-    expect(getSubmissionActions(issue, JEROEN, ["reviewer"])).toEqual({
-      actions: [],
-      problemActions: [],
-      selfActionBlocked: false,
-    });
-
-    const closed = makeSubmission({
-      contributor: { address: ALICE, name: "Alice" },
-      status: "PAYMENTCLOSED",
-      can: [],
-      problemActions: ["payAgain", "closePayment"],
-    });
-    expect(getSubmissionActions(closed, JEROEN, ["payments"])).toEqual({
-      actions: [],
-      problemActions: ["payAgain"],
-      selfActionBlocked: false,
-    });
-    expect(getSubmissionActions(closed, ALICE, ["payments"])).toEqual({
-      actions: [],
-      problemActions: [],
-      selfActionBlocked: true,
-    });
-
-    const accepted = makeSubmission({
-      contributor: { address: ALICE, name: "Alice" },
-      status: "ACCEPTED",
-      can: ["schedulePayment"],
-      problemActions: ["closePayment", "payAgain"],
-    });
-    expect(getSubmissionActions(accepted, JEROEN, ["payments"])).toEqual({
-      actions: ["schedulePayment"],
-      problemActions: ["closePayment"],
-      selfActionBlocked: false,
-    });
+  it.each([
+    // No self-approval, no self-payment: blocked even if the server `can` lists the action.
+    [
+      "owner with every finance role cannot accept or reject their own invoice (case-insensitive address)",
+      issued,
+      ALICE.toUpperCase(),
+      ["contributor", "reviewer", "payments"],
+      result([], [], true),
+    ],
+    [
+      "owner with payments cannot schedule payment of their own invoice",
+      accepted,
+      ALICE,
+      ["contributor", "payments"],
+      result([], [], true),
+    ],
+    [
+      "owner with payments cannot act on their own payment issue",
+      issue,
+      ALICE,
+      ["contributor", "payments"],
+      result([], [], true),
+    ],
+    [
+      "owner with payments cannot act on their own closed payment",
+      closed,
+      ALICE,
+      ["payments"],
+      result([], [], true),
+    ],
+    // Finance actions only for a non-owner with the matching role.
+    [
+      "a non-owner reviewer gets accept and reject",
+      issued,
+      JEROEN,
+      ["reviewer"],
+      result(["accept", "reject"]),
+    ],
+    [
+      "a non-owner admin alone gets no actions even if the server lists them",
+      issued,
+      JEROEN,
+      ["admin"],
+      result([]),
+    ],
+    // Payment sent: the owner confirms receipt whatever their current roles.
+    [
+      "an active contributor owner confirms receipt and may report a payment issue",
+      sent,
+      ALICE,
+      ["contributor"],
+      result(["confirmReceipt"], ["reportPaymentIssue"]),
+    ],
+    [
+      "a former member owner (no roles) confirms receipt and may report a payment issue",
+      sent,
+      ALICE,
+      [],
+      result(["confirmReceipt"], ["reportPaymentIssue"]),
+    ],
+    [
+      "an owner who lost the contributor role (reviewer only) still confirms receipt",
+      sent,
+      ALICE,
+      ["reviewer"],
+      result(["confirmReceipt"], ["reportPaymentIssue"]),
+    ],
+    [
+      "a non-owner payment operator reports the issue from `can`, not as an owner problem action",
+      sent,
+      JEROEN,
+      ["payments"],
+      result(["reportPaymentIssue"]),
+    ],
+    // payAgain and closePayment only for non-owner payment operators (ADR 0004).
+    [
+      "a non-owner payment operator can pay again or close a payment issue",
+      issue,
+      JEROEN,
+      ["payments"],
+      result([], ["payAgain", "closePayment"]),
+    ],
+    [
+      "a non-owner reviewer gets nothing on a payment issue",
+      issue,
+      JEROEN,
+      ["reviewer"],
+      result([]),
+    ],
+    [
+      "a non-owner payment operator can only pay again after a payment is closed",
+      closed,
+      JEROEN,
+      ["payments"],
+      result([], ["payAgain"]),
+    ],
+    [
+      "a non-owner payment operator can schedule or close an accepted invoice but not pay again",
+      acceptedWithProblems,
+      JEROEN,
+      ["payments"],
+      result(["schedulePayment"], ["closePayment"]),
+    ],
+  ] as [
+    string,
+    SubmissionSummary,
+    string,
+    Role[],
+    ReturnType<typeof result>,
+  ][])("%s", (_name, submission, caller, roles, expected) => {
+    expect(getSubmissionActions(submission, caller, roles)).toEqual(expected);
   });
 });
 
 describe("buildWorkspaceCollections", () => {
-  it("keeps only owner access after a contributor becomes admin-only", () => {
-    const draft = createInvoiceDocument({
-      global: { invoiceNo: "INV-LOCAL-1", currency: "USD" },
+  const draftOf = (invoiceNo: string, totalPriceTaxIncl?: number) =>
+    createInvoiceDocument({
+      global: {
+        invoiceNo,
+        currency: "USD",
+        ...(totalPriceTaxIncl === undefined ? {} : { totalPriceTaxIncl }),
+      },
     });
+
+  it("keeps only owner access after a contributor becomes admin-only", () => {
+    const draft = draftOf("INV-LOCAL-1");
     const workspace = makeWorkspace({
       phase: "active",
       roles: ["admin"],
@@ -459,15 +484,10 @@ describe("buildWorkspaceCollections", () => {
       review: [makeSubmission({ id: "sub-review" })],
     });
     const vm = deriveRoleViewModel(workspace);
-    const collections = buildWorkspaceCollections({
-      workspace,
-      viewModel: vm,
+    const collections = collect(workspace, {
       drafts: [draft],
       locations: { [draft.header.id]: "device" },
-      draftLinks: new Map(),
-      address: ALICE,
       displayName: "Admin",
-      sourceLabel: "This device",
     });
 
     expect(vm.allowedPages).toEqual(["My invoices", "Settings"]);
@@ -481,39 +501,20 @@ describe("buildWorkspaceCollections", () => {
     expect(collections.allVisibleEntries).toHaveLength(1);
   });
 
-  it("labels each draft using privateWs.locations so mixed device and personal drafts show accurate storage (M2)", () => {
-    const deviceDraft = createInvoiceDocument({
-      global: {
-        invoiceNo: "INV-DEV-1",
-        currency: "USD",
-        totalPriceTaxIncl: 500,
+  it("labels each draft by where it is stored, so mixed device and personal drafts show accurate storage", () => {
+    const deviceDraft = draftOf("INV-DEV-1", 500);
+    const personalDraft = draftOf("INV-CLOUD-1", 900);
+    const collections = collect(
+      makeWorkspace({ phase: "active", roles: ["contributor"] }),
+      {
+        drafts: [deviceDraft, personalDraft],
+        locations: {
+          [deviceDraft.header.id]: "device",
+          [personalDraft.header.id]: "personal",
+        },
+        sourceLabel: "Personal Switchboard · alice.example",
       },
-    });
-    const personalDraft = createInvoiceDocument({
-      global: {
-        invoiceNo: "INV-CLOUD-1",
-        currency: "USD",
-        totalPriceTaxIncl: 900,
-      },
-    });
-    const workspace = makeWorkspace({
-      phase: "active",
-      roles: ["contributor"],
-    });
-    const vm = deriveRoleViewModel(workspace);
-    const collections = buildWorkspaceCollections({
-      workspace,
-      viewModel: vm,
-      drafts: [deviceDraft, personalDraft],
-      locations: {
-        [deviceDraft.header.id]: "device",
-        [personalDraft.header.id]: "personal",
-      },
-      draftLinks: new Map(),
-      address: ALICE,
-      displayName: "Alice",
-      sourceLabel: "Personal Switchboard · alice.example",
-    });
+    );
 
     const byNo = new Map(
       collections.contributorEntries.map((e) => [e.invoiceNo, e.locationLabel]),
@@ -525,39 +526,26 @@ describe("buildWorkspaceCollections", () => {
   });
 
   it("merges private drafts with own submissions for contributors and routes pages accurately", () => {
-    const draft = createInvoiceDocument({
-      global: {
-        invoiceNo: "INV-008",
-        currency: "EUR",
-        totalPriceTaxIncl: 1200,
-      },
-    });
-    const mineIssued = makeSubmission({
-      id: "sub-issued",
-      invoiceNo: "INV-007",
-      status: "ISSUED",
-    });
-    const mineReceived = makeSubmission({
-      id: "sub-rec",
-      invoiceNo: "INV-004",
-      status: "PAYMENTRECEIVED",
-    });
-    const workspace = makeWorkspace({
-      phase: "active",
-      roles: ["contributor"],
-      mine: [mineIssued, mineReceived],
-    });
-    const vm = deriveRoleViewModel(workspace);
-    const collections = buildWorkspaceCollections({
-      workspace,
-      viewModel: vm,
-      drafts: [draft],
-      locations: { [draft.header.id]: "personal" },
-      draftLinks: new Map(),
-      address: ALICE,
-      displayName: "Alice",
-      sourceLabel: "Personal Switchboard",
-    });
+    const draft = draftOf("INV-008", 1200);
+    const collections = collect(
+      makeWorkspace({
+        phase: "active",
+        roles: ["contributor"],
+        mine: [
+          makeSubmission({
+            id: "sub-issued",
+            invoiceNo: "INV-007",
+            status: "ISSUED",
+          }),
+          makeSubmission({
+            id: "sub-rec",
+            invoiceNo: "INV-004",
+            status: "PAYMENTRECEIVED",
+          }),
+        ],
+      }),
+      { drafts: [draft], locations: { [draft.header.id]: "personal" } },
+    );
 
     expect(collections.counts).toEqual({
       Drafts: 1,
@@ -577,9 +565,7 @@ describe("buildWorkspaceCollections", () => {
   });
 
   it("filters former members strictly to their own submitted invoices with no drafts or finance queues", () => {
-    const draft = createInvoiceDocument({
-      global: { invoiceNo: "INV-PRIVATE", currency: "USD" },
-    });
+    const draft = draftOf("INV-PRIVATE");
     const ownSub = makeSubmission({
       id: "sub-own",
       contributor: { address: ALICE, name: "Alice (former member)" },
@@ -592,29 +578,20 @@ describe("buildWorkspaceCollections", () => {
       invoiceNo: "INV-999",
       status: "ISSUED",
     });
-    const workspace = makeWorkspace({
-      phase: "active",
-      roles: [],
-      former: true,
-      address: ALICE,
-      mine: [ownSub, foreignSub],
-      review: [foreignSub],
-      decided: [foreignSub],
-      payments: [foreignSub],
-      closedPayments: [foreignSub],
-      paid: [foreignSub],
-    });
-    const vm = deriveRoleViewModel(workspace);
-    const collections = buildWorkspaceCollections({
-      workspace,
-      viewModel: vm,
-      drafts: [draft],
-      locations: { [draft.header.id]: "device" },
-      draftLinks: new Map(),
-      address: ALICE,
-      displayName: "Alice",
-      sourceLabel: "This device",
-    });
+    const collections = collect(
+      makeWorkspace({
+        phase: "active",
+        roles: [],
+        former: true,
+        mine: [ownSub, foreignSub],
+        review: [foreignSub],
+        decided: [foreignSub],
+        payments: [foreignSub],
+        closedPayments: [foreignSub],
+        paid: [foreignSub],
+      }),
+      { drafts: [draft], locations: { [draft.header.id]: "device" } },
+    );
 
     expect(collections.contributorEntries.map((e) => e.id)).toEqual([
       "sub-own",
@@ -628,33 +605,26 @@ describe("buildWorkspaceCollections", () => {
   });
 
   it("populates decidedEntries for reviewers and closedPaymentEntries for payment operators", () => {
-    const decidedSub = makeSubmission({
-      id: "sub-decided",
-      contributor: { address: JEROEN, name: "Jeroen" },
-      status: "ACCEPTED",
-    });
-    const closedSub = makeSubmission({
-      id: "sub-closed",
-      contributor: { address: JEROEN, name: "Jeroen" },
-      status: "PAYMENTCLOSED",
-    });
-    const workspace = makeWorkspace({
-      phase: "active",
-      roles: ["reviewer", "payments"],
-      decided: [decidedSub],
-      closedPayments: [closedSub],
-    });
-    const vm = deriveRoleViewModel(workspace);
-    const collections = buildWorkspaceCollections({
-      workspace,
-      viewModel: vm,
-      drafts: [],
-      locations: {},
-      draftLinks: new Map(),
-      address: ALICE,
-      displayName: "Alice",
-      sourceLabel: "This device",
-    });
+    const collections = collect(
+      makeWorkspace({
+        phase: "active",
+        roles: ["reviewer", "payments"],
+        decided: [
+          makeSubmission({
+            id: "sub-decided",
+            contributor: { address: JEROEN, name: "Jeroen" },
+            status: "ACCEPTED",
+          }),
+        ],
+        closedPayments: [
+          makeSubmission({
+            id: "sub-closed",
+            contributor: { address: JEROEN, name: "Jeroen" },
+            status: "PAYMENTCLOSED",
+          }),
+        ],
+      }),
+    );
 
     expect(collections.decidedEntries.map((e) => e.id)).toEqual([
       "sub-decided",
@@ -675,23 +645,8 @@ describe("buildWorkspaceCollections", () => {
       status: "PAYMENTRECEIVED",
       paidAt: "2026-12-10T12:00:00.000Z",
     });
-    const collectionsFor = (roles: Role[]) => {
-      const workspace = makeWorkspace({
-        phase: "active",
-        roles,
-        paid: [paidSub],
-      });
-      return buildWorkspaceCollections({
-        workspace,
-        viewModel: deriveRoleViewModel(workspace),
-        drafts: [],
-        locations: {},
-        draftLinks: new Map(),
-        address: ALICE,
-        displayName: "Alice",
-        sourceLabel: "This device",
-      });
-    };
+    const collectionsFor = (roles: Role[]) =>
+      collect(makeWorkspace({ phase: "active", roles, paid: [paidSub] }));
     const payer = collectionsFor(["payments"]);
     expect(payer.paidEntries.map((e) => [e.id, e.scope])).toEqual([
       ["sub-paid", "payments"],
@@ -709,51 +664,40 @@ describe("buildWorkspaceCollections", () => {
     }
   });
 
-  it("excludes finally rejected and returned submissions from Drafts so sidebar count, Drafts page, and SummaryCards all agree (issues 4 & 7)", () => {
-    const privateDraft = createInvoiceDocument({
-      global: {
-        invoiceNo: "INV-DRAFT-1",
-        currency: "USD",
-        totalPriceTaxIncl: 500,
+  it("excludes finally rejected and returned submissions from Drafts so sidebar count, Drafts page, and SummaryCards all agree", () => {
+    const privateDraft = draftOf("INV-DRAFT-1", 500);
+    const collections = collect(
+      makeWorkspace({
+        phase: "active",
+        roles: ["contributor"],
+        mine: [
+          makeSubmission({
+            id: "sub-final-rej",
+            invoiceNo: "ALI-2026-007",
+            status: "REJECTED",
+            rejection: { reason: "Duplicate", final: true },
+          }),
+          makeSubmission({
+            id: "sub-ret-open",
+            invoiceNo: "ALI-2026-008",
+            status: "REJECTED",
+            rejection: { reason: "Fix dates", final: false },
+            replacedBy: null,
+          }),
+          makeSubmission({
+            id: "sub-ret-replaced",
+            invoiceNo: "ALI-2026-002",
+            status: "REJECTED",
+            rejection: { reason: "Fix total", final: false },
+            replacedBy: "sub-corr-2",
+          }),
+        ],
+      }),
+      {
+        drafts: [privateDraft],
+        locations: { [privateDraft.header.id]: "device" },
       },
-    });
-    const finalRejected = makeSubmission({
-      id: "sub-final-rej",
-      invoiceNo: "ALI-2026-007",
-      status: "REJECTED",
-      rejection: { reason: "Duplicate", final: true },
-    });
-    const returnedOpen = makeSubmission({
-      id: "sub-ret-open",
-      invoiceNo: "ALI-2026-008",
-      status: "REJECTED",
-      rejection: { reason: "Fix dates", final: false },
-      replacedBy: null,
-    });
-    const returnedReplaced = makeSubmission({
-      id: "sub-ret-replaced",
-      invoiceNo: "ALI-2026-002",
-      status: "REJECTED",
-      rejection: { reason: "Fix total", final: false },
-      replacedBy: "sub-corr-2",
-    });
-
-    const workspace = makeWorkspace({
-      phase: "active",
-      roles: ["contributor"],
-      mine: [finalRejected, returnedOpen, returnedReplaced],
-    });
-    const vm = deriveRoleViewModel(workspace);
-    const collections = buildWorkspaceCollections({
-      workspace,
-      viewModel: vm,
-      drafts: [privateDraft],
-      locations: { [privateDraft.header.id]: "device" },
-      draftLinks: new Map(),
-      address: ALICE,
-      displayName: "Alice",
-      sourceLabel: "This device",
-    });
+    );
 
     const draftPageEntries = getEntriesForPage("Drafts", collections);
     const summaryDraftEntries =
@@ -770,7 +714,7 @@ describe("buildWorkspaceCollections", () => {
 });
 
 describe("buildSubmissionPayload and computeSubmissionKey", () => {
-  it("strips private notes and unselected attachments and produces opaque SHA-256 keys per draftId:revision (L3)", async () => {
+  it("strips private notes and unselected attachments and produces opaque SHA-256 keys per draftId:revision", async () => {
     const doc = createInvoiceDocument({
       global: {
         invoiceNo: "INV-010",
@@ -813,7 +757,7 @@ describe("buildSubmissionPayload and computeSubmissionKey", () => {
   });
 });
 
-describe("computeSubmissionKey for corrections (ticket 21b)", () => {
+describe("computeSubmissionKey for corrections", () => {
   const base = { draftId: "draft-abc", revision: 4 };
 
   it("a correction with no edits gets its own key, not the original's", async () => {
@@ -928,11 +872,8 @@ describe("submitted drafts leave the To submit count", () => {
       roles: ["contributor"],
       mine: [makeSubmission({ id: "sub-live", status: "ISSUED" })],
     });
-    const collections = buildWorkspaceCollections({
-      workspace,
-      viewModel: deriveRoleViewModel(workspace),
+    const collections = collect(workspace, {
       drafts: [submitted, fresh],
-      locations: {},
       draftLinks: new Map([
         [
           submitted.header.id,
@@ -945,9 +886,6 @@ describe("submitted drafts leave the To submit count", () => {
           },
         ],
       ]),
-      address: ALICE,
-      displayName: "Alice",
-      sourceLabel: "This device",
     });
     const pageEntries = getEntriesForPage("Drafts", collections);
     const toSubmit = pageEntries.filter(isDraftEntry);
@@ -960,7 +898,7 @@ describe("submitted drafts leave the To submit count", () => {
   });
 });
 
-describe("a submitted private draft is shown once, as its submission (C5, D3, ticket 21)", () => {
+describe("a submitted private draft is shown once, as its submission", () => {
   const link = (
     draftId: string,
     submissionId: string,
@@ -995,18 +933,12 @@ describe("a submitted private draft is shown once, as its submission (C5, D3, ti
         }),
       ],
     });
-    return buildWorkspaceCollections({
-      workspace,
-      viewModel: deriveRoleViewModel(workspace),
+    return collect(workspace, {
       drafts: [sent, returned, fresh],
-      locations: {},
       draftLinks: new Map([
         [sent.header.id, link(sent.header.id, "sub-sent")],
         [returned.header.id, link(returned.header.id, "sub-ret")],
       ]),
-      address: ALICE,
-      displayName: "Alice",
-      sourceLabel: "This device",
     });
   }
 
@@ -1048,7 +980,7 @@ describe("a submitted private draft is shown once, as its submission (C5, D3, ti
   });
 });
 
-describe("returned draft helpers (ADR 0007 §2, ticket 21)", () => {
+describe("returned draft helpers (ADR 0007 §2)", () => {
   const returned = makeSubmission({
     id: "sub-ret",
     status: "REJECTED",
