@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   comparableOrigin,
+  NO_KNOWN_ORGANIZATION_HOSTS,
   organizationOriginsOf,
   compareRemoteRegistration,
   discoverPersonalDrive,
@@ -249,8 +250,32 @@ describe("personal drive on the organization's host", () => {
           { driveId: "org-drive", url: null },
         ],
         organizationDriveId: "org-drive",
+        known: NO_KNOWN_ORGANIZATION_HOSTS,
       }),
     ).toEqual(["https://org.example"]);
+  });
+
+  it("also knows every organization host this device opened Billing from, whichever organization is open", () => {
+    expect(
+      organizationOriginsOf({
+        remotes: [
+          { driveId: "org-b", url: "https://org-b.example/graphql/r" },
+          // Organization A's drive, still synced on this device.
+          { driveId: "org-a", url: "https://org-a.example/graphql/r" },
+          { driveId: "personal", url: "https://alice.example/graphql" },
+        ],
+        organizationDriveId: "org-b",
+        known: {
+          driveIds: ["org-a"],
+          // Organization C's drive was removed from Connect: only its host is left.
+          origins: ["https://org-c.example", "garbage"],
+        },
+      }).sort(),
+    ).toEqual([
+      "https://org-a.example",
+      "https://org-b.example",
+      "https://org-c.example",
+    ]);
   });
 
   it("refuses a drive on the organization's Switchboard before contacting it", async () => {
@@ -297,6 +322,7 @@ describe("comparableOrigin (L-b)", () => {
       organizationOriginsOf({
         remotes: [{ driveId: "org", url: "https://ORG.example./graphql" }],
         organizationDriveId: "org",
+        known: NO_KNOWN_ORGANIZATION_HOSTS,
       }),
     ).toEqual(["https://org.example"]);
   });

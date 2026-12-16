@@ -110,3 +110,14 @@ Requests (non-blocking)
   space: a drive syncs every document it lists.
 - Host comparisons ignore a trailing dot (`comparableOrigin`); an IP address or another DNS name of the same host still
   compares as different (Billing does not consult DNS).
+
+## 2026-12-16 — Private fix pass (contract unchanged)
+
+- Contract unchanged: `usePrivateWorkspace`, `DraftEditor`, `PublishedInvoice`, types.
+- Every organization drive Billing opens (never one of the account's private drives) is remembered on this device with
+  its hosts (`device-anchor.ts`, key `ph-billing:organization-hosts:v1`, ids and origins only, for all accounts, never
+  forgotten). Every personal-drive check refuses all of them, whichever organization is open (`organizationOriginsOf`
+  takes `known`). A host this device never opened Billing from, or another name or IP of a known one, still passes;
+  Settings says so.
+- `BillingShell` wraps Connect's `children` in `GuardedConnectDocument`: a document opened in Connect's own editor (for
+  example a draft in a private drive) mounts only once the network and attachment guards are armed, on every drive.

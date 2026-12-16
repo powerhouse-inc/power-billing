@@ -261,21 +261,50 @@ export function comparableOrigin(url: string): string | null {
 }
 
 /**
- * The origins of the organization drive's own sync channels, as
- * `comparableOrigin` gives them: the hosts a private drive must not sync with.
+ * The organization drives and hosts this device has opened Billing from, as
+ * this browser remembers them (`device-anchor.ts`, ADR 0012): ids and origins
+ * only, for every account on the device.
+ */
+export interface KnownOrganizationHosts {
+  driveIds: readonly string[];
+  origins: readonly string[];
+}
+
+export const NO_KNOWN_ORGANIZATION_HOSTS: KnownOrganizationHosts = {
+  driveIds: [],
+  origins: [],
+};
+
+/**
+ * The hosts a private drive must not sync with, as `comparableOrigin` gives
+ * them: the origins of the sync channels of the organization drive that is
+ * open and of every organization drive this device opened Billing from, plus
+ * every organization host it remembers (a drive since removed from Connect
+ * leaves its host behind).
+ *
+ * Limit: an organization drive this device never opened Billing from is
+ * unknown here, so its host passes, as does another name or IP address of a
+ * known host (see `comparableOrigin`).
  */
 export function organizationOriginsOf({
   remotes,
   organizationDriveId,
+  known,
 }: {
   remotes: readonly RemoteRegistration[];
   organizationDriveId: string;
+  known: KnownOrganizationHosts;
 }): string[] {
+  const drives = new Set([organizationDriveId, ...known.driveIds]);
   const origins = new Set<string>();
   for (const remote of remotes) {
-    if (remote.driveId !== organizationDriveId || !remote.url) continue;
+    if (!drives.has(remote.driveId) || !remote.url) continue;
     // A channel without a parsable URL names no host.
     const origin = comparableOrigin(remote.url);
+    if (origin) origins.add(origin);
+  }
+  for (const remembered of known.origins) {
+    const origin = comparableOrigin(remembered);
     if (origin) origins.add(origin);
   }
   return [...origins];

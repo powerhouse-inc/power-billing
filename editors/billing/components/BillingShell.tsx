@@ -18,6 +18,7 @@ import {
   Wallet,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { GuardedConnectDocument } from "../private/editor-guards.js";
 import type { BillingEntry, BillingPage } from "../types.js";
 import { BillingAssistant, Mark } from "./BillingAssistant.js";
 import type { Exchange } from "./BillingAssistant.js";
@@ -412,7 +413,9 @@ export function BillingShell({
         <div className="ba-panes">
           <div className="ba-scroll" ref={scrollRef} hidden={fullAgent}>
             {hasOpenDocument ? (
-              <div className="bl-drive-document">{children}</div>
+              <div className="bl-drive-document">
+                <GuardedConnectDocument>{children}</GuardedConnectDocument>
+              </div>
             ) : (
               <section className="bl-content">{view}</section>
             )}

@@ -28,6 +28,7 @@ import {
   resolveLocalReactor,
 } from "./connect-port.js";
 import { storageDeviceAnchors } from "./device-anchor.js";
+import { NO_KNOWN_ORGANIZATION_HOSTS } from "./personal-endpoint.js";
 import { PrivateIndexTargetError } from "./guards.js";
 import { BillingPrivateIndex } from "./private-index-model.js";
 import { createIndexRegistry } from "./registry.js";
@@ -229,6 +230,7 @@ describe("private space on a real reactor", () => {
         view,
         organizationDriveId,
         remotes: port.listRemotes(),
+        known: NO_KNOWN_ORGANIZATION_HOSTS,
       });
     });
     try {
@@ -241,6 +243,7 @@ describe("private space on a real reactor", () => {
           view,
           organizationDriveId,
           remotes: port.listRemotes(),
+          known: NO_KNOWN_ORGANIZATION_HOSTS,
         }),
       ).toMatch(/organization's host/);
       // The host announces itself, as a Switchboard does on first contact:

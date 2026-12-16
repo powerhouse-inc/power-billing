@@ -367,6 +367,59 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
     expect(new Set(seenKeys).size).toBe(1);
   });
 
+  it("uploads nothing when the contributor goes back before Submit, and says what happens to files a refused submission leaves behind (L2)", async () => {
+    const { client, preprocess, upload } = makeFakeAttachmentClient();
+    const onConfirm = vi.fn((_input: unknown) => Promise.resolve());
+    const onClose = vi.fn();
+
+    mounted = mountReact(
+      <SubmitConfirmationDialog
+        draftId="draft-back"
+        draftRevision={1}
+        state={makeDraftState()}
+        organizationName="Powerhouse"
+        sourceLabel="Saved on this device"
+        endpointUrl="https://org.example/graphql/billing-api"
+        rejectedSubmissions={[]}
+        attachmentClientOverride={client}
+        onConfirm={onConfirm}
+        onClose={onClose}
+      />,
+    );
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("only when you select Submit for payment");
+    expect(text).toContain(
+      "If Powerhouse refuses the submission, files already uploaded stay on its Switchboard",
+    );
+    expect(text).toContain("Billing cannot delete them");
+
+    const fileInput = mounted.container.findOne(
+      (el) =>
+        el.tagName === "INPUT" &&
+        el.getAttribute("aria-label") === "Choose base invoice file",
+    );
+    act(() => {
+      fileInput?.selectFiles([
+        new File(["secret"], "Private.pdf", { type: "application/pdf" }),
+      ]);
+    });
+    const back = mounted.container.findOne(
+      (el) =>
+        el.tagName === "BUTTON" && el.textContent.includes("Back to draft"),
+    );
+    expect(back).not.toBeNull();
+    await act(async () => {
+      back?.click();
+      await flushAsync();
+    });
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(preprocess).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
   it("never uploads unchecked files", async () => {
     const { client, preprocess, upload } = makeFakeAttachmentClient();
     const onConfirm = vi.fn((_input: unknown) => Promise.resolve());

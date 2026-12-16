@@ -1,7 +1,34 @@
-import { Component, useLayoutEffect } from "react";
+import { Component, useLayoutEffect, useSyncExternalStore } from "react";
 import type { ErrorInfo, ReactNode } from "react";
 import { holdPrivateAttachmentService } from "./attachments.js";
 import { installEditorNetworkGuard } from "./guards.js";
+
+/** How many mounted components hold the guards, and who waits for a change. */
+let holders = 0;
+const listeners = new Set<() => void>();
+
+function subscribeToGuards(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+const guardsArmed = () => holders > 0;
+// Server rendering has no window, fetch or attachment service to guard.
+const armedOnServer = () => true;
+
+/** Arms both guards until the returned release runs. */
+function armGuards(): () => void {
+  const releaseNetwork = installEditorNetworkGuard(window);
+  const releaseAttachments = holdPrivateAttachmentService();
+  holders += 1;
+  for (const listener of [...listeners]) listener();
+  return () => {
+    releaseAttachments();
+    releaseNetwork();
+    holders -= 1;
+    for (const listener of [...listeners]) listener();
+  };
+}
 
 /**
  * Arms the network and attachment guards for as long as the calling component
@@ -10,14 +37,29 @@ import { installEditorNetworkGuard } from "./guards.js";
  * effects (which install an attachment service) or any of its handlers run.
  */
 export function useEditorGuards(): void {
-  useLayoutEffect(() => {
-    const releaseNetwork = installEditorNetworkGuard(window);
-    const releaseAttachments = holdPrivateAttachmentService();
-    return () => {
-      releaseAttachments();
-      releaseNetwork();
-    };
-  }, []);
+  useLayoutEffect(() => armGuards(), []);
+}
+
+/**
+ * Wraps a document editor that Connect renders inside Billing (`children`),
+ * such as a draft opened from a private drive in Connect's own editor. That
+ * editor is not Billing's, so it gets the same guards as `DraftEditor`: the
+ * add-on requests are blocked and attachments are refused, so nothing it
+ * holds uploads to the organization. The guards apply on every drive: Billing
+ * never needs a Connect editor to upload, and whether the open drive is
+ * private is only known once the private space has loaded.
+ *
+ * The editor mounts only while the guards are armed, so not even its own
+ * layout effects run unguarded.
+ */
+export function GuardedConnectDocument({ children }: { children: ReactNode }) {
+  useEditorGuards();
+  const armed = useSyncExternalStore(
+    subscribeToGuards,
+    guardsArmed,
+    armedOnServer,
+  );
+  return armed ? children : null;
 }
 
 /** Keeps a failure inside the embedded editor from taking down the Billing shell. */

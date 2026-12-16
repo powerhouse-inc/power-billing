@@ -16,6 +16,7 @@ import {
   organizationOriginsOf,
 } from "./personal-endpoint.js";
 import type {
+  KnownOrganizationHosts,
   RemoteRegistration,
   VerifiedPersonalDrive,
 } from "./personal-endpoint.js";
@@ -167,11 +168,23 @@ export async function loadPrivateWorkspace(
   if (loaded.kind === "refused") return { ...loaded, account };
   const { record, links, deviceDriveIds, indexDocumentIds, retiredDriveIds } =
     loaded;
+  // The drive Billing is open on is an organization drive unless it is one of
+  // this account's private drives: remember it and its hosts on this device
+  // before any check, so no personal Switchboard can ever be one of them, with
+  // this or any other organization open (M2).
+  if (
+    !deviceDriveIds.includes(input.organizationDriveId) &&
+    !retiredDriveIds.includes(input.organizationDriveId) &&
+    record.personal?.driveId !== input.organizationDriveId
+  ) {
+    input.registry.rememberOrganizationDrive();
+  }
   const assessed = assessRecord({
     record,
     deviceDriveIds,
     organizationDriveId: input.organizationDriveId,
     remotes: input.port.listRemotes(),
+    known: input.registry.organizationHosts(),
   });
   if (assessed.kind === "refused") return { ...assessed, account };
 
@@ -262,11 +275,13 @@ function assessRecord({
   deviceDriveIds,
   organizationDriveId,
   remotes,
+  known,
 }: {
   record: WorkspaceRecord;
   deviceDriveIds: readonly string[];
   organizationDriveId: string;
   remotes: readonly RemoteRegistration[] | null;
+  known: KnownOrganizationHosts;
 }): Refused | { kind: "ok"; personalSync: PersonalSync } {
   if (remotes === null) {
     return {
@@ -292,6 +307,7 @@ function assessRecord({
   const organizationOrigins = organizationOriginsOf({
     remotes,
     organizationDriveId,
+    known,
   });
   const syncing = deviceDriveSyncProblem({
     driveIds: deviceDriveIds,
@@ -347,8 +363,8 @@ function personalMismatchReason(
 /**
  * Why the stored personal drive may not receive private drafts, or null.
  * Checked on every use, not only when it was connected: its sync endpoint is
- * one https host, the one the contributor confirmed, and it does not serve
- * the organization's billing drive.
+ * one https host, the one the contributor confirmed, and it serves none of the
+ * organization drives this device opened Billing from.
  */
 function personalDriveProblem({
   personal,
@@ -385,18 +401,22 @@ export function draftWriteProblem({
   record,
   organizationDriveId,
   remotes,
+  known,
 }: {
   driveId: string;
   location: DraftLocation;
   record: WorkspaceRecord;
   organizationDriveId: string;
   remotes: readonly RemoteRegistration[] | null;
+  /** The organization hosts this device remembers, read right before the write. */
+  known: KnownOrganizationHosts;
 }): string | null {
   if (remotes === null) return NO_LOCAL_REACTOR_REASON;
   if (driveId === organizationDriveId) return PRIVATE_DRIVE_OPEN_REASON;
   const organizationOrigins = organizationOriginsOf({
     remotes,
     organizationDriveId,
+    known,
   });
   if (location === "device") {
     return (
@@ -437,10 +457,12 @@ export function privateSpaceProblem({
   view,
   organizationDriveId,
   remotes,
+  known,
 }: {
   view: Extract<PrivateWorkspaceView, { kind: "ready" }>;
   organizationDriveId: string;
   remotes: readonly RemoteRegistration[] | null;
+  known: KnownOrganizationHosts;
 }): string | null {
   const drives = privateDrives(
     view.record,
@@ -455,6 +477,7 @@ export function privateSpaceProblem({
       record: view.record,
       organizationDriveId,
       remotes,
+      known,
     });
     if (problem) return problem;
   }
@@ -462,6 +485,7 @@ export function privateSpaceProblem({
   const organizationOrigins = organizationOriginsOf({
     remotes,
     organizationDriveId,
+    known,
   });
   const retiredHosts = new Set<string>();
   for (const remote of remotes) {
@@ -526,6 +550,7 @@ async function createPrivateDraft(
     deviceDriveIds: loaded.deviceDriveIds,
     organizationDriveId: input.organizationDriveId,
     remotes: input.port.listRemotes(),
+    known: input.registry.organizationHosts(),
   });
   if (assessed.kind === "refused") {
     throw new PrivateSpaceRefusal(assessed.reason, assessed.recovery);
@@ -549,6 +574,7 @@ async function createPrivateDraft(
     record,
     organizationDriveId: input.organizationDriveId,
     remotes: input.port.listRemotes(),
+    known: input.registry.organizationHosts(),
   });
   if (problem) throw new Error(problem);
   return input.port.createInvoice({ driveId, name: "New invoice" });
@@ -654,6 +680,7 @@ export async function connectPersonalDrive(
   const organizationOrigins = organizationOriginsOf({
     remotes,
     organizationDriveId: input.organizationDriveId,
+    known: input.registry.organizationHosts(),
   });
   const endpoint = httpsOriginOf(verified.graphqlEndpoint);
   if (endpoint === null || endpoint !== comparableOrigin(verified.origin)) {

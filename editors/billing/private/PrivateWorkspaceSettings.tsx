@@ -513,6 +513,12 @@ function ConnectForm({ model }: { model: SettingsModel }) {
           Use a Switchboard you run, with a drive only you can access. Billing
           never finds it for you: enter the same address on each device.
         </p>
+        <p className="bp-muted">
+          Never use a host an organization runs. Billing refuses the Switchboard
+          of every organization you opened Billing from on this device, but it
+          cannot recognize an organization&apos;s host it has never seen here,
+          or the same host under another name or IP address.
+        </p>
         <div className="bp-field">
           <label htmlFor={`${id}-url`}>Drive URL</label>
           <input
@@ -595,8 +601,9 @@ function ConnectForm({ model }: { model: SettingsModel }) {
           </li>
           <li>
             Billing checks that the drive and its sync address are on {host},
-            refuses redirects, and refuses your organization&rsquo;s
-            Switchboard.
+            refuses redirects, and refuses the Switchboard of every organization
+            you opened Billing from on this device. It cannot recognize an
+            organization&rsquo;s host it has never seen here.
           </li>
         </ul>
         <label className="bp-check">

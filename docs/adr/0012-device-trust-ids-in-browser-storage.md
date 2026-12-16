@@ -15,3 +15,4 @@ The browser keeps one thing outside documents: the ids of the private-index docu
 
 - Clearing browser storage makes the device forget which indexes it trusts; the drafts stay in their drives and Reset starts a fresh device index.
 - This is the only exception to ADR 0001 on the private side; anything else kept in browser storage needs its own record.
+- Since the 2026-12-16 private fix pass (M2), the same storage also keeps, for the whole device, the id and origin of every organization drive Billing was opened on (`ph-billing:organization-hosts:v1`), so a personal Switchboard is refused if it is any of those hosts, whichever organization is open; clearing site data forgets them too.

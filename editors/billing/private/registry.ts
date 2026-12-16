@@ -25,9 +25,13 @@ import type { DeviceAnchors } from "./device-anchor.js";
 import { assertPrivateIndexTarget } from "./guards.js";
 import {
   comparableOrigin,
+  NO_KNOWN_ORGANIZATION_HOSTS,
   organizationOriginsOf,
 } from "./personal-endpoint.js";
-import type { RemoteRegistration } from "./personal-endpoint.js";
+import type {
+  KnownOrganizationHosts,
+  RemoteRegistration,
+} from "./personal-endpoint.js";
 import { BillingPrivateIndex } from "./private-index-model.js";
 import type {
   PrivateIndexAction,
@@ -167,6 +171,18 @@ export interface WorkspaceRegistry {
    * the organization's host.
    */
   retire(account: AccountKey): void;
+  /**
+   * Every organization drive and host this device opened Billing from, read
+   * from browser storage on each call (ADR 0012). Empty without storage, where
+   * the private space stays closed anyway.
+   */
+  organizationHosts(): KnownOrganizationHosts;
+  /**
+   * Remembers the app drive Billing is open on as an organization drive, with
+   * the hosts it syncs with now. Call it only once the drive is known not to
+   * be one of the account's private drives.
+   */
+  rememberOrganizationDrive(): void;
 }
 
 export type IndexPort = Pick<
@@ -359,6 +375,9 @@ export function createIndexRegistry({
     recovery,
   });
 
+  const organizationHosts = (): KnownOrganizationHosts =>
+    anchors?.organizationHosts() ?? NO_KNOWN_ORGANIZATION_HOSTS;
+
   /** This device's indexes of the account, oldest first, or why not. */
   async function snapshot(account: AccountKey): Promise<Snapshot> {
     if (port.listRemotes() === null) {
@@ -411,6 +430,7 @@ export function createIndexRegistry({
     const organizationOrigins = organizationOriginsOf({
       remotes,
       organizationDriveId,
+      known: organizationHosts(),
     });
     const syncing = deviceDriveSyncProblem({
       driveIds: device.map((entry) => entry.driveId),
@@ -448,6 +468,7 @@ export function createIndexRegistry({
       driveId: target.driveId,
       organizationDriveId,
       remotes: port.listRemotes(),
+      known: organizationHosts(),
     });
     await port.executePrivateIndex(target.documentId, list);
   }
@@ -460,6 +481,7 @@ export function createIndexRegistry({
       driveId,
       organizationDriveId,
       remotes: port.listRemotes(),
+      known: organizationHosts(),
     });
     const documentId = await port.createPrivateIndex(driveId);
     await write({ documentId, driveId }, [
@@ -493,6 +515,7 @@ export function createIndexRegistry({
           organizationOrigins: organizationOriginsOf({
             remotes,
             organizationDriveId,
+            known: organizationHosts(),
           }),
         });
         if (syncing) {
@@ -573,6 +596,18 @@ export function createIndexRegistry({
 
     retire(account) {
       anchors?.retire(account);
+    },
+
+    organizationHosts,
+
+    rememberOrganizationDrive() {
+      const remotes = port.listRemotes() ?? [];
+      anchors?.rememberOrganizationDrive({
+        driveId: organizationDriveId,
+        origins: remotes
+          .filter((remote) => remote.driveId === organizationDriveId)
+          .flatMap((remote) => (remote.url ? [remote.url] : [])),
+      });
     },
   };
 }

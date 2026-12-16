@@ -276,6 +276,33 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
     ).not.toBeNull();
   });
 
+  it("says which organization hosts the personal Switchboard check knows, and which it cannot (M2)", () => {
+    const view: PrivateWorkspaceView = {
+      kind: "ready",
+      links: [],
+      privateDriveIds: [],
+      retiredDriveIds: [],
+      indexDocumentIds: [],
+      account: ACCOUNT,
+      record: {
+        version: 1,
+        localDriveId: "local-1",
+        personal: null,
+        destination: "device",
+      },
+      drafts: [],
+      create: vi.fn(() => Promise.resolve("draft-1")),
+    };
+
+    mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
+
+    const text = mounted.container.textContent;
+    expect(text).toContain(
+      "refuses the Switchboard of every organization you opened Billing from on this device",
+    );
+    expect(text).toContain("cannot recognize an organization's host");
+  });
+
   it("shows the device-only warning alongside leftover device drafts after switching to a personal Switchboard (L3)", async () => {
     const downloadDev = vi.fn(() => Promise.resolve());
     mockDownloadFns.set("draft-dev", downloadDev);

@@ -1,7 +1,19 @@
+import { useEffect, useLayoutEffect } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+
+/** Connect's attachment service slot, as reactor-browser holds it. */
+const mockAttachments: { service: unknown } = { service: undefined };
+vi.mock("@powerhousedao/reactor-browser", () => ({
+  getPHStore: () => ({ attachmentService: mockAttachments.service }),
+  setAttachmentService: (service: unknown) => {
+    mockAttachments.service = service;
+  },
+}));
+
 import { BillingShell } from "./BillingShell.js";
 import type { NavSection } from "./BillingShell.js";
+import { mountReact } from "./testDom.js";
 
 const NAV_SECTIONS: readonly NavSection[] = [
   {
@@ -74,5 +86,67 @@ describe("BillingShell", () => {
     expect(html).not.toContain("Billing Register");
     expect(html).toContain("Q4 Statement");
     expect(html).not.toContain('aria-current="page"');
+  });
+
+  it("arms the private-space guards before a Connect document editor mounts, on any drive, and releases them after (L3)", async () => {
+    const organizationService = { name: "organization attachment service" };
+    mockAttachments.service = organizationService;
+    const seen: {
+      atLayout: unknown;
+      atEffect: unknown;
+      addon: Promise<unknown> | null;
+    } = { atLayout: null, atEffect: null, addon: null };
+
+    // A document editor Connect renders as children, e.g. the stock invoice
+    // editor opening a draft in a private drive.
+    function ConnectEditor() {
+      useLayoutEffect(() => {
+        seen.atLayout = mockAttachments.service;
+      }, []);
+      useEffect(() => {
+        seen.atEffect = mockAttachments.service;
+        seen.addon = window.fetch("/graphql/invoice-addon", {});
+      }, []);
+      return <article>Stock invoice editor</article>;
+    }
+
+    const mounted = mountReact(
+      <BillingShell
+        navSections={NAV_SECTIONS}
+        entries={[]}
+        counts={{}}
+        page="Drafts"
+        crumbTitle="Drafts"
+        sourceLabel="Saved on this device"
+        isSyncedStorage={false}
+        scopeLabel="Alice · Personal workspace"
+        hasContributorAccess={true}
+        hasFinanceAccess={false}
+        canCreateDraft={true}
+        onNavigate={vi.fn()}
+        onOpenEntry={vi.fn()}
+        onCreateDraft={vi.fn()}
+        view={null}
+        documentTitle="Private draft"
+        onCloseDocument={vi.fn()}
+      >
+        <ConnectEditor />
+      </BillingShell>,
+    );
+    try {
+      expect(mounted.container.textContent).toContain("Stock invoice editor");
+      for (const service of [seen.atLayout, seen.atEffect]) {
+        expect(service).not.toBe(organizationService);
+        await expect(
+          (service as { reserve: (o: unknown) => Promise<unknown> }).reserve(
+            {},
+          ),
+        ).rejects.toThrow(/nothing is uploaded to the organization/);
+      }
+      await expect(seen.addon).rejects.toThrow(/Billing blocked a request/);
+    } finally {
+      mounted.unmount();
+    }
+    expect(mockAttachments.service).toBe(organizationService);
   });
 });

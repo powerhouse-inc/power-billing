@@ -243,11 +243,12 @@ export function usePrivateWorkspace({
             record: view.record,
             organizationDriveId: driveId,
             remotes: port.listRemotes(),
+            known: registry.organizationHosts(),
           }),
         onWriteStopped: refresh,
       });
     }
-  }, [view, driveId, port]);
+  }, [view, driveId, port, registry]);
 
   // Close the space, and any open draft, as soon as a private drive starts
   // syncing somewhere it must not; while a sync only Connect can remove keeps
@@ -278,6 +279,7 @@ export function usePrivateWorkspace({
         view,
         organizationDriveId: driveId,
         remotes,
+        known: registry.organizationHosts(),
       });
       if (problem === null) return;
       done = true;
@@ -292,7 +294,7 @@ export function usePrivateWorkspace({
       unsubscribe();
       clearInterval(timer);
     };
-  }, [view, driveId, port, sync]);
+  }, [view, driveId, port, registry, sync]);
 
   const create = useCallback(async () => {
     if (!view) throw new Error("Your private workspace is still loading.");
@@ -440,6 +442,7 @@ function useSettingsModel({
           organizationOrigins: organizationOriginsOf({
             remotes,
             organizationDriveId,
+            known: registry.organizationHosts(),
           }),
           fetchFn: window.fetch.bind(window),
           tokenProvider: ambientRenownTokenProvider,

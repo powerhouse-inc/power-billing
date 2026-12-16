@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   browserDeviceAnchors,
   deviceAnchorKey,
+  ORGANIZATION_HOSTS_KEY,
   storageDeviceAnchors,
 } from "./device-anchor.js";
 import { accountOf, ALICE, BOB, memoryStorage } from "./test-reactor.js";
@@ -51,6 +52,51 @@ describe("device anchors", () => {
   ])("reads damaged storage (%s) as no anchors", (raw) => {
     const storage = memoryStorage({ [deviceAnchorKey(alice)]: raw });
     expect(storageDeviceAnchors(storage).list(alice)).toEqual([]);
+  });
+
+  it("remembers every organization drive and host Billing opened, for every account, and never forgets one", () => {
+    const storage = memoryStorage();
+    const anchors = storageDeviceAnchors(storage);
+    expect(anchors.organizationHosts()).toEqual({ driveIds: [], origins: [] });
+    anchors.rememberOrganizationDrive({
+      driveId: "org-a",
+      origins: ["https://Org-A.example./graphql/r", "not a url"],
+    });
+    anchors.rememberOrganizationDrive({
+      driveId: "org-b",
+      origins: ["https://org-b.example"],
+    });
+    anchors.rememberOrganizationDrive({
+      driveId: "org-a",
+      origins: ["https://org-a.example"],
+    });
+    // Ids and origins only, device-wide: not per account.
+    expect(anchors.organizationHosts()).toEqual({
+      driveIds: ["org-a", "org-b"],
+      origins: ["https://org-a.example", "https://org-b.example"],
+    });
+    expect(JSON.parse(storage.items.get(ORGANIZATION_HOSTS_KEY)!)).toEqual(
+      anchors.organizationHosts(),
+    );
+    // Reset retires an account's indexes, never the organization hosts.
+    anchors.retire(alice);
+    expect(storageDeviceAnchors(storage).organizationHosts().origins).toEqual([
+      "https://org-a.example",
+      "https://org-b.example",
+    ]);
+  });
+
+  it("keeps the hosts it could read when the stored list is damaged", () => {
+    const storage = memoryStorage({ [ORGANIZATION_HOSTS_KEY]: "{oops" });
+    const anchors = storageDeviceAnchors(storage);
+    expect(anchors.organizationHosts()).toEqual({ driveIds: [], origins: [] });
+    anchors.rememberOrganizationDrive({
+      driveId: "org-a",
+      origins: ["https://org-a.example"],
+    });
+    expect(anchors.organizationHosts().origins).toEqual([
+      "https://org-a.example",
+    ]);
   });
 
   it("has no anchors outside a browser, or where storage is blocked", () => {

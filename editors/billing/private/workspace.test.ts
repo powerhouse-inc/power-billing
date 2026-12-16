@@ -15,6 +15,7 @@ import {
   PERSONAL,
 } from "./test-reactor.js";
 import { legacyLinksKey, legacyRegistryKey } from "./legacy-storage.js";
+import { NO_KNOWN_ORGANIZATION_HOSTS } from "./personal-endpoint.js";
 import type { MemoryReactor } from "./test-reactor.js";
 import {
   connectPersonalDrive,
@@ -890,6 +891,7 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
         view: fresh,
         organizationDriveId: ORG_DRIVE,
         remotes: reactor.port.listRemotes(),
+        known: NO_KNOWN_ORGANIZATION_HOSTS,
       }),
     ).toMatch(/reset earlier/);
     const closed = await load();
@@ -963,6 +965,7 @@ describe("an open draft stops writing when its drive starts syncing (M-a)", () =
         record: device,
         organizationDriveId: ORG_DRIVE,
         remotes,
+        known: NO_KNOWN_ORGANIZATION_HOSTS,
       });
     expect(check([org])).toBeNull();
     expect(check([org, { driveId: "local-1", url: ORG_URL }])).toMatch(
@@ -982,6 +985,7 @@ describe("an open draft stops writing when its drive starts syncing (M-a)", () =
         record: device,
         organizationDriveId: ORG_DRIVE,
         remotes: [org],
+        known: NO_KNOWN_ORGANIZATION_HOSTS,
       }),
     ).toMatch(/private drives/);
   });
@@ -997,6 +1001,7 @@ describe("an open draft stops writing when its drive starts syncing (M-a)", () =
         record,
         organizationDriveId: ORG_DRIVE,
         remotes,
+        known: NO_KNOWN_ORGANIZATION_HOSTS,
       });
     const mine = { driveId: PERSONAL.driveId, url: PERSONAL.graphqlEndpoint };
     expect(check([org, mine])).toBeNull();
@@ -1027,6 +1032,7 @@ describe("an open draft stops writing when its drive starts syncing (M-a)", () =
         view,
         organizationDriveId: ORG_DRIVE,
         remotes: reactor.port.listRemotes(),
+        known: NO_KNOWN_ORGANIZATION_HOSTS,
       });
     expect(problem()).toBeNull();
     reactor.remotes.push({ driveId: "local-1", url: ORG_URL });
@@ -1074,5 +1080,133 @@ describe("a private document that also sits in another drive (L-a)", () => {
     expect(view.kind === "refused" && view.reason).toMatch(
       /another drive \(org-drive\)/,
     );
+  });
+});
+
+describe("a personal Switchboard is never a host of any organization this device opened Billing from (M2)", () => {
+  const ORG_A = "org-a-drive";
+  const ORG_A_URL = "https://org-a.example/graphql/r";
+  const onOrgA = {
+    ...verified,
+    origin: "https://org-a.example",
+    url: "https://org-a.example/d/personal-drive",
+    graphqlEndpoint: "https://org-a.example/graphql",
+  };
+
+  /** Alice opens Billing on organization A's drive on this device. */
+  async function openOrgA(reactor: MemoryReactor) {
+    reactor.remotes.push({ driveId: ORG_A, url: ORG_A_URL });
+    const registry = createIndexRegistry({
+      port: reactor.port,
+      anchors: reactor.anchors,
+      organizationDriveId: ORG_A,
+      now: () => AT,
+    });
+    return loadPrivateWorkspace({
+      shellAddress: ALICE,
+      user: { address: ALICE, chainId: 1 },
+      organizationDriveId: ORG_A,
+      registry,
+      port: reactor.port,
+    });
+  }
+
+  it("remembers the organization drive and its hosts when Billing opens on it", async () => {
+    const reactor = memoryReactor();
+    expect(await openOrgA(reactor)).toMatchObject({ kind: "ready" });
+    expect(reactor.anchors.organizationHosts()).toEqual({
+      driveIds: [ORG_A],
+      origins: ["https://org-a.example"],
+    });
+  });
+
+  it("refuses to connect organization A's host while organization B is open, even after A's drive left Connect", async () => {
+    const { reactor, registry, account } = aliceSetup();
+    await openOrgA(reactor);
+    reactor.dropRemotes(ORG_A);
+    reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
+    await expect(
+      connectPersonalDrive({
+        account,
+        registry,
+        port: reactor.port,
+        organizationDriveId: ORG_DRIVE,
+        verified: onOrgA,
+        now: new Date(),
+      }),
+    ).rejects.toThrow(/serves your organization's billing drive/);
+    expect(reactor.remotes).toEqual([{ driveId: ORG_DRIVE, url: ORG_URL }]);
+  });
+
+  it("closes organization B's private space when the stored personal drive is on organization A's host", async () => {
+    const { reactor, load } = aliceSetup();
+    ownDevice(reactor, "local-1", [
+      indexActions.connectPersonalDrive({ ...PERSONAL, ...onOrgA }),
+    ]);
+    reactor.drives.set("local-1", []);
+    reactor.drives.set(PERSONAL.driveId, []);
+    reactor.remotes.push({
+      driveId: PERSONAL.driveId,
+      url: onOrgA.graphqlEndpoint,
+    });
+    reactor.remotes.push({ driveId: ORG_DRIVE, url: ORG_URL });
+    // Before A was opened here, Billing on B cannot tell.
+    expect(await load()).toMatchObject({ kind: "ready" });
+    expect(await openOrgA(reactor)).toMatchObject({ kind: "refused" });
+    reactor.dropRemotes(ORG_A);
+
+    const view = await load();
+    expect(view).toMatchObject({ kind: "refused", recovery: "settings" });
+    expect(view.kind === "refused" && view.reason).toMatch(
+      /serves your organization's billing drive/,
+    );
+    expect(
+      draftWriteProblem({
+        driveId: PERSONAL.driveId,
+        location: "personal",
+        record: {
+          version: 1,
+          localDriveId: "local-1",
+          destination: "personal",
+          personal: { ...PERSONAL, ...onOrgA },
+        },
+        organizationDriveId: ORG_DRIVE,
+        remotes: reactor.port.listRemotes(),
+        known: reactor.anchors.organizationHosts(),
+      }),
+    ).toMatch(/serves your organization's billing drive/);
+  });
+
+  it("never remembers one of the account's own private drives as an organization drive", async () => {
+    const reactor = memoryReactor();
+    ownDevice(reactor, "local-1", [
+      indexActions.connectPersonalDrive(PERSONAL),
+    ]);
+    reactor.drives.set("local-1", []);
+    reactor.drives.set(PERSONAL.driveId, []);
+    reactor.remotes.push({
+      driveId: PERSONAL.driveId,
+      url: PERSONAL.graphqlEndpoint,
+    });
+    for (const opened of [PERSONAL.driveId, "local-1"]) {
+      const registry = createIndexRegistry({
+        port: reactor.port,
+        anchors: reactor.anchors,
+        organizationDriveId: opened,
+      });
+      expect(
+        await loadPrivateWorkspace({
+          shellAddress: ALICE,
+          user: { address: ALICE, chainId: 1 },
+          organizationDriveId: opened,
+          registry,
+          port: reactor.port,
+        }),
+      ).toMatchObject({ kind: "refused" });
+    }
+    expect(reactor.anchors.organizationHosts()).toEqual({
+      driveIds: [],
+      origins: [],
+    });
   });
 });

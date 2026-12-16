@@ -17,8 +17,10 @@ import type { DocumentDispatch } from "@powerhousedao/reactor-browser";
 import type { Action } from "document-model";
 import {
   comparableOrigin,
+  NO_KNOWN_ORGANIZATION_HOSTS,
   organizationOriginsOf,
 } from "./personal-endpoint.js";
+import type { KnownOrganizationHosts } from "./personal-endpoint.js";
 
 /**
  * The actions a private draft accepts: its content, plus the document-level
@@ -209,11 +211,17 @@ export function assertPrivateIndexTarget({
   driveId,
   organizationDriveId,
   remotes,
+  known = NO_KNOWN_ORGANIZATION_HOSTS,
 }: {
   driveId: string;
   organizationDriveId: string;
   /** The local reactor's sync remotes; null when it has none Billing may use. */
   remotes: readonly { driveId: string; url: string | null }[] | null;
+  /**
+   * Organization hosts this device remembers. They only change which reason
+   * is given: a target with any sync remote is refused either way.
+   */
+  known?: KnownOrganizationHosts;
 }): void {
   if (remotes === null) {
     throw new PrivateIndexTargetError("this Connect has no local reactor.");
@@ -222,7 +230,7 @@ export function assertPrivateIndexTarget({
     throw new PrivateIndexTargetError("that is the app drive.");
   }
   const organizationOrigins = new Set(
-    organizationOriginsOf({ remotes, organizationDriveId }),
+    organizationOriginsOf({ remotes, organizationDriveId, known }),
   );
   const forDrive = remotes.filter((remote) => remote.driveId === driveId);
   if (
