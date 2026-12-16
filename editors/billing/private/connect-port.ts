@@ -202,7 +202,13 @@ export function createConnectStoragePort(
         ...actions,
       ]);
       const { job } = await handle.readable;
-      for (const outcome of job.result?.actions ?? []) {
+      const outcomes = job.result?.actions;
+      if (!outcomes || outcomes.length !== actions.length) {
+        throw new Error(
+          "The reactor did not confirm every private index change. Try again.",
+        );
+      }
+      for (const outcome of outcomes) {
         if (outcome.kind === "reducer-error") {
           throw new PrivateIndexRefusedError(outcome.message);
         }

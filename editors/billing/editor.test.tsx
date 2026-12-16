@@ -15,6 +15,7 @@ import type {
   SubmissionSummary,
   Workspace,
 } from "../../billing/protocol.js";
+import { buildSubmissionPayload } from "./lib/draftLinks.js";
 import { mountReact } from "./components/testDom.js";
 import type { MountedTree } from "./components/testDom.js";
 
@@ -54,6 +55,10 @@ vi.mock("./hooks/useBillingWorkspace.js", () => ({
     refresh: vi.fn(),
     runCommand: mockRunCommand,
   }),
+}));
+
+vi.mock("./components/SubmissionDetailView.js", () => ({
+  SubmissionDetailView: () => <div>Published invoice details</div>,
 }));
 
 vi.mock("./private/index.js", () => ({
@@ -349,6 +354,48 @@ describe("Billing Drive App Editor", () => {
     );
     expect(activeDecidedTab).not.toBeNull();
     expect(mounted.container.textContent).toContain("INV-DEC-1");
+
+    // A detail already on screen must disappear on loss of workspace access.
+    const { invoice } = buildSubmissionPayload(
+      createInvoiceDocument().state.global,
+      [],
+    );
+    mockRunCommand.mockResolvedValue({
+      ok: true,
+      data: {
+        workspace: mockWorkspace()!,
+        submission: {
+          ...decidedSummary,
+          documentId: "doc",
+          payments: [],
+          history: [],
+          evidence: [],
+          invoice: {
+            ...invoice,
+            totalPriceTaxExcl: 500,
+            totalPriceTaxIncl: 500,
+          },
+        },
+      },
+    });
+    await act(async () => {
+      mounted!.container
+        .findOne(
+          (el) =>
+            el.tagName === "BUTTON" && el.textContent.includes("INV-DEC-1"),
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(mounted.container.textContent).toContain(
+      "Published invoice details",
+    );
+    mockWorkspace.mockReturnValue(null);
+    mounted.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
+    expect(mounted.container.textContent).not.toContain(
+      "Published invoice details",
+    );
+    expect(mounted.container.textContent).not.toContain("INV-DEC-1");
   });
 });
 

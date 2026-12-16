@@ -442,7 +442,10 @@ export function AccessView({
   }) => Promise<DirectoryHistoryPage>;
   onReloadWorkspace?: () => Promise<void>;
 }) {
-  const [editing, setEditing] = useState<Member | null>(null);
+  const [editing, setEditing] = useState<{
+    member: Member;
+    revision: number;
+  } | null>(null);
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<AccessTab>(initialTab);
   const [notice, setNotice] = useState("");
@@ -505,8 +508,13 @@ export function AccessView({
 
   async function handleSaveMember(changed: Member | null) {
     if (!editing) return;
+    if (!canSaveDirectory || editing.revision !== directory.revision) {
+      throw new Error(
+        "Access changed while you were editing. Cancel and reopen the form to review the latest roles.",
+      );
+    }
     const remaining = members.filter(
-      (m) => m.address.toLowerCase() !== editing.address.toLowerCase(),
+      (m) => m.address.toLowerCase() !== editing.member.address.toLowerCase(),
     );
     const nextMembers = changed ? [...remaining, changed] : remaining;
     await onCommit({
@@ -518,7 +526,7 @@ export function AccessView({
     setNotice(
       changed
         ? `Access saved for ${changed.name}.`
-        : `Access removed for ${editing.name}.`,
+        : `Access removed for ${editing.member.name}.`,
     );
   }
 
@@ -564,7 +572,15 @@ export function AccessView({
         <div className="bl-row" style={{ flexWrap: "wrap" }}>
           {headerAccessory}
           {!reviewStep && canSaveDirectory ? (
-            <Button kind="primary" onClick={() => setEditing(EMPTY_MEMBER)}>
+            <Button
+              kind="primary"
+              onClick={() =>
+                setEditing({
+                  member: EMPTY_MEMBER,
+                  revision: directory.revision,
+                })
+              }
+            >
               <UserPlus aria-hidden="true" />
               Add person
             </Button>
@@ -674,7 +690,9 @@ export function AccessView({
               disabled={reviewStep || !canSaveDirectory}
               className="bm-member"
               aria-label={`Edit ${member.name}`}
-              onClick={() => setEditing(member)}
+              onClick={() =>
+                setEditing({ member, revision: directory.revision })
+              }
             >
               <PersonRow member={member} />
               <RoleBadges roles={member.roles} />
@@ -781,7 +799,7 @@ export function AccessView({
 
       {editing ? (
         <EditMemberDialog
-          member={editing}
+          member={editing.member}
           people={members}
           me={me}
           canChangeOwnRoles={canChangeOwnRoles}

@@ -1,4 +1,4 @@
-import { act, createElement } from "react";
+import { act, createElement, useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BILLING_PROTOCOL_VERSION } from "../../../billing/protocol.js";
 import type {
@@ -79,6 +79,8 @@ function makeWorkspace(): Workspace {
   };
 }
 
+let current: ReturnType<typeof useBillingWorkspace>;
+
 function HookProbe({
   driveId,
   address,
@@ -86,7 +88,10 @@ function HookProbe({
   driveId: string;
   address: string | undefined;
 }) {
-  useBillingWorkspace({ driveId, address });
+  const state = useBillingWorkspace({ driveId, address });
+  useLayoutEffect(() => {
+    current = state;
+  });
   return null;
 }
 
@@ -171,6 +176,92 @@ describe("useBillingWorkspace auto refresh", () => {
     mounted?.unmount();
     mounted = null;
     vi.useRealTimers();
+  });
+
+  it("does not restore an outdated workspace after a newer authentication refusal", async () => {
+    mounted = mountWorkspace(ALICE).mounted;
+    await flushMicrotasks();
+    expect(current.workspace).toEqual(makeWorkspace());
+    let release!: () => void;
+    mocks.fetchWorkspace.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = () => resolve({ ok: true, data: makeWorkspace() });
+      }),
+    );
+    let pending!: Promise<void>;
+    act(() => {
+      pending = current.refresh();
+    });
+    mocks.executeCommand.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "UNAUTHENTICATED", message: "Expired" },
+    });
+    await act(async () => {
+      await current.runCommand({ type: "directoryHistory" });
+    });
+    await act(async () => {
+      release();
+      await pending;
+    });
+    expect(current.workspace).toBeNull();
+    expect(current.error?.code).toBe("UNAUTHENTICATED");
+  });
+
+  it("rejects foreign wallet and drive replies, including command data", async () => {
+    const other = makeWorkspace();
+    other.me.address = "0x2222222222222222222222222222222222222222";
+    mocks.fetchWorkspace.mockResolvedValueOnce({ ok: true, data: other });
+    mounted = mountWorkspace(ALICE).mounted;
+    await flushMicrotasks();
+    expect(current.workspace).toBeNull();
+    mocks.executeCommand.mockResolvedValueOnce({
+      ok: true,
+      data: { workspace: { ...makeWorkspace(), driveId: "other" } },
+    });
+    await act(async () => {
+      expect((await current.runCommand({ type: "directoryHistory" })).ok).toBe(
+        false,
+      );
+    });
+    expect(current.workspace).toBeNull();
+  });
+
+  it("refreshes permissions after a forbidden command and blocks detached callbacks", async () => {
+    mounted = mountWorkspace(ALICE).mounted;
+    await flushMicrotasks();
+    mocks.executeCommand.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "FORBIDDEN", message: "Lost access" },
+    });
+    mocks.fetchWorkspace.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "FORBIDDEN", message: "Lost access" },
+    });
+    await act(async () => {
+      await current.runCommand({ type: "directoryHistory" });
+    });
+    expect(current.workspace).toBeNull();
+    const detached = current.runCommand;
+    mounted.unmount();
+    mounted = null;
+    expect((await detached({ type: "directoryHistory" })).ok).toBe(false);
+    expect(mocks.executeCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a pending command when its session ends and discards a late reply", async () => {
+    mounted = mountWorkspace(ALICE).mounted;
+    await flushMicrotasks();
+    mocks.executeCommand.mockResolvedValueOnce({
+      ok: true,
+      data: { workspace: makeWorkspace() },
+    });
+    const result = current.runCommand({ type: "directoryHistory" });
+    const signal = mocks.executeCommand.mock.calls[0][2];
+    expect(signal?.aborted).toBe(false);
+    mounted.unmount();
+    mounted = null;
+    expect(signal?.aborted).toBe(true);
+    expect((await result).ok).toBe(false);
   });
 
   it("refreshes on visibilitychange to visible and throttles focus right after it", async () => {

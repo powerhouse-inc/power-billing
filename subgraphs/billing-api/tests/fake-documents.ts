@@ -475,29 +475,11 @@ export function createFakeBillingDocuments(
     return selectWorkspace(
       appDriveId,
       await BillingIndex.findWorkspaceCandidates(relationalDb, appDriveId),
-      (candidate) => {
-        const id = candidate.workspaceDocumentId;
-        const record = hosts.get(id);
-        const ledger = hosts.get(candidate.ledgerDriveId);
-        if (!record) return Promise.resolve({ readable: false });
-        const doc = workspaces.get(id);
-        return Promise.resolve({
-          readable: true,
-          documentType: record.documentType,
-          organization: doc ? organizationOf(doc) : null,
-          workspaceProtection: {
-            protected: record.protected,
-            ownerAddress: record.owner,
-          },
-          ledgerProtection: ledger
-            ? { protected: ledger.protected, ownerAddress: ledger.owner }
-            : { protected: false, ownerAddress: null },
-          workspaceParents: parentsOf(id),
-          ledgerParents: parentsOf(candidate.ledgerDriveId),
-          workspaceGrants: record.grants.length,
-          ledgerGrants: ledger?.grants.length ?? 0,
-        });
-      },
+      (candidate) =>
+        fake.inspectWorkspace({
+          workspaceId: candidate.workspaceDocumentId,
+          ledgerDriveId: candidate.ledgerDriveId,
+        }),
     );
   }
 
@@ -621,6 +603,28 @@ export function createFakeBillingDocuments(
     },
 
     findWorkspace,
+    inspectWorkspace({ workspaceId: id, ledgerDriveId }) {
+      const record = hosts.get(id);
+      const ledger = hosts.get(ledgerDriveId);
+      if (!record) return Promise.resolve({ readable: false });
+      const doc = workspaces.get(id);
+      return Promise.resolve({
+        readable: true,
+        documentType: record.documentType,
+        organization: doc ? organizationOf(doc) : null,
+        workspaceProtection: {
+          protected: record.protected,
+          ownerAddress: record.owner,
+        },
+        ledgerProtection: ledger
+          ? { protected: ledger.protected, ownerAddress: ledger.owner }
+          : { protected: false, ownerAddress: null },
+        workspaceParents: parentsOf(id),
+        ledgerParents: parentsOf(ledgerDriveId),
+        workspaceGrants: record.grants.length,
+        ledgerGrants: ledger?.grants.length ?? 0,
+      });
+    },
 
     async createLedger(appDriveId, _orgName, request) {
       assertWritable(request);

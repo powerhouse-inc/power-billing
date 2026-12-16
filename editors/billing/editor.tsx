@@ -113,6 +113,7 @@ function AuthenticatedBillingApp({
   const [detailState, setDetailState] = useState<{
     submissionId: string | null;
     detail: SubmissionDetail | null;
+    scope?: string;
     loading: boolean;
     error: string | null;
     errorCode: BillingErrorCode | null;
@@ -174,9 +175,12 @@ function AuthenticatedBillingApp({
   const openSubmissionId =
     openItem?.kind === "submission" ? openItem.submissionId : null;
   const runCommand = billingWs.runCommand;
+  const detailScope = billingWs.workspace
+    ? JSON.stringify([billingWs.endpointUrl, billingWs.workspace.me.roles])
+    : undefined;
 
   useEffect(() => {
-    if (!openSubmissionId) return;
+    if (!openSubmissionId || !detailScope) return;
 
     let cancelled = false;
     void runCommand({
@@ -188,6 +192,7 @@ function AuthenticatedBillingApp({
         setDetailState({
           submissionId: openSubmissionId,
           detail: result.data.submission,
+          scope: detailScope,
           loading: false,
           error: null,
           errorCode: null,
@@ -214,14 +219,17 @@ function AuthenticatedBillingApp({
     return () => {
       cancelled = true;
     };
-  }, [openSubmissionId, runCommand]);
+  }, [openSubmissionId, runCommand, detailScope]);
 
   const activeDetail =
-    openSubmissionId && detailState.submissionId === openSubmissionId
+    detailScope &&
+    detailState.scope === detailScope &&
+    openSubmissionId &&
+    detailState.submissionId === openSubmissionId
       ? detailState.detail
       : null;
   const detailLoading =
-    Boolean(openSubmissionId) &&
+    Boolean(openSubmissionId && detailScope) &&
     (detailState.submissionId !== openSubmissionId || detailState.loading);
   const detailError =
     openSubmissionId && detailState.submissionId === openSubmissionId
@@ -495,6 +503,7 @@ function AuthenticatedBillingApp({
         setDetailState({
           submissionId: submission.id,
           detail: submission,
+          scope: detailScope,
           loading: false,
           error: null,
           errorCode: null,
@@ -511,7 +520,7 @@ function AuthenticatedBillingApp({
       }
       focusContentHeading();
     },
-    [billingWs, recordSubmission],
+    [billingWs, recordSubmission, detailScope],
   );
 
   const handleRunSubmissionCommand = useCallback(
@@ -524,6 +533,7 @@ function AuthenticatedBillingApp({
         setDetailState({
           submissionId: result.data.submission.id,
           detail: result.data.submission,
+          scope: detailScope,
           loading: false,
           error: null,
           errorCode: null,
@@ -531,7 +541,7 @@ function AuthenticatedBillingApp({
       }
       setNotice(successMessage);
     },
-    [billingWs],
+    [billingWs, detailScope],
   );
 
   const orgName = billingWs.workspace?.organization?.name || "Organization";

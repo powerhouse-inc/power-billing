@@ -373,6 +373,11 @@ describe("07e: readers follow status, roles and membership", () => {
         { address: BOB, permission: "READ", grantedBy: OLD_KEY.toLowerCase() },
       ],
     });
+    // A cached document can still have legacy rows after a zero-count pass.
+    expect(await t.api.sweep()).toMatchObject({ legacy: 0, documents: 0 });
+    expect(t.documents.hostView(documentId)!.grants[0].grantedBy).toBe(
+      OLD_KEY.toLowerCase(),
+    );
     advance(RECHECK);
     expect(await t.api.sweep()).toMatchObject({ legacy: 2, errors: 0 });
     expect(t.documents.hostView(documentId)!.grants).toEqual(
@@ -666,6 +671,8 @@ describe("07e: repair of records nobody touches (07d comment items 1-4)", () => 
     expect(t.readers(claim.documentId!)).toEqual([ALICE]);
 
     advance(STALE);
+    ok(await t.command(ADMIN, { type: "directoryHistory" }));
+    expect(t.record(claim.id).phase).toBe("PUBLISHING");
     await t.anotherCommand();
     expect(t.record(claim.id)).toMatchObject({
       phase: "PUBLISHED",
@@ -900,6 +907,15 @@ describe("14 L6: host READ follows billing-api when app-drive READ is revoked", 
     await t.anotherCommand();
     await t.api.sweep();
     expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER, RITA2));
+  });
+
+  it("revokes existing invoice READ before removal even if drive READ was revoked first", async () => {
+    const t = await team();
+    const { documentId } = await t.submit(ALICE, "INV-1");
+    t.host.readers.get(DRIVE)!.delete(RITA2);
+    expect(t.documents.canHostRead(documentId, RITA2)).toBe(true);
+    await t.saveTeam(ROLES_APART.filter((m) => m.address !== RITA2));
+    expect(t.documents.canHostRead(documentId, RITA2)).toBe(false);
   });
 
   it("a decision never grants READ to a member without app-drive READ", async () => {

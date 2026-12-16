@@ -430,14 +430,20 @@ describe("getSubmissionActions (no self-approval / no self-payment)", () => {
 });
 
 describe("buildWorkspaceCollections", () => {
-  it("hides all invoices and drafts for admin-only active accounts", () => {
+  it("keeps only owner access after a contributor becomes admin-only", () => {
     const draft = createInvoiceDocument({
       global: { invoiceNo: "INV-LOCAL-1", currency: "USD" },
     });
     const workspace = makeWorkspace({
       phase: "active",
       roles: ["admin"],
-      mine: [makeSubmission({ id: "sub-mine" })],
+      mine: [
+        makeSubmission({ id: "sub-mine" }),
+        makeSubmission({
+          id: "foreign",
+          contributor: { address: JEROEN, name: "Other" },
+        }),
+      ],
       review: [makeSubmission({ id: "sub-review" })],
     });
     const vm = deriveRoleViewModel(workspace);
@@ -452,11 +458,15 @@ describe("buildWorkspaceCollections", () => {
       sourceLabel: "This device",
     });
 
-    expect(collections.contributorEntries).toEqual([]);
+    expect(vm.allowedPages).toEqual(["My invoices", "Settings"]);
+    expect(vm.canSubmitToOrg).toBe(false);
+    expect(vm.canCreateDraft).toBe(false);
+    expect(collections.contributorEntries).toMatchObject([
+      { submission: { id: "sub-mine" } },
+    ]);
     expect(collections.reviewEntries).toEqual([]);
     expect(collections.paymentEntries).toEqual([]);
-    expect(collections.allVisibleEntries).toEqual([]);
-    expect(collections.counts).toEqual({});
+    expect(collections.allVisibleEntries).toHaveLength(1);
   });
 
   it("labels each draft using privateWs.locations so mixed device and personal drafts show accurate storage (M2)", () => {

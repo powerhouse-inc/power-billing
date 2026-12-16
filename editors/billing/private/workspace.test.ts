@@ -378,6 +378,60 @@ describe("loadPrivateWorkspace", () => {
     expect(reactor.writes).toEqual([]);
   });
 
+  it.each(["retired", "other account", "remembered organization"])(
+    "never syncs a %s drive as personal",
+    async (kind) => {
+      const { reactor, registry, account } = aliceSetup();
+      if (kind === "remembered organization") {
+        reactor.anchors.rememberOrganizationDrive({
+          driveId: verified.driveId,
+          origins: [],
+        });
+      } else {
+        reactor.ownIndex(
+          verified.driveId,
+          kind === "retired" ? account : accountOf(BOB),
+        );
+        if (kind === "retired") reactor.anchors.retire(account);
+      }
+      await expect(
+        connectPersonalDrive({
+          account,
+          registry,
+          port: reactor.port,
+          organizationDriveId: ORG_DRIVE,
+          verified,
+          now: new Date(),
+        }),
+      ).rejects.toThrow(/drive/);
+      expect(reactor.remotes).toEqual([]);
+    },
+  );
+
+  it("checks remote changes made during the device index read", async () => {
+    const { reactor, registry, account } = aliceSetup();
+    const read = registry.read.bind(registry);
+    registry.read = async (owner) => {
+      const result = await read(owner);
+      reactor.remotes.push({
+        driveId: ORG_DRIVE,
+        url: verified.graphqlEndpoint,
+      });
+      return result;
+    };
+    await expect(
+      connectPersonalDrive({
+        account,
+        registry,
+        port: reactor.port,
+        organizationDriveId: ORG_DRIVE,
+        verified,
+        now: new Date(),
+      }),
+    ).rejects.toThrow(/organization/);
+    expect(reactor.remotes.map((r) => r.driveId)).toEqual([ORG_DRIVE]);
+  });
+
   it("connects a verified personal drive with one sync remote, records it in the device index, and sends new drafts there", async () => {
     const { reactor, registry, account, load } = aliceSetup();
     await connectPersonalDrive({

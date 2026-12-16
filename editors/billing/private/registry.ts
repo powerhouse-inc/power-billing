@@ -177,6 +177,7 @@ export interface WorkspaceRegistry {
    * the private space stays closed anyway.
    */
   organizationHosts(): KnownOrganizationHosts;
+  isDeviceDrive(driveId: string): boolean;
   /**
    * Remembers the app drive Billing is open on as an organization drive, with
    * the hosts it syncs with now. Call it only once the drive is known not to
@@ -599,6 +600,7 @@ export function createIndexRegistry({
     },
 
     organizationHosts,
+    isDeviceDrive: (driveId) => anchors?.isDeviceDrive(driveId) ?? true,
 
     rememberOrganizationDrive() {
       const remotes = port.listRemotes() ?? [];

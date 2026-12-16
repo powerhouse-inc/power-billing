@@ -414,9 +414,12 @@ describe("createConnectStoragePort private index (injected deps)", () => {
     fake.execute.mockImplementationOnce(() =>
       Promise.resolve({ readable: Promise.resolve({ job: {} }) }),
     );
+    await expect(port.executePrivateIndex("index-1", [action])).rejects.toThrow(
+      /did not confirm/,
+    );
     await expect(
-      port.executePrivateIndex("index-1", [action]),
-    ).resolves.toBeUndefined();
+      port.executePrivateIndex("index-1", [action, action]),
+    ).rejects.toThrow(/did not confirm/);
   });
 
   it("lists every document with a relationship to a document, of any type, page by page (L-a)", async () => {

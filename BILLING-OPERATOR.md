@@ -145,7 +145,7 @@ Existing organizations come back only after you generate and install a new billi
 
 Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
 
-- **Permission rows.** Keep the old did listed at least until a `[billing-api] reader sweep` log reports `legacy: 0`, meaning every billing-managed `READ` row from that key has been rewritten under the new key or revoked.
+- **Permission rows.** Keep the old did listed until you verify that all its billing-managed `READ` rows have been rewritten or revoked. A sweep with `legacy: 0` only describes rows processed in that pass. The sweep skips recently verified documents and may defer work or encounter errors.
 - **Workspace trust.** Keep the old did listed for as long as any organization bootstrapped with that key stays in use. Removing it hides those organizations (Billing answers `unconfigured`), because Billing cannot yet re-anchor an existing Billing workspace on a new key.
 
 ### Respond to a billing key leak
@@ -261,7 +261,7 @@ mutation Grant($drive: String!, $member: String!) {
 
 - Grant `READ` on the app drive and nothing more. Never grant `WRITE` to members. Generic write paths (`/graphql/r` `execute`, or `/graphql/invoice` if `DOCUMENT_MODEL_SUBGRAPHS_ENABLED` is not `false`) check host grants, not Billing roles.
 - Inspect and revoke app-drive grants with `documentAccess`, `revokeDocumentPermission`, and `canExecuteOperation`.
-- When an administrator removes a member from the directory, also revoke that member's `READ` grant on the app drive. Revoking app-drive `READ` causes `billing-api` to drop that member's billing-managed `READ` grants on every published invoice except their own submissions at the next sync (reader sweep or command). Removing the member from the directory in **Access** is still the step that ends their Billing roles. Under ADR 0008, a former member who owns published invoices can still read their own submissions, confirm receipt, and report a payment problem through `billing-api` even without app-drive `READ`. They cannot submit new invoices or see anything else in the organization.
+- When an administrator removes a member from the directory, also revoke that member's `READ` grant on the app drive. Revoking app-drive `READ` causes `billing-api` to drop that member's billing-managed `READ` grants on every published invoice except their own submissions at the next sync (reader sweep or command). Removing the member from the directory in **Access** is still the step that ends their Billing roles. Under ADR 0008, a former member who owns published invoices can still read their own submissions, confirm receipt, and report a payment problem through `billing-api` even without app-drive `READ`. They need the trusted Billing endpoint and canonical app-drive ID, since discovery and slug resolution require drive access. They cannot submit new invoices or see anything else in the organization.
 - Do not add manual grants on published invoice documents. `reactor-api` has no conditional write on permission rows (`grantPermission` upserts and `revokePermission` deletes regardless of `grantedBy`). `billing-api` re-reads each user's row right before writing or deleting it and leaves other granters' rows untouched. A manual grant that lands during that last database round trip can still be replaced by Billing's `READ` or deleted, which only narrows access. The reader sweep logs other granters' rows as `foreign`.
 
 ### Revocations and permission cache
@@ -334,9 +334,9 @@ Switchboard's `attachments` plugin (`@powerhousedao/switchboard/plugins/attachme
 
 A subgraph has no document write client outside a request (`06-subgraphs/03-read-and-write-documents.md`). Because of that limit:
 
-- The sweep writes **only host permission rows**. For each trusted workspace, it syncs `READ` rows on published invoices, strips billing-managed rows from orphan documents in the ledger drive (and from the ledger drive and Billing workspace themselves), and checks previously `FAILED` decisions for drift against the invoice document. It also checks held `failed` decisions with no drift: it flags a dead hold for the next member command's repair, and logs a live hold once per process as `HELD_DECISION` (see [Resolve a held decision](#resolve-a-held-decision-held_decision)).
-- **Document repair waits for the next member command on that workspace.** Stale `PUBLISHING` claims, stale in-flight decisions, late `ACCEPT`, `REJECT`, or payment actions that landed after a `FAILED` completion, and dead held decisions flagged by the sweep are repaired before the next mutation sent by a member whose role check passes. A dead held decision is also cleared during any member's command on its record. A live held decision stays held until its job is refused, FAILED, or lost in a restart.
-- **Idle organizations.** Until a member sends a command on that workspace, an accepted invoice whose decision timed out stays out of the payment operators' queue, and a stale `PUBLISHING` claim keeps holding its invoice number and one slot of the contributor's 50-submission waiting cap. This is acceptable for staging. For production hosts with idle organizations, move repair into a processor that writes through `module.dispatch` signed with the billing key.
+- The sweep writes **only host permission rows**. For each trusted workspace, it syncs `READ` rows on published invoices, strips billing-managed rows from orphan documents in the ledger drive (and from the ledger drive and Billing workspace themselves), and checks previously `FAILED` decisions for drift against the invoice document. It also checks held `failed` decisions with no drift: it flags a dead hold for the next repair pass, and logs a live hold once per process as `HELD_DECISION` (see [Resolve a held decision](#resolve-a-held-decision-held_decision)).
+- **Directory saves, invoice submissions and authorized invoice decisions trigger document repair after validation.** Reads and policy changes do not trigger it. Stale `PUBLISHING` claims, stale in-flight decisions, late `ACCEPT`, `REJECT`, or payment actions that landed after a `FAILED` completion, and dead held decisions flagged by the sweep are eligible for repair. The default pass handles up to five records and backs off unsuccessful repairs for ten minutes. A dead held decision is also cleared during an authorized decision on its record. A live held decision stays held until its job is refused, FAILED, or lost in a restart.
+- **Idle organizations.** Until a repair pass runs on that workspace, an accepted invoice whose decision timed out stays out of the payment operators' queue, and a stale `PUBLISHING` claim keeps holding its invoice number and one slot of the contributor's 50-submission waiting cap. This is acceptable for staging. For production hosts with idle organizations, move repair into a processor that writes through `module.dispatch` signed with the billing key.
 
 ### Watch the sweep log
 
@@ -346,13 +346,13 @@ Whenever any counter other than `workspaces` and `documents` is non-zero, Switch
 [billing-api] reader sweep { workspaces, due, documents, granted, revoked, foreign, legacy, errors, deferred }
 ```
 
-| Field      | Meaning                                                                                                                                                                      |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `due`      | Records waiting for the next member command on their workspace to repair them. Non-zero on an idle organization signals pending repairs.                                     |
-| `foreign`  | Permission rows granted by someone other than Billing, left untouched.                                                                                                       |
-| `legacy`   | Permission rows granted by a rotated billing key that were rewritten under the current key or revoked. Keep the old did in `BILLING_SIGNER_PREVIOUS_DIDS` until this is `0`. |
-| `deferred` | Checks postponed to the next sweep because this sweep reached `sweepBudget`.                                                                                                 |
-| `errors`   | Read or permission write errors during the sweep. Check the `[billing-api]` error lines above it.                                                                            |
+| Field      | Meaning                                                                                                                                   |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `due`      | Records waiting for the next repair pass on their workspace to repair them. Non-zero on an idle organization signals pending repairs.     |
+| `foreign`  | Permission rows granted by someone other than Billing, left untouched.                                                                    |
+| `legacy`   | Permission rows granted by a rotated billing key that were rewritten under the current key or revoked. This counter covers one pass only. |
+| `deferred` | Checks postponed to the next sweep because this sweep reached `sweepBudget`.                                                              |
+| `errors`   | Read or permission write errors during the sweep. Check the `[billing-api]` error lines above it.                                         |
 
 ### Sweep and repair budgets
 
@@ -386,11 +386,11 @@ Billing clears a held decision by itself when its jobs can no longer apply:
 - The reactor reports every job this process sent for a missing id as FAILED. A job the reactor does not know answers FAILED after a restart.
 - The process started after the decision's last BEGIN (`failed.retriedAt ?? failed.at`), so any job queued in the old process's in-memory queue is lost.
 
-Any member's command on the record does this in `reconcile`. The reader sweep also reads held records with no drift: it flags a dead hold for the next member command's repair, and logs a live hold without marking it checked. The next member command on the workspace dismisses the flagged hold. A missing id with no job id in the same process stays live until a restart or an operator.
+An authorized invoice decision on the record does this in `reconcile`. The reader sweep also reads held records with no drift: it flags a dead hold for the next repair pass, and logs a live hold without marking it checked. The next repair pass on the workspace dismisses the flagged hold. A missing id with no job id in the same process stays live until a restart or an operator.
 
 To resolve a lasting hold:
 
-1. Restart the Switchboard host. Its job queue is in memory (`InMemoryQueue`), so a restart discards any queued job from the earlier process. Do this first; the next member command then clears the hold.
+1. Restart the Switchboard host. Its job queue is in memory (`InMemoryQueue`), so a restart discards any queued job from the earlier process. Do this first; an authorized decision on the record can then clear the hold.
 2. Check the published invoice's operations on `/graphql/r` with `documentOperations` as in step 2 of [Resolve a stuck submission](#resolve-a-stuck-submission-needs-an-operator). Match every id in `failed.invoiceActionIds` against `action.id`. Confirm that no job of the decision is present.
 3. Ask any member to send a command on the workspace or the submission. If no command is coming, dispatch `DISMISS_FAILED_TRANSITION` as a host operator listed in `ADMINS` using the `execute` action in [Resolve a stuck submission](#resolve-a-stuck-submission-needs-an-operator). Use manual dismissal only as a last resort, and only when the operations show no job of the decision and the host restarted since `failed.retriedAt ?? failed.at`. Never dismiss while the original process may still run the job; a manual dismissal while a job is still queued reopens the late-decision hole (M1).
 
@@ -440,8 +440,8 @@ To recover a stuck submission as a host operator listed in `ADMINS`:
    Match every id in `failed.invoiceActionIds` against `action.id`.
 
 3. Choose the recovery step from the invoice operations:
-   - **Every id in `failed.invoiceActionIds` has `error` or `deniedReason`.** All jobs for the failed decision were refused. Any member's next command on that submission dismisses `failed` automatically, and the reader sweep flags the dead hold for the next member command's repair. If no member command will come, dispatch `DISMISS_FAILED_TRANSITION` yourself using the action below.
-   - **A job is absent from the invoice's operations.** Restart Switchboard first. The in-memory queue (`InMemoryQueue`) discards any queued job from the earlier process, and Billing clears the hold on the next member command. Never dismiss `failed` while the original process may still run that job. Manual `DISMISS_FAILED_TRANSITION` is only a last resort, and only when the operations show no job of the decision and the host restarted since `failed.retriedAt ?? failed.at`. Dispatch it to the Billing workspace via `execute` on `/graphql/r`:
+   - **Every id in `failed.invoiceActionIds` has `error` or `deniedReason`.** All jobs for the failed decision were refused. An authorized decision on that submission dismisses `failed` automatically, and the reader sweep flags the dead hold for the next repair pass. If no repair pass will run, dispatch `DISMISS_FAILED_TRANSITION` yourself using the action below.
+   - **A job is absent from the invoice's operations.** Restart Switchboard first. The in-memory queue (`InMemoryQueue`) discards any queued job from the earlier process, and Billing clears the hold on the next repair pass. Never dismiss `failed` while the original process may still run that job. Manual `DISMISS_FAILED_TRANSITION` is only a last resort, and only when the operations show no job of the decision and the host restarted since `failed.retriedAt ?? failed.at`. Dispatch it to the Billing workspace via `execute` on `/graphql/r`:
 
      ```json
      {
@@ -463,7 +463,7 @@ To recover a stuck submission as a host operator listed in `ADMINS`:
      }
      ```
 
-   - **The invoice reached `failed`'s target status (for example `ACCEPTED` or `REJECTED`) and one of `failed.invoiceActionIds` shows applied.** Reconcile dispatches `SETTLE_LATE_TRANSITION` automatically on the next member command on that workspace (after the reader sweep flags the drift). To settle it manually, dispatch `SETTLE_LATE_TRANSITION` via `execute` on `/graphql/r` with `scope: "global"` and input `{ id, transitionId, actor, at }`. Include `payAfter` for `ACCEPT`, `rejection: { reason, final }` for `REJECT`, and optional `detail`. The reducer keeps `failed.actor` on the recorded event.
+   - **The invoice reached `failed`'s target status (for example `ACCEPTED` or `REJECTED`) and one of `failed.invoiceActionIds` shows applied.** Reconcile dispatches `SETTLE_LATE_TRANSITION` automatically on the next repair pass on that workspace (after the reader sweep flags the drift). To settle it manually, dispatch `SETTLE_LATE_TRANSITION` via `execute` on `/graphql/r` with `scope: "global"` and input `{ id, transitionId, actor, at }`. Include `payAfter` for `ACCEPT`, `rejection: { reason, final }` for `REJECT`, and optional `detail`. The reducer keeps `failed.actor` on the recorded event.
    - **The invoice moved out of band without one of the failed decision's own actions applied.** If the invoice reached `failed`'s target status but none of `failed.invoiceActionIds` shows applied (the jobs are refused or lost), do not dispatch `SETTLE_LATE_TRANSITION`; this needs an operator. Inspect the invoice's operations to see what changed. `powerhouse/invoice` does not permit every reverse transition, so recovery may require restoring the reactor store from backup rather than dispatching another invoice action.
 
 ## Spot orphan documents
@@ -570,7 +570,7 @@ node scripts/e2e/browser.mjs \
 ## Limitations
 
 - **Workspace registry growth (ADR 0010).** One `billing/workspace` document holds the directory, policies, and every submission record so reducer checks stay serial and race-free. It grows by about 1 KB per submission (about 2 MB at 2,000 submissions). Sharding per contributor is a future change if an organization outgrows one document.
-- **Idle-organization repair delay.** Because subgraphs have no document write client outside a request, document repairs wait for the next member command on that workspace until a repair processor is added.
+- **Idle-organization repair delay.** Because subgraphs have no document write client outside a request, document repairs wait for the next repair pass on that workspace until a repair processor is added.
 - **Directory history cap.** `directoryHistory` reads at most 10,000 directory operations (`BOOTSTRAP`, `SAVE_DIRECTORY`, `SET_POLICIES`, `REQUEST_POLICY_OFF`, `CONFIRM_POLICY_OFF`, `CANCEL_POLICY_OFF`). Beyond that limit, it answers `UNAVAILABLE`.
 - **Private-draft attachments and moving drafts.** Contributors cannot attach files inside a private draft yet (attach evidence at submission time instead), and device-only drafts cannot be moved to a personal Switchboard in this release (download `.phd` files instead).
 - **Docker image and classic `ph switchboard`.** Neither reads `hosts/switchboard/host.js`, so `deny-package-subgraphs.js` does not run there. The scaffolded `Dockerfile` also assumes `pnpm` and `pnpm-lock.yaml`, while this repository uses `bun`. Do not deploy with it until it runs `ph run switchboard` from this project.

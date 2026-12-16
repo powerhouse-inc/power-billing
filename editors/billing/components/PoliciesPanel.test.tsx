@@ -271,6 +271,28 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
     expect(onReloadWorkspace).toHaveBeenCalledTimes(1);
   });
 
+  it("closes confirmation when a refresh replaces the request", () => {
+    const panel = (id: string) => (
+      <AdminPoliciesPanel
+        policies={makePolicies()}
+        policyRequest={makePolicyRequest({ id })}
+        revision={7}
+        me={BOB}
+        can={["confirmPolicyOff"]}
+        onSetPolicies={vi.fn()}
+        onConfirmPolicyOff={vi.fn()}
+      />
+    );
+    mounted = mountReact(panel("first"));
+    act(() => {
+      findButton(mounted!, "Confirm")?.click();
+    });
+    expect(findButton(mounted, "Confirm turn off")).not.toBeNull();
+    mounted.rerender(panel("replacement"));
+    expect(findButton(mounted, "Confirm turn off")).toBeNull();
+    expect(findButton(mounted, "Confirm")).not.toBeNull();
+  });
+
   it("other-admin view shows requester name and policies, Confirm opens a confirm step naming what turns off, and Decline calls cancelPolicyOff", async () => {
     const onConfirmPolicyOff = vi.fn(() => Promise.resolve());
     const onCancelPolicyOff = vi.fn(() => Promise.resolve());

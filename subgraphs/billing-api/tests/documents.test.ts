@@ -122,6 +122,12 @@ describe("billing API: fail-closed policy, signer and index checks", () => {
     expect(code(await t.command(OPERATOR, BOOTSTRAP))).toBe("UNAVAILABLE");
   });
 
+  it("refuses to serve persisted index entries after a restart without K", async () => {
+    const t = await activeTeam();
+    const restarted = setup(t.db, { loadSigner: undefined });
+    expect(code(await restarted.workspace(ADMIN))).toBe("UNAVAILABLE");
+  });
+
   it("refuses to bootstrap without K, or when K fails to load, and creates nothing", async () => {
     const without = setup(undefined, { loadSigner: undefined });
     const missing = await without.command(OPERATOR, BOOTSTRAP);
@@ -585,6 +591,9 @@ describe("billing API: bootstrap races and processor lag", () => {
     t.documents.onCreateLedger = () => held;
     const first = t.command(OPERATOR, BOOTSTRAP);
     expect(code(await t.command(OPERATOR, BOOTSTRAP))).toBe("UNAVAILABLE");
+    // The timed-out waiter must not let a third request overtake the holder.
+    t.documents.onCreateLedger = undefined;
+    expect(code(await t.command(OPERATOR, BOOTSTRAP))).toBe("UNAVAILABLE");
     releaseFirst();
     expect(code(await first)).toBe("OK");
   });
@@ -708,6 +717,15 @@ describe("billing API: bootstrap races and processor lag", () => {
     const restarted = setup(t.db);
     expect(ok(await restarted.workspace(ALICE)).phase).toBe("active");
     expect(ok(await restarted.workspace(ADMIN)).directory?.revision).toBe(2);
+  });
+
+  it("checks protection during bootstrap index lag", async () => {
+    const t = setup();
+    t.documents.indexLag = true;
+    ok(await t.command(OPERATOR, BOOTSTRAP));
+    const [created] = t.documents.documentsOfType("billing/workspace");
+    t.documents.setHostRow(created.id, { protected: false });
+    expect(code(await t.workspace(ADMIN))).toBe("UNAVAILABLE");
   });
 
   it("keeps the write-through entry when the post-check lookup fails (M2)", async () => {
@@ -873,6 +891,13 @@ describe("billing API: security review fixes (07c SM1, SM2, SL1, SL2, SL6)", () 
     ).toHaveLength(2);
     // Earliest by the reactor's ordinal, not by the signed `at`.
     expect(ok(await setup(t.db).workspace(ADMIN)).directory?.name).toBe("Acme");
+    const inspect = t.documents.inspectWorkspace.bind(t.documents);
+    t.documents.inspectWorkspace = (ref) =>
+      ref.workspaceId === forged.workspaceId
+        ? inspect(ref)
+        : Promise.reject(new Error("Cannot inspect the first workspace"));
+    expect(code(await t.workspace(ADMIN))).toBe("UNAVAILABLE");
+    expect(code(await t.command(OPERATOR, BOOTSTRAP))).toBe("UNAVAILABLE");
   });
 
   it("SM2: a query never writes, even when it sees a duplicate this process created", async () => {

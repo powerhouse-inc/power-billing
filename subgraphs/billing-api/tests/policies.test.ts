@@ -1354,6 +1354,19 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     ]);
   });
 
+  it("shows a request and cancellation between history reads on different replicas", async () => {
+    const t = await twoAdminsBothOn();
+    ok(await history(t));
+    const other = setup(t.db);
+    const id = await requestOff(other, ALL_ON);
+    ok(await cancelOff(other, id, BOB));
+    expect(
+      ok(await history(t))
+        .directoryHistory!.entries.slice(0, 2)
+        .map((e) => e.changes[0].kind),
+    ).toEqual(["policyOffCancelled", "policyOffRequested"]);
+  });
+
   it("records who asked, who declined, withdrew or confirmed, and when", async () => {
     const t = await twoAdminsBothOn();
     advance(1_000);

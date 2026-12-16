@@ -173,6 +173,35 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
     expect(findButton(mounted, "Changes")).toBeNull();
   });
 
+  it("cannot save stale roles after a background directory refresh", async () => {
+    const onCommit = vi.fn(() => Promise.resolve());
+    const render = (directory: Directory) => (
+      <AccessView directory={directory} me={ALICE} onCommit={onCommit} />
+    );
+    mounted = mountReact(render(makeDirectory()));
+    act(() =>
+      mounted!.container
+        .findOne((el) => el.getAttribute("aria-label") === "Edit Bob Finance")
+        ?.click(),
+    );
+    mounted.rerender(
+      render(
+        makeDirectory({
+          revision: 8,
+          members: makeDirectory().members.slice(0, 1),
+        }),
+      ),
+    );
+    await act(async () => {
+      findButton(mounted!, "Save changes")?.click();
+      await Promise.resolve();
+    });
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(mounted.container.textContent).toContain(
+      "Access changed while you were editing",
+    );
+  });
+
   it("locks all own role checkboxes when workspace.can lacks changeOwnRoles, while allowing display name edits and other members' roles", () => {
     mounted = mountReact(
       <AccessView

@@ -34,6 +34,8 @@ export interface DeviceAnchor {
 export interface DeviceAnchors {
   /** The indexes this device created for the account and still uses, oldest first. */
   list(account: AccountKey): DeviceAnchor[];
+  /** Active and retired device drives across all accounts are local only. */
+  isDeviceDrive(driveId: string): boolean;
   /** The indexes Reset retired: never read again, but their drives stay watched. */
   listRetired(account: AccountKey): DeviceAnchor[];
   /** Remembers an index this device just created and initialized. */
@@ -49,10 +51,15 @@ export interface DeviceAnchors {
   }): void;
 }
 
-export type AnchorStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+export type AnchorStorage = Pick<
+  Storage,
+  "getItem" | "setItem" | "removeItem" | "length" | "key"
+>;
+
+const DEVICE_PREFIX = "ph-billing:device-index:v1:";
 
 export function deviceAnchorKey(account: AccountKey): string {
-  return `ph-billing:device-index:v1:${account}`;
+  return DEVICE_PREFIX + account;
 }
 
 /** Device-wide, not per account: a host one account opened is an organization host for all. */
@@ -101,6 +108,17 @@ export function storageDeviceAnchors(storage: AnchorStorage): DeviceAnchors {
   const read = (account: AccountKey) =>
     parse(storage.getItem(deviceAnchorKey(account)));
   return {
+    isDeviceDrive(driveId) {
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (
+          key?.startsWith(DEVICE_PREFIX) &&
+          parse(storage.getItem(key)).some((a) => a.driveId === driveId)
+        )
+          return true;
+      }
+      return false;
+    },
     list: (account) =>
       read(account)
         .filter((entry) => !entry.retired)

@@ -105,6 +105,10 @@ export function finite(
   return n;
 }
 
+export function receiptAmount(value: unknown, field: string): number {
+  return finite(value, field, { min: Number.MIN_VALUE, max: 1e12 });
+}
+
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DATETIME =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
@@ -115,7 +119,9 @@ export function optionalDate(value: unknown, field: string): string | null {
   if (
     typeof value !== "string" ||
     !(DATE.test(value) || DATETIME.test(value)) ||
-    Number.isNaN(Date.parse(value))
+    Number.isNaN(Date.parse(value)) ||
+    new Date(value.slice(0, 10)).toISOString().slice(0, 10) !==
+      value.slice(0, 10)
   ) {
     invalid(field, `${field} must be a date (YYYY-MM-DD) or ISO datetime.`);
   }
@@ -678,10 +684,7 @@ export function parseCommand(value: unknown): Command {
         type,
         submissionId: submissionId(),
         paymentId: id(input.paymentId, "paymentId"),
-        amount: finite(input.amount, "amount", {
-          min: Number.MIN_VALUE,
-          max: 1e12,
-        }),
+        amount: receiptAmount(input.amount, "amount"),
       };
     case "payAgain":
       return { type, submissionId: submissionId() };

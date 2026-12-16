@@ -254,8 +254,18 @@ async function readRecord(
         indexDocumentIds: [],
         retiredDriveIds: read.retiredDriveIds,
       };
-    case "ok":
+    case "ok": {
+      const personal = read.record.personal;
+      if (personal && registry.isDeviceDrive(personal.driveId)) {
+        return {
+          kind: "refused",
+          reason:
+            "A device-only drafts drive cannot be a personal drive. Disconnect it in Settings.",
+          recovery: "settings",
+        };
+      }
       return read;
+    }
     case "refused":
       return read;
     default: {
@@ -297,7 +307,11 @@ function assessRecord({
       recovery: "none",
     };
   }
-  if (record.personal?.driveId === organizationDriveId) {
+  if (
+    record.personal &&
+    (record.personal.driveId === organizationDriveId ||
+      known.driveIds.includes(record.personal.driveId))
+  ) {
     return {
       kind: "refused",
       reason: PRIVATE_DRIVE_OPEN_REASON,
@@ -412,7 +426,8 @@ export function draftWriteProblem({
   known: KnownOrganizationHosts;
 }): string | null {
   if (remotes === null) return NO_LOCAL_REACTOR_REASON;
-  if (driveId === organizationDriveId) return PRIVATE_DRIVE_OPEN_REASON;
+  if (driveId === organizationDriveId || known.driveIds.includes(driveId))
+    return PRIVATE_DRIVE_OPEN_REASON;
   const organizationOrigins = organizationOriginsOf({
     remotes,
     organizationDriveId,
@@ -666,21 +681,26 @@ export async function connectPersonalDrive(
   if (verified.driveId === input.organizationDriveId) {
     throw new Error("The organization drive cannot be your personal drive.");
   }
+  const loaded = await readRecord(input.registry, input.account);
+  if (loaded.kind === "refused") throw new Error(loaded.reason);
+  const known = input.registry.organizationHosts();
+  if (known.driveIds.includes(verified.driveId)) {
+    throw new Error("An organization drive cannot be your personal drive.");
+  }
+  if (input.registry.isDeviceDrive(verified.driveId)) {
+    throw new Error("That drive is your device-only drafts drive.");
+  }
+  // Nothing may yield between checking the live channels and adding sync.
   const remotes = input.port.listRemotes();
   if (remotes === null) {
     throw new Error(
       "This Connect has no local reactor to sync a personal drive with.",
     );
   }
-  const loaded = await readRecord(input.registry, input.account);
-  if (loaded.kind === "refused") throw new Error(loaded.reason);
-  if (loaded.deviceDriveIds.includes(verified.driveId)) {
-    throw new Error("That drive is your device-only drafts drive.");
-  }
   const organizationOrigins = organizationOriginsOf({
     remotes,
     organizationDriveId: input.organizationDriveId,
-    known: input.registry.organizationHosts(),
+    known,
   });
   const endpoint = httpsOriginOf(verified.graphqlEndpoint);
   if (endpoint === null || endpoint !== comparableOrigin(verified.origin)) {
@@ -740,7 +760,8 @@ export async function disconnectPersonalDrive(input: {
   }
   if (
     personal.driveId !== input.organizationDriveId &&
-    !read.deviceDriveIds.includes(personal.driveId)
+    !input.registry.organizationHosts().driveIds.includes(personal.driveId) &&
+    !input.registry.isDeviceDrive(personal.driveId)
   ) {
     await input.port.removeRemote({
       driveId: personal.driveId,

@@ -133,7 +133,12 @@ export type InvoiceJobStatus = "queued" | "stored" | "failed";
  */
 export interface BillingDocuments {
   /** The trusted workspace of a canonical app drive id (design 07 A12). */
-  findWorkspace(appDriveId: string): Promise<WorkspaceLookup>;
+  findWorkspace(
+    appDriveId: string,
+    expectedSigners?: readonly string[],
+  ): Promise<WorkspaceLookup>;
+  /** Check even a locally bootstrapped workspace while the index catches up. */
+  inspectWorkspace(ref: WorkspaceRef): Promise<CandidateEvidence>;
 
   /**
    * Creates an organization's ledger drive and empty Billing Workspace
@@ -368,7 +373,7 @@ const ownerlessAndProtected = (protection: HostProtection | null) =>
 /** Accepts a K-indexed candidate only when its document agrees (A12 rule 4). */
 export function judgeCandidate(
   appDriveId: string,
-  candidate: WorkspaceCandidate,
+  candidate: Pick<WorkspaceCandidate, "retired" | "ledgerDriveId">,
   evidence: CandidateEvidence,
 ): CandidateVerdict {
   if (candidate.retired) return reject("retired in the index");
@@ -421,7 +426,7 @@ export async function selectWorkspace(
   inspect: (candidate: WorkspaceCandidate) => Promise<CandidateEvidence>,
 ): Promise<WorkspaceLookup> {
   if (!lookup.available) return { kind: "unavailable", reason: lookup.reason };
-  const accepted: WorkspaceRef[] = [];
+
   const rejected: string[] = [];
   let catchingUp = false;
   const ordered = [...lookup.candidates].sort(
@@ -433,19 +438,24 @@ export async function selectWorkspace(
     const evidence = candidate.retired
       ? ({ readable: false } as const)
       : await inspect(candidate).catch(() => ({ readable: false }) as const);
+    // A read failure is not proof that the earlier workspace is invalid.
+    if (!candidate.retired && !evidence.readable) {
+      return { kind: "unavailable", reason: "INDEX_CATCHING_UP" };
+    }
     const verdict = judgeCandidate(appDriveId, candidate, evidence);
     if (verdict.accept) {
-      accepted.push({
-        workspaceId: candidate.workspaceDocumentId,
-        ledgerDriveId: candidate.ledgerDriveId,
-      });
+      return {
+        kind: "found",
+        workspace: {
+          workspaceId: candidate.workspaceDocumentId,
+          ledgerDriveId: candidate.ledgerDriveId,
+        },
+      };
     } else {
       rejected.push(candidate.workspaceDocumentId);
       catchingUp ||= verdict.catchingUp;
     }
   }
-  const winner = accepted.at(0);
-  if (winner) return { kind: "found", workspace: winner };
   if (catchingUp) return { kind: "unavailable", reason: "INDEX_CATCHING_UP" };
   return { kind: "none", rejected };
 }
@@ -575,7 +585,7 @@ export type SwitchboardDocumentsDeps = {
   hostRead: () => Pick<
     IReactorReadClient,
     | "get"
-    | "getIncomingRelationships"
+    | "getIncomingRelationshipEdges"
     | "getOutgoingRelationshipEdges"
     | "getJobStatus"
   >;
@@ -638,48 +648,72 @@ export function createSwitchboardDocuments(
     read: ReturnType<SwitchboardDocumentsDeps["hostRead"]>,
     id: string,
   ): Promise<string[]> {
-    const page = await read.getIncomingRelationships(id, "child");
-    return page.results.map((document) => document.header.id);
+    // Any edge from a drive includes its target in that drive's sync collection.
+    // The only permitted incoming edge is a single child link from the ledger.
+    const page = await read.getIncomingRelationshipEdges(id);
+    if (
+      page.nextCursor ||
+      page.results.some((edge) => edge.relationshipType !== "child")
+    ) {
+      throw new Error("Unexpected billing drive relationship.");
+    }
+    return page.results.map((edge) => edge.sourceId);
   }
 
   return {
-    async findWorkspace(appDriveId) {
-      const permissions = permissionsOrThrow();
+    async findWorkspace(appDriveId, expectedSigners) {
+      permissionsOrThrow();
       const lookup = await BillingIndex.findWorkspaceCandidates(
         deps.relationalDb,
         appDriveId,
+        expectedSigners,
       );
+      return selectWorkspace(appDriveId, lookup, (candidate) =>
+        this.inspectWorkspace({
+          workspaceId: candidate.workspaceDocumentId,
+          ledgerDriveId: candidate.ledgerDriveId,
+        }),
+      );
+    },
+
+    async inspectWorkspace({ workspaceId: id, ledgerDriveId: ledgerId }) {
+      const permissions = permissionsOrThrow();
       const read = deps.hostRead();
-      return selectWorkspace(appDriveId, lookup, async (candidate) => {
-        const id = candidate.workspaceDocumentId;
-        const ledgerId = candidate.ledgerDriveId;
-        const [
-          document,
-          workspaceProtection,
-          ledgerProtection,
-          wsParents,
-          ledgerParents,
-          [workspaceGrants, ledgerGrants],
-        ] = await Promise.all([
-          read.get(id),
-          permissions?.getDocumentProtection(id) ?? null,
-          permissions?.getDocumentProtection(ledgerId) ?? null,
-          parentsOf(read, id),
-          parentsOf(read, ledgerId),
-          grantCounts(permissions, [id, ledgerId]),
-        ]);
-        return {
-          readable: true,
-          documentType: document.header.documentType,
-          organization: organizationOf(document),
-          workspaceProtection,
-          ledgerProtection,
-          workspaceParents: wsParents,
-          ledgerParents,
-          workspaceGrants,
-          ledgerGrants,
-        };
-      });
+      const [
+        document,
+        ledger,
+        workspaceProtection,
+        ledgerProtection,
+        wsParents,
+        ledgerParents,
+        [workspaceGrants, ledgerGrants],
+      ] = await Promise.all([
+        read.get(id),
+        read.get(ledgerId),
+        permissions?.getDocumentProtection(id) ?? null,
+        permissions?.getDocumentProtection(ledgerId) ?? null,
+        parentsOf(read, id),
+        parentsOf(read, ledgerId),
+        grantCounts(permissions, [id, ledgerId]),
+      ]);
+      if (
+        document.header.id !== id ||
+        ledger.header.id !== ledgerId ||
+        ledger.header.documentType !== DRIVE_DOCUMENT_TYPE
+      ) {
+        return { readable: false };
+      }
+      return {
+        readable: true,
+        documentType: document.header.documentType,
+        organization: organizationOf(document),
+        workspaceProtection,
+        ledgerProtection,
+        workspaceParents: wsParents,
+        ledgerParents,
+        workspaceGrants,
+        ledgerGrants,
+      };
     },
 
     async createLedger(_appDriveId, _orgName, request) {

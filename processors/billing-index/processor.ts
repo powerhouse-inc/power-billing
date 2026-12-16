@@ -207,13 +207,21 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
   static async findWorkspaceCandidates(
     db: IRelationalDb<any>,
     appDriveId: string,
+    expectedSigners?: readonly string[],
   ): Promise<WorkspaceCandidates> {
     const query = BillingIndex.query(NAMESPACE, db);
     try {
       const signers = (
         await query.selectFrom("billing_index_signer").select("did").execute()
       ).map((row) => row.did);
-      if (signers.length === 0) {
+      // A processor restart or key rotation can leave an older trust set in
+      // storage. Refuse the lookup until the API and processor agree.
+      if (
+        signers.length === 0 ||
+        (expectedSigners &&
+          (signers.length !== expectedSigners.length ||
+            signers.some((did) => !expectedSigners.includes(did))))
+      ) {
         return { available: false, reason: "SIGNER_MISSING" };
       }
       const rows = await query

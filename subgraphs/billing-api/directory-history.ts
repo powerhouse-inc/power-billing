@@ -326,6 +326,15 @@ export class DirectoryHistoryCache {
     entries: DirectoryHistoryEntry[],
   ): void {
     this.cached.delete(workspaceId);
+    // Asking and cancelling can leave an identical snapshot on any replica.
+    // Only reuse it when such a cycle is impossible without a revision change.
+    if (
+      !current.policyRequest &&
+      POLICY_NAMES.some((policy) => current.policies[policy]) &&
+      current.members.filter((m) => m.roles.includes("admin")).length >= 2
+    ) {
+      return;
+    }
     if (this.cached.size >= this.max) {
       const oldest = this.cached.keys().next().value;
       if (oldest !== undefined) this.cached.delete(oldest);

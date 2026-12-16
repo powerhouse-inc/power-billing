@@ -90,6 +90,8 @@ function adapter(
     requireProtection?: boolean;
     documents?: Map<string, PHDocument>;
     parents?: Map<string, string[]>;
+    extraLink?: boolean;
+    moreParents?: boolean;
     protection?: Map<
       string,
       { protected: boolean; ownerAddress: string | null }
@@ -248,11 +250,18 @@ function adapter(
             : {}),
         });
       },
-      getIncomingRelationships: (id: string) =>
+      getIncomingRelationshipEdges: (id: string, type?: string) =>
         Promise.resolve({
-          results: (options.parents?.get(id) ?? []).map((parent) => ({
-            header: { id: parent },
-          })),
+          results: [
+            ...(options.parents?.get(id) ?? []).map((sourceId) => ({
+              sourceId,
+              relationshipType: "child",
+            })),
+            ...(options.extraLink && !type && id === "ws-1"
+              ? [{ sourceId: APP_DRIVE, relationshipType: "reference" }]
+              : []),
+          ],
+          nextCursor: options.moreParents && id === "ws-1" ? "1" : undefined,
         }),
       getJobStatus: (id: string) =>
         Promise.resolve({
@@ -382,6 +391,7 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
       action,
     );
     return new Map<string, PHDocument>([
+      ["ledger-1", stubDocument("ledger-1", "powerhouse/document-drive")],
       [
         "ws-1",
         {
@@ -398,7 +408,14 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
       documents,
       parents: new Map([["ws-1", ["ledger-1"]]]),
     });
-    expect(await port.findWorkspace(APP_DRIVE)).toEqual({
+    const k = await testBillingSigner();
+    for (const expected of [["did:key:rotated"], [k.did, "did:key:previous"]]) {
+      expect(await port.findWorkspace(APP_DRIVE, expected)).toEqual({
+        kind: "unavailable",
+        reason: "SIGNER_MISSING",
+      });
+    }
+    expect(await port.findWorkspace(APP_DRIVE, [k.did])).toEqual({
       kind: "found",
       workspace: { workspaceId: "ws-1", ledgerDriveId: "ledger-1" },
     });
@@ -407,8 +424,8 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
         "host.get(ws-1)",
         "permissions.getDocumentProtection(ws-1)",
         "permissions.getDocumentProtection(ledger-1)",
-        "host.getIncomingRelationships(ws-1, child)",
-        "host.getIncomingRelationships(ledger-1, child)",
+        "host.getIncomingRelationshipEdges(ws-1)",
+        "host.getIncomingRelationshipEdges(ledger-1)",
         "permissions.loadPermissionSnapshots(…)",
       ]),
     );
@@ -461,6 +478,20 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
       kind: "none",
       rejected: ["ws-1"],
     });
+  });
+
+  it("rejects extra relationships, additional pages and a non-drive ledger", async () => {
+    const documents = await seed();
+    const parents = new Map([["ws-1", ["ledger-1"]]]);
+    for (const extra of [{ extraLink: true }, { moreParents: true }]) {
+      const { port } = adapter({ documents, parents, ...extra });
+      expect((await port.findWorkspace(APP_DRIVE)).kind).toBe("unavailable");
+    }
+    documents.set("ledger-1", stubDocument("ledger-1", "billing/workspace"));
+    expect(
+      (await adapter({ documents, parents }).port.findWorkspace(APP_DRIVE))
+        .kind,
+    ).toBe("unavailable");
   });
 
   it("answers UNAVAILABLE (catching up) when a candidate can't be read", async () => {

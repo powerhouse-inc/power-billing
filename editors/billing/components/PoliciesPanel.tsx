@@ -281,7 +281,9 @@ export function AdminPoliciesPanel({
   const [pendingOffPolicy, setPendingOffPolicy] = useState<PolicyName | null>(
     null,
   );
-  const [confirmingRequest, setConfirmingRequest] = useState(false);
+  const [confirmingRequest, setConfirmingRequest] = useState<string | null>(
+    null,
+  );
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [inlineRefusal, setInlineRefusal] = useState<{
@@ -395,7 +397,14 @@ export function AdminPoliciesPanel({
   }
 
   async function handleConfirmRequest() {
-    if (isBusy || !policyRequest || !onConfirmPolicyOff) return;
+    if (
+      isBusy ||
+      !policyRequest ||
+      confirmingRequest !== policyRequest.id ||
+      !canConfirmPolicyOff ||
+      !onConfirmPolicyOff
+    )
+      return;
     const names = formatPolicyNames(requestedPolicies);
     setBusyAction("confirm");
     setError("");
@@ -404,10 +413,10 @@ export function AdminPoliciesPanel({
 
     try {
       await onConfirmPolicyOff(policyRequest.id);
-      setConfirmingRequest(false);
+      setConfirmingRequest(null);
       setNotice(`Turned off ${names}.`);
     } catch (err) {
-      setConfirmingRequest(false);
+      setConfirmingRequest(null);
       setError(formatPolicyCommandError(err));
     } finally {
       await reloadWorkspaceSafely();
@@ -470,7 +479,7 @@ export function AdminPoliciesPanel({
           onRequestConfirm={() => {
             setError("");
             setNotice("");
-            setConfirmingRequest(true);
+            setConfirmingRequest(policyRequest.id);
           }}
           onCancelRequest={handleCancelRequest}
         />
@@ -587,13 +596,15 @@ export function AdminPoliciesPanel({
         />
       ) : null}
 
-      {confirmingRequest && policyRequest ? (
+      {policyRequest &&
+      confirmingRequest === policyRequest.id &&
+      canConfirmPolicyOff ? (
         <ConfirmPolicyOffDialog
           request={policyRequest}
           policiesToTurnOff={requestedPolicies}
           busy={busyAction === "confirm"}
           onConfirm={handleConfirmRequest}
-          onClose={() => setConfirmingRequest(false)}
+          onClose={() => setConfirmingRequest(null)}
         />
       ) : null}
     </div>

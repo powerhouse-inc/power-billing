@@ -30,6 +30,7 @@ import {
 } from "./directory-history.js";
 import {
   InvoiceJobFailed,
+  judgeCandidate,
   type ActionOutcome,
   type BillingDocuments,
   type BillingRequest,
@@ -60,6 +61,7 @@ import {
 import {
   evidence,
   invoiceSnapshot,
+  receiptAmount,
   parseCommand,
   type SanitizedInvoice,
 } from "./validation.js";
@@ -536,7 +538,10 @@ export function createBillingApi(
     } finally {
       clearTimeout(timer);
       release();
-      if (locks.get(key) === tail) locks.delete(key);
+      // A timed-out waiter may finish before the current holder.
+      void tail.then(() => {
+        if (locks.get(key) === tail) locks.delete(key);
+      });
     }
   }
 
@@ -710,9 +715,13 @@ export function createBillingApi(
   async function lookupWorkspaceRef(
     caller: Caller,
     request: BillingRequest,
-  ): Promise<WorkspaceRef | null> {
+  ): Promise<{ ref: WorkspaceRef; fromCache: boolean } | null> {
     const appDriveId = caller.driveId;
-    const lookup = await documents.findWorkspace(appDriveId);
+    // Persisted processor rows can outlive the process that loaded K.
+    const lookup = await documents.findWorkspace(
+      appDriveId,
+      (await granter()).managed,
+    );
     const cached = knownWorkspaces.get(appDriveId);
     // The entry covers processor lag only for a while after bootstrap (SL6).
     const lagging = !!cached && now().getTime() < cached.graceUntil;
@@ -731,10 +740,10 @@ export function createBillingApi(
             (await retireDuplicate(cached.ref, winner, caller.address, request))
           )
         ) {
-          return winner;
+          return { ref: winner, fromCache: false };
         }
         knownWorkspaces.set(appDriveId, { ref: winner, graceUntil: 0 });
-        return winner;
+        return { ref: winner, fromCache: false };
       }
       case "none":
         // Once the index has refused the entry, or the lag window is over
@@ -744,7 +753,7 @@ export function createBillingApi(
           lagging &&
           !lookup.rejected.includes(cached.ref.workspaceId)
         ) {
-          return cached.ref;
+          return { ref: cached.ref, fromCache: true };
         }
         knownWorkspaces.delete(appDriveId);
         return null;
@@ -758,7 +767,7 @@ export function createBillingApi(
             "The billing workspace index is catching up. Try again shortly.",
           );
         }
-        if (cached && lagging) return cached.ref;
+        if (cached && lagging) return { ref: cached.ref, fromCache: true };
         fail("UNAVAILABLE", "The billing workspace index is not ready yet.");
       }
     }
@@ -769,8 +778,9 @@ export function createBillingApi(
     request: BillingRequest,
   ): Promise<{ ref: WorkspaceRef; state: WorkspaceState } | null> {
     const appDriveId = caller.driveId;
-    const ref = await lookupWorkspaceRef(caller, request);
-    if (!ref) return null;
+    const lookup = await lookupWorkspaceRef(caller, request);
+    if (!lookup) return null;
+    const { ref, fromCache } = lookup;
     const state = await documents.readWorkspace(ref.workspaceId, request);
     const organization = state.organization;
     // The document must belong to this drive and ledger (07c review M4).
@@ -792,6 +802,14 @@ export function createBillingApi(
         knownWorkspaces.delete(appDriveId);
       }
       return null;
+    }
+    if (fromCache) {
+      const evidence = await documents.inspectWorkspace(ref);
+      if (
+        !judgeCandidate(appDriveId, { ...ref, retired: false }, evidence).accept
+      ) {
+        fail("UNAVAILABLE", "Billing cannot verify the new workspace yet.");
+      }
     }
     return { ref, state };
   }
@@ -979,10 +997,7 @@ export function createBillingApi(
             // The contributor confirms the full invoice total. A different amount
             // is a payment issue for finance, not a receipt.
             const total = invoice.totalPriceTaxIncl;
-            if (
-              Math.abs(command.amount - total) >
-              1e-9 * Math.max(1, Math.abs(total))
-            ) {
+            if (command.amount !== total) {
               fail(
                 "INVALID_INPUT",
                 `Confirm the invoice total (${total} ${invoice.currency}). If you received a different amount, tell finance.`,
@@ -1038,7 +1053,7 @@ export function createBillingApi(
       });
       // Refuse bad input before anything exists (07c review L2).
       dryRunBootstrap(bootstrapInput(caller.driveId));
-      await billingSigner();
+      const { managed } = await granter();
 
       const existing = await loadWorkspace(caller, request);
       if (existing) {
@@ -1074,7 +1089,7 @@ export function createBillingApi(
       // wins and ours retires (design D2).
       let indexed;
       try {
-        indexed = await documents.findWorkspace(caller.driveId);
+        indexed = await documents.findWorkspace(caller.driveId, managed);
       } catch (error) {
         options.onUnexpected?.(error);
         return;
@@ -2065,6 +2080,8 @@ export function createBillingApi(
     const expected = dryRunIssue(
       invoiceActions(invoice, chosen, now().toISOString().slice(0, 10)),
     );
+    // Check the model-computed total, not a client-supplied price.
+    receiptAmount(expected.totalPriceTaxIncl, "invoice.lineItems");
     const id = submissionRecordId(caller.address, command.submissionKey);
     const { ref } = loaded;
     await repairDue(caller, ref, loaded.state, request, id);
@@ -2637,7 +2654,8 @@ export function createBillingApi(
       if (!record.documentId || (ids !== null && !ids.includes(record.id))) {
         continue;
       }
-      const before = readersOf(state, record, lacking);
+      // Direct grants made before an app-drive revocation can still exist.
+      const before = readersOf(state, record);
       const later = findRecord(next.submissions, record.id);
       const after = later ? readersOf(next, later, lacking) : [];
       if (before.join(",") === after.join(",")) continue;
@@ -2983,7 +3001,7 @@ export function createBillingApi(
       );
     for (const appDriveId of drives) {
       try {
-        const lookup = await documents.findWorkspace(appDriveId);
+        const lookup = await documents.findWorkspace(appDriveId, by.managed);
         if (lookup.kind !== "found") continue;
         const ref = lookup.workspace;
         report.workspaces += 1;

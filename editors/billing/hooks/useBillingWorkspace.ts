@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ambientRenownTokenProvider,
   useSwitchboards,
@@ -64,7 +71,7 @@ interface LocateState {
 /**
  * Manages the authenticated organization Billing API connection for one (driveId, address).
  * - Derives the endpoint strictly from the Switchboard serving `driveId` (plus optional loopback dev override in config.ts).
- * - Scopes all state by `(driveId, address)` so drive/account switches never expose stale data.
+ * - Scopes all state by drive, address and endpoint so drive/account switches never expose stale data.
  */
 export function useBillingWorkspace({
   driveId,
@@ -81,21 +88,6 @@ export function useBillingWorkspace({
     url: null,
     done: false,
   });
-
-  const sessionKey = `${driveId}:${address?.toLowerCase() ?? ""}`;
-  const sessionKeyRef = useRef(sessionKey);
-  useEffect(() => {
-    sessionKeyRef.current = sessionKey;
-  }, [sessionKey]);
-
-  const [wsState, setWsState] = useState<ScopedWorkspaceState>({
-    sessionKey,
-    workspace: null,
-    error: null,
-    lastRefreshedAt: null,
-    loaded: false,
-  });
-  const [refreshing, setRefreshing] = useState(false);
 
   const syncedChannelUrl = useMemo(
     () => findSyncedChannelUrlForDrive(remotes, driveId),
@@ -151,99 +143,100 @@ export function useBillingWorkspace({
     });
   }, [endpointResolution]);
 
+  const sessionKey = JSON.stringify([
+    driveId,
+    address?.toLowerCase(),
+    endpointResolution.ok ? endpointResolution.url : null,
+  ]);
+  const session = useRef<{ key: string; signal: AbortSignal } | null>(null);
+  const sequence = useRef(0);
+  const applied = useRef(0);
+  useLayoutEffect(() => {
+    applied.current = ++sequence.current;
+    const controller = new AbortController();
+    session.current = { key: sessionKey, signal: controller.signal };
+    return () => {
+      session.current = null;
+      controller.abort();
+    };
+  }, [sessionKey]);
+
+  const [wsState, setWsState] = useState<ScopedWorkspaceState>({
+    sessionKey,
+    workspace: null,
+    error: null,
+    lastRefreshedAt: null,
+    loaded: false,
+  });
+  const [refreshing, setRefreshing] = useState(false);
+
   const requestsInFlightRef = useRef(0);
   const lastAutoRefreshAtRef = useRef(0);
 
+  // The token provider is ambient. A wallet change can reach it before
+  // Connect re-renders the editor. Never display that other account's reply.
+  const applyWorkspace = useCallback(
+    (
+      order: number,
+      workspace: Workspace | null,
+      error: BillingError | null,
+    ) => {
+      if (
+        !error &&
+        (!workspace ||
+          workspace.driveId !== driveId ||
+          workspace.me.address.toLowerCase() !== address?.toLowerCase())
+      ) {
+        error = {
+          code: "UNAUTHENTICATED",
+          message: "Account or drive changed. Sign in again.",
+        };
+        workspace = null;
+      }
+      applied.current = order;
+      const refreshedAt = workspace ? new Date().toISOString() : null;
+      const clear = error && shouldClearWorkspaceOnError(error.code, "fetch");
+      setWsState((prev) => {
+        const keep = !clear && prev.sessionKey === sessionKey;
+        return {
+          sessionKey,
+          workspace: workspace ?? (keep ? prev.workspace : null),
+          error,
+          lastRefreshedAt: refreshedAt ?? (keep ? prev.lastRefreshedAt : null),
+          loaded: true,
+        };
+      });
+      return error;
+    },
+    [address, driveId, sessionKey],
+  );
+
   const fetchAndApply = useCallback(
     async (signal?: AbortSignal) => {
-      const requestSession = sessionKey;
-      if (!address || !client) return;
-
+      const active = session.current;
+      if (!address || !client || active?.key !== sessionKey) return;
+      const order = ++sequence.current;
       const result = await client.fetchWorkspace(driveId, signal);
-      if (signal?.aborted || sessionKeyRef.current !== requestSession) {
+      if (signal?.aborted || active.signal.aborted || order < applied.current)
         return;
-      }
-
-      if (result.ok) {
-        setWsState({
-          sessionKey: requestSession,
-          workspace: result.data,
-          error: null,
-          lastRefreshedAt: new Date().toISOString(),
-          loaded: true,
-        });
-      } else {
-        const shouldClear = shouldClearWorkspaceOnError(
-          result.error.code,
-          "fetch",
-        );
-        setWsState((prev) => ({
-          sessionKey: requestSession,
-          workspace:
-            shouldClear || prev.sessionKey !== requestSession
-              ? null
-              : prev.workspace,
-          error: result.error,
-          lastRefreshedAt:
-            shouldClear || prev.sessionKey !== requestSession
-              ? null
-              : prev.lastRefreshedAt,
-          loaded: true,
-        }));
-      }
+      applyWorkspace(
+        order,
+        result.ok ? result.data : null,
+        result.ok ? null : result.error,
+      );
     },
-    [address, client, driveId, sessionKey],
+    [address, client, driveId, sessionKey, applyWorkspace],
   );
 
   useEffect(() => {
     if (locating || !address || !client) return;
     const controller = new AbortController();
-    const requestSession = sessionKey;
-
     requestsInFlightRef.current += 1;
-    void client
-      .fetchWorkspace(driveId, controller.signal)
-      .then((result) => {
-        if (
-          controller.signal.aborted ||
-          sessionKeyRef.current !== requestSession
-        ) {
-          return;
-        }
-        if (result.ok) {
-          setWsState({
-            sessionKey: requestSession,
-            workspace: result.data,
-            error: null,
-            lastRefreshedAt: new Date().toISOString(),
-            loaded: true,
-          });
-        } else {
-          const shouldClear = shouldClearWorkspaceOnError(
-            result.error.code,
-            "fetch",
-          );
-          setWsState((prev) => ({
-            sessionKey: requestSession,
-            workspace:
-              shouldClear || prev.sessionKey !== requestSession
-                ? null
-                : prev.workspace,
-            error: result.error,
-            lastRefreshedAt:
-              shouldClear || prev.sessionKey !== requestSession
-                ? null
-                : prev.lastRefreshedAt,
-            loaded: true,
-          }));
-        }
-      })
-      .finally(() => {
-        requestsInFlightRef.current -= 1;
-      });
-
+    void fetchAndApply(controller.signal).finally(() => {
+      requestsInFlightRef.current -= 1;
+    });
     return () => controller.abort();
-  }, [locating, address, client, driveId, sessionKey]);
+  }, [locating, address, client, fetchAndApply]);
 
   const refresh = useCallback(async () => {
     if (locating) return;
@@ -259,9 +252,7 @@ export function useBillingWorkspace({
 
   const runCommand = useCallback(
     async (command: Command): Promise<BillingResult<CommandOutput>> => {
-      const requestSession = sessionKeyRef.current;
-
-      if (!address) {
+      if (!address || session.current?.key !== sessionKey) {
         return {
           ok: false,
           error: {
@@ -284,14 +275,16 @@ export function useBillingWorkspace({
       }
 
       requestsInFlightRef.current += 1;
+      const order = ++sequence.current;
+      const { signal } = session.current;
       const result = await (async () => {
         try {
-          return await client.executeCommand(driveId, command);
+          return await client.executeCommand(driveId, command, signal);
         } finally {
           requestsInFlightRef.current -= 1;
         }
       })();
-      if (sessionKeyRef.current !== requestSession) {
+      if (signal.aborted) {
         return {
           ok: false,
           error: {
@@ -301,23 +294,26 @@ export function useBillingWorkspace({
         };
       }
 
+      if (order < applied.current) {
+        // A later read could have started before this mutation committed.
+        // Re-read without returning an obsolete snapshot to the detail view.
+        void fetchAndApply();
+        return {
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message:
+              "Workspace changed. Check the latest state before retrying.",
+          },
+        };
+      }
       if (result.ok) {
-        setWsState({
-          sessionKey: requestSession,
-          workspace: result.data.workspace,
-          error: null,
-          lastRefreshedAt: new Date().toISOString(),
-          loaded: true,
-        });
+        const error = applyWorkspace(order, result.data.workspace, null);
+        if (error) return { ok: false, error };
       } else if (shouldClearWorkspaceOnError(result.error.code, "command")) {
-        setWsState({
-          sessionKey: requestSession,
-          workspace: null,
-          error: result.error,
-          lastRefreshedAt: null,
-          loaded: true,
-        });
+        applyWorkspace(order, null, result.error);
       } else if (
+        result.error.code === "FORBIDDEN" ||
         result.error.code === "STALE_REVISION" ||
         result.error.code === "ALREADY_CONFIGURED" ||
         result.error.code === "INVALID_STATE" ||
@@ -328,7 +324,15 @@ export function useBillingWorkspace({
 
       return result;
     },
-    [address, client, driveId, endpointResolution, fetchAndApply],
+    [
+      address,
+      client,
+      driveId,
+      endpointResolution,
+      fetchAndApply,
+      sessionKey,
+      applyWorkspace,
+    ],
   );
 
   const refreshRef = useRef(refresh);

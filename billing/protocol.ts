@@ -468,7 +468,7 @@ export type Workspace = {
   organization: { name: string; active: boolean } | null;
   /** Full directory: administrators only, null for everyone else. */
   directory: Directory | null;
-  /** Caller's own submissions (contributor role), newest first. */
+  /** Caller's own submissions (including after loss of the contributor role), newest first. */
   mine: SubmissionSummary[];
   /** `ISSUED` submissions of other members (reviewer role). */
   review: SubmissionSummary[];

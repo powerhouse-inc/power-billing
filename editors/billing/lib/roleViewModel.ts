@@ -81,8 +81,16 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
   const isMember = roles.length > 0;
   const isFormerMember = !isMember && Boolean(workspace.me.former);
   const hasFinanceAccess = isReviewer || isPayments;
-  const hasOwnSubmissions = workspace.mine.length > 0;
-  const canViewInvoices = isContributor || hasFinanceAccess || isFormerMember;
+  const hasOwnSubmissions = workspace.mine.some(
+    (s) =>
+      s.contributor.address.toLowerCase() ===
+      workspace.me.address.toLowerCase(),
+  );
+  const canViewInvoices =
+    isContributor ||
+    hasFinanceAccess ||
+    isFormerMember ||
+    (isAdmin && hasOwnSubmissions);
 
   let mode: WorkspaceScreenMode;
   if (workspace.phase === "unconfigured") {
@@ -107,7 +115,7 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
         title: hasFinanceAccess ? "My workspace" : undefined,
         items: ["My invoices", "Drafts", "Outstanding", "Receipts"],
       });
-    } else if (hasFinanceAccess && hasOwnSubmissions) {
+    } else if (hasOwnSubmissions) {
       navSections.push({
         title: "My workspace",
         items: ["My invoices"],
@@ -400,7 +408,7 @@ export function formatDraftLocation(
 
 /**
  * Build all register collections and sidebar counts strictly respecting the user's roles.
- * Admin-only users get zero invoice entries.
+ * Administrators without other roles see only their own submissions.
  * Former members get strictly their own submitted invoices only (no drafts, no finance queues).
  */
 export function buildWorkspaceCollections(params: {
@@ -429,7 +437,7 @@ export function buildWorkspaceCollections(params: {
     (viewModel?.isFormerMember ? "" : "Organization");
   const normalizedAddress = address.toLowerCase();
 
-  // Admin-only in active mode sees NO invoices at all
+  // An admin role alone grants no access.
   if (viewModel && viewModel.mode === "active" && !viewModel.canViewInvoices) {
     return {
       contributorEntries: [],
@@ -490,8 +498,7 @@ export function buildWorkspaceCollections(params: {
   const includeMineSubmissions =
     Boolean(workspace) &&
     (Boolean(viewModel?.isContributor) ||
-      (Boolean(viewModel?.hasFinanceAccess) &&
-        (workspace?.mine.length ?? 0) > 0));
+      (viewModel?.mode === "active" && viewModel.canViewInvoices));
 
   const mineEntries: SubmissionBillingEntry[] =
     workspace && includeMineSubmissions

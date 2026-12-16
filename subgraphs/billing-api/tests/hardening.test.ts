@@ -20,9 +20,16 @@ const wallet = (w: Record<string, unknown>) => ({
   },
 });
 
-async function paid() {
+async function paid(total = 5000) {
   const t = await activeTeam();
-  const id = ok(await t.command(ALICE, submitCommand())).submission!.id;
+  const id = ok(
+    await t.command(
+      ALICE,
+      submitCommand("draft:1", {
+        lineItems: [lineItem({ quantity: 1, unitPriceTaxExcl: total })],
+      }),
+    ),
+  ).submission!.id;
   ok(await t.command(REVIEWER, { type: "accept", submissionId: id }));
   const paymentId = ok(
     await t.command(PAYER, {
@@ -76,6 +83,48 @@ describe("review A fixes", () => {
       ),
     );
     expect(bidi.submission!.invoice.lineItems[0].description).toBe("Fee 0005");
+  });
+
+  it("rejects a shortfall even at the largest supported total", async () => {
+    const t = await paid(1e12);
+    const receipt = {
+      type: "confirmReceipt",
+      submissionId: t.id,
+      paymentId: t.paymentId,
+    };
+    expect(
+      code(await t.command(ALICE, { ...receipt, amount: 1e12 - 100 })),
+    ).toBe("INVALID_INPUT");
+    ok(await t.command(ALICE, { ...receipt, amount: 1e12 }));
+  });
+
+  it("refuses totals outside the receipt range before reserving the number", async () => {
+    const t = await activeTeam();
+    for (const quantity of [1, 2]) {
+      const lineItems = [
+        lineItem({ quantity, unitPriceTaxExcl: quantity === 1 ? 0 : 1e12 }),
+      ];
+      expect(
+        await t.command(ALICE, submitCommand("draft:1", { lineItems })),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_INPUT", field: "invoice.lineItems" },
+      });
+    }
+    ok(await t.command(ALICE, submitCommand("draft:1")));
+  });
+
+  it("validates the calendar day before timezone conversion", async () => {
+    const t = await activeTeam();
+    const submissionId = ok(await t.command(ALICE, submitCommand())).submission!
+      .id;
+    const accept = (payAfter: string) =>
+      t.command(REVIEWER, { type: "accept", submissionId, payAfter });
+    expect(await accept("2027-02-29")).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "payAfter" },
+    });
+    ok(await accept("2028-02-29T23:30:00-03:00"));
   });
 
   it("P4: receipt must confirm the invoice total", async () => {
