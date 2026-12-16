@@ -619,6 +619,22 @@ async function headerOf(
   return { status: header.status };
 }
 
+type WriteReceipt = Awaited<
+  Awaited<ReturnType<IReactorWriteClient["execute"]>>["readable"]
+>;
+
+/**
+ * What `execute` reads of a write handle: the job id, and the job once its
+ * operations are readable. The host's write client returns more; the
+ * background repair's processor dispatch (ADR 0018) returns this.
+ */
+export type ExecuteHandle = {
+  readonly jobId: string;
+  readonly readable: Promise<{
+    readonly job: Pick<WriteReceipt["job"], "result">;
+  }>;
+};
+
 export type SwitchboardDocumentsDeps = {
   relationalDb: IRelationalDb;
   getPermissionService: () => PermissionService | undefined;
@@ -637,7 +653,9 @@ export type SwitchboardDocumentsDeps = {
     >;
     readonly write: {
       create: IReactorWriteClient["create"];
-      execute: IReactorWriteClient["execute"];
+      execute: (
+        ...args: Parameters<IReactorWriteClient["execute"]>
+      ) => Promise<ExecuteHandle>;
       readonly drives: Pick<IReactorWriteClient["drives"], "addFile">;
     };
   };

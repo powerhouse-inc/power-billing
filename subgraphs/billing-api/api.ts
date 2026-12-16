@@ -425,7 +425,8 @@ export type BillingApiOptions = {
   managedGranters?: () => Promise<readonly string[]>;
   /**
    * Records repaired before one command at most (default 5, oldest first);
-   * the rest wait for the next command (07e review M4).
+   * the rest wait for the next command (07e review M4). The background
+   * repair takes as many per workspace per sweep (ADR 0018).
    */
   repairsPerCommand?: number;
   /**
@@ -488,6 +489,14 @@ const isIndexNotReady = (error: unknown) =>
  */
 const workspaceUnsafe = (detail: string) =>
   `Billing stopped: this drive's billing workspace failed its safety check (${detail}). This will not fix itself. Ask the operator to follow "Workspace failed its safety check" in BILLING-OPERATOR.md.`;
+
+/** What the sweep found due and repaired in one workspace (ADR 0018). */
+export type WorkspaceRepairs = {
+  appDriveId: string;
+  workspaceId: string;
+  due: number;
+  repaired: number;
+};
 
 /**
  * `canWrite`: the request is a mutation. Query-bound host clients refuse
@@ -3132,6 +3141,24 @@ export function createBillingApi(
     except: string | null = null,
   ): Promise<WorkspaceState> {
     if (!caller.canWrite || !viewerOf(caller, state).member) return state;
+    return (await repairRecords(() => caller, ref, state, request, except))
+      .state;
+  }
+
+  /**
+   * The repair `repairDue` runs (07e), for any `actorOf`: the member whose
+   * command triggered it, or, in the background sweep of an idle
+   * organization (ADR 0018), the member who started each step. Returns the
+   * workspace afterwards and the ids of the records a repair changed.
+   * Never throws.
+   */
+  async function repairRecords(
+    actorOf: (record: SubmissionRecord) => Caller,
+    ref: WorkspaceRef,
+    state: WorkspaceState,
+    request: BillingRequest,
+    except: string | null = null,
+  ): Promise<{ state: WorkspaceState; repaired: string[] }> {
     const flagged = driftFlags.get(ref.workspaceId);
     const since = (s: SubmissionRecord) =>
       Date.parse(s.pending?.at ?? s.updatedAt);
@@ -3147,11 +3174,12 @@ export function createBillingApi(
       )
       .sort((a, b) => since(a) - since(b))
       .slice(0, Math.max(0, options.repairsPerCommand ?? 5));
-    if (due.length === 0) return state;
+    if (due.length === 0) return { state, repaired: [] };
     const published: string[] = [];
     const backoffMs = options.repairBackoffMs ?? 600_000;
     for (const record of due) {
       flagged?.delete(record.id);
+      const caller = actorOf(record);
       try {
         if (record.phase === "PUBLISHING") {
           const outcome = await repairPublishing(
@@ -3208,11 +3236,35 @@ export function createBillingApi(
       // A claim repair published gains its readers (ABANDON leaves none).
       const chains = new Set(published.flatMap((id) => chainIds(fresh, id)));
       if (chains.size > 0) await syncReaders(ref, [...chains], request);
-      return fresh;
+      // Repaired: the record is no longer as the repair found it.
+      const repaired = due
+        .filter(
+          (record) =>
+            stableJson(findRecord(fresh.submissions, record.id)) !==
+            stableJson(record),
+        )
+        .map((record) => record.id);
+      return { state: fresh, repaired };
     } catch (error) {
       options.onUnexpected?.(error);
-      return state;
+      return { state, repaired: [] };
     }
+  }
+
+  /**
+   * The member who started a record's interrupted step, as the actor of its
+   * background repair (ADR 0018): the decision's own actor for a decision
+   * in flight or a failed one, else the contributor of a publishing claim.
+   * Only the repair operation names them; it decides nothing for them.
+   */
+  function startedBy(appDriveId: string, record: SubmissionRecord): Caller {
+    return {
+      address:
+        record.pending?.actor ?? record.failed?.actor ?? record.contributor,
+      driveId: appDriveId,
+      hostAdmin: false,
+      canWrite: true,
+    };
   }
 
   /** The readers of every version in `id`'s correction chain (07e), from a fresh read. */
@@ -3250,26 +3302,42 @@ export function createBillingApi(
 
   type SweepReport = Omit<ReaderTotals, "removalErrors"> & {
     workspaces: number;
-    /** Records the next command on their workspace repairs (07d comment items 1-3). */
+    /** Records with an interrupted step this sweep found (07d comment items 1-3). */
     due: number;
+    /** Of those, records the sweep's own repair changed (ADR 0018). */
+    repaired: number;
     /** Checks left for the next sweep by `sweepBudget` (07e review M4). */
     deferred: number;
+    /** `due` and `repaired` for each workspace where either is not zero. */
+    repairs: WorkspaceRepairs[];
   };
 
   /**
    * The background sweep (design 07 D4 "once in onSetup", D7; 07e). Runs
-   * outside any request, as the host: it reads documents and writes only
-   * host permission rows, because a subgraph has no document write client
-   * there (06-subgraphs/03 "Share code between resolvers and setup"; 07e fix
-   * pass M6). For each trusted workspace it makes every record's readers
-   * match, strips billing-api rows from ledger documents no record references
-   * (orphans) and from the ledger and workspace, and flags records whose last
-   * decision FAILED but whose invoice moved after all, for the next command
-   * on that workspace, which writes the repair. Bounded by `sweepBudget`;
+   * outside any request, as the host. A subgraph has no document write
+   * client there (06-subgraphs/03 "Share code between resolvers and setup";
+   * 07e fix pass M6), so it writes documents only through `repair`, the
+   * processor's dispatch (ADR 0018). For each trusted workspace it makes
+   * every record's readers match, strips billing-api rows from ledger
+   * documents no record references (orphans) and from the ledger and
+   * workspace, and flags records whose last decision FAILED but whose
+   * invoice moved after all. With `repair` it then repairs the records it
+   * found due, as the next command on that workspace would; without it they
+   * wait for that command. Bounded by `sweepBudget`;
    * documents checked within `sweepRecheckMs` with the same readers are
    * skipped (07e review M4).
    */
-  async function sweep(): Promise<SweepReport> {
+  async function sweep(
+    sweepOptions: {
+      /**
+       * A request whose clients can write documents outside any caller's
+       * command: the Switchboard's processor dispatch (ADR 0018). With it,
+       * the sweep also repairs every record it finds due, as `repairDue`
+       * would before a member's command; without it, it only reports them.
+       */
+      repair?: BillingRequest;
+    } = {},
+  ): Promise<SweepReport> {
     const request: BillingRequest = {};
     const pass: SweepPass = {
       budget: Math.max(0, options.sweepBudget ?? 500),
@@ -3285,7 +3353,9 @@ export function createBillingApi(
       legacy: 0,
       errors: 0,
       notEmpty: 0,
+      repaired: 0,
       deferred: 0,
+      repairs: [],
     };
     const add = (totals: ReaderTotals) => {
       report.documents += totals.documents;
@@ -3389,12 +3459,13 @@ export function createBillingApi(
         // job apply afterwards (07e review H1), so only those are read; a
         // held one whose jobs can no longer apply is flagged too (14 V1).
         const flags = driftFlags.get(ref.workspaceId) ?? new Set<string>();
+        let due = 0;
         for (const record of state.submissions) {
           if (
             (record.pending != null && isStale(record.pending.at)) ||
             (record.phase === "PUBLISHING" && isStale(record.updatedAt))
           ) {
-            report.due += 1;
+            due += 1;
             continue;
           }
           const late = record.failed;
@@ -3445,9 +3516,46 @@ export function createBillingApi(
             report.errors += 1;
           }
         }
-        report.due += flags.size;
+        due += flags.size;
         if (flags.size > 0) driftFlags.set(ref.workspaceId, flags);
         else driftFlags.delete(ref.workspaceId);
+        report.due += due;
+        let repaired = 0;
+        if (due > 0 && sweepOptions.repair) {
+          // ADR 0018: an idle organization is repaired here, as a member's
+          // command would repair it, holding the drive as the sweep does
+          // (ticket 23) so no access change runs between its steps.
+          const write = sweepOptions.repair;
+          const found = state;
+          try {
+            repaired = (
+              await withDriveLock(
+                appDriveId,
+                () =>
+                  repairRecords(
+                    (record) => startedBy(appDriveId, record),
+                    ref,
+                    found,
+                    write,
+                  ),
+                "sweep",
+              )
+            ).repaired.length;
+          } catch (error) {
+            // The drive stayed busy past the lock timeout: the next sweep.
+            options.onUnexpected?.(error);
+            report.errors += 1;
+          }
+          report.repaired += repaired;
+        }
+        if (due > 0 || repaired > 0) {
+          report.repairs.push({
+            appDriveId,
+            workspaceId: ref.workspaceId,
+            due,
+            repaired,
+          });
+        }
       } catch (error) {
         options.onUnexpected?.(error);
         report.errors += 1;

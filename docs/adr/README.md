@@ -19,3 +19,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0015. The Agent is a local, read-only helper in v1](0015-the-agent-is-a-local-helper-in-v1.md)
 - [0016. A contributor keeps one private profile in the private workspace](0016-my-profile-in-the-private-workspace.md)
 - [0017. Payment operators keep read access to the invoices they paid](0017-payment-operators-keep-what-they-paid.md)
+- [0018. The background sweep repairs interrupted steps in idle organizations](0018-repairing-idle-organizations.md)
