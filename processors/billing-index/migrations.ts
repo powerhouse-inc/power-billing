@@ -69,11 +69,42 @@ export async function up(db: IRelationalDb<any>): Promise<void> {
     .ifNotExists()
     .execute();
 
-  // ADR 0019: the last ordinal each earlier billing key anchored.
+  // ADR 0019, security review 31: the operator's rotation record. A row:
+  // the did stopped being the current key, and anchors nothing above
+  // cutoff_ordinal (null: no cutoff recorded, so nothing). Written from
+  // configuration only, never raised or deleted; clear() keeps it.
   await db.schema
     .createTable("billing_index_signer_cutoff")
     .addColumn("did", "varchar(512)", (col) => col.primaryKey())
-    .addColumn("cutoff_ordinal", "bigint", (col) => col.notNull())
+    .addColumn("cutoff_ordinal", "bigint")
+    .ifNotExists()
+    .execute();
+  // Ticket 31's unreleased version required a cutoff.
+  await db.schema
+    .alterTable("billing_index_signer_cutoff")
+    .alterColumn("cutoff_ordinal", (col) => col.dropNotNull())
+    .execute();
+
+  // ADR 0019: a rotated-out key made current again. It anchors rows above
+  // from_ordinal, up to until_ordinal once it is rotated out again (null
+  // while it is current). Rows between its cutoff and from never count.
+  await db.schema
+    .createTable("billing_index_signer_reinstated")
+    .addColumn("did", "varchar(512)", (col) => col.notNull())
+    .addColumn("from_ordinal", "bigint", (col) => col.notNull())
+    .addColumn("until_ordinal", "bigint")
+    .addPrimaryKeyConstraint("billing_index_signer_reinstated_pk", [
+      "did",
+      "from_ordinal",
+    ])
+    .ifNotExists()
+    .execute();
+
+  // ADR 0019: the current billing key, one row. Lookups refuse unless it is
+  // one of the trusted dids and was not rotated out.
+  await db.schema
+    .createTable("billing_index_signer_current")
+    .addColumn("did", "varchar(512)", (col) => col.primaryKey())
     .ifNotExists()
     .execute();
 
@@ -87,6 +118,14 @@ export async function up(db: IRelationalDb<any>): Promise<void> {
 
 export async function down(db: IRelationalDb<any>): Promise<void> {
   await db.schema.dropTable("billing_index_host_key").ifExists().execute();
+  await db.schema
+    .dropTable("billing_index_signer_current")
+    .ifExists()
+    .execute();
+  await db.schema
+    .dropTable("billing_index_signer_reinstated")
+    .ifExists()
+    .execute();
   await db.schema.dropTable("billing_index_signer_cutoff").ifExists().execute();
   await db.schema.dropTable("billing_reanchors").ifExists().execute();
   await db.schema.dropTable("billing_index_signer").ifExists().execute();

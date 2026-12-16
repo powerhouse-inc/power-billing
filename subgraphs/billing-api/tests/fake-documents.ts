@@ -489,7 +489,10 @@ export function createFakeBillingDocuments(
     return outcomes;
   }
 
-  async function findWorkspace(appDriveId: string, _e?: unknown, options?: any) {
+  async function findWorkspace(
+    appDriveId: string,
+    _expectedSigners?: readonly string[],
+  ) {
     if (!fake.indexReady) {
       return {
         kind: "unavailable",
@@ -499,7 +502,7 @@ export function createFakeBillingDocuments(
     await index();
     return selectWorkspace(
       appDriveId,
-      await BillingIndex.findWorkspaceCandidates(relationalDb, appDriveId, undefined, options),
+      await BillingIndex.findWorkspaceCandidates(relationalDb, appDriveId),
       (candidate) =>
         fake.inspectWorkspace({
           workspaceId: candidate.workspaceDocumentId,
@@ -637,6 +640,10 @@ export function createFakeBillingDocuments(
     async anchoredBy(workspaceId, did) {
       await index();
       return BillingIndex.anchoredBy(relationalDb, workspaceId, did);
+    },
+    async bootstrapsOf(workspaceId) {
+      await index();
+      return BillingIndex.bootstrapsOf(relationalDb, workspaceId);
     },
     inspectWorkspace({ workspaceId: id, ledgerDriveId }) {
       const record = hosts.get(id);

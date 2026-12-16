@@ -11,14 +11,39 @@ export interface BillingIndexSignerTable {
 }
 
 /**
- * ADR 0019: a did that stopped being the current billing key, with the last
- * ordinal it anchored by then. Its BOOTSTRAP and REANCHOR_WORKSPACE rows
- * above that ordinal anchor nothing. Kept after the did is dropped, so
- * listing it again reopens nothing; removed when it becomes current again.
+ * ADR 0019, security review 31: a did that stopped being the current
+ * billing key, with the cutoff the operator recorded for it: the last
+ * operation-index ordinal it anchors. Its BOOTSTRAP and REANCHOR_WORKSPACE
+ * rows above that ordinal anchor nothing (outside a reinstatement). Null: no
+ * cutoff recorded, so nothing. Never raised or deleted by code.
  */
 export interface BillingIndexSignerCutoffTable {
   did: string;
-  cutoff_ordinal: ColumnType<string | number | bigint, number, number>;
+  cutoff_ordinal: ColumnType<
+    string | number | bigint | null,
+    number | null,
+    number | null
+  >;
+}
+
+/**
+ * ADR 0019: a rotated-out key the operator made current again
+ * (`BILLING_SIGNER_REINSTATE`). It anchors rows in (from, until]; `until` is
+ * null while it is current, and set when it is rotated out again.
+ */
+export interface BillingIndexSignerReinstatedTable {
+  did: string;
+  from_ordinal: ColumnType<string | number | bigint, number, number>;
+  until_ordinal: ColumnType<
+    string | number | bigint | null,
+    number | null | undefined,
+    number | null
+  >;
+}
+
+/** ADR 0019: the current billing key, as the last good configuration set it. */
+export interface BillingIndexSignerCurrentTable {
+  did: string;
 }
 
 /** The Switchboard host key's did, as the processor host reports it. */
@@ -70,7 +95,9 @@ export interface DB {
   billing_candidates: BillingCandidatesTable;
   billing_index_host_key: BillingIndexHostKeyTable;
   billing_index_signer: BillingIndexSignerTable;
+  billing_index_signer_current: BillingIndexSignerCurrentTable;
   billing_index_signer_cutoff: BillingIndexSignerCutoffTable;
+  billing_index_signer_reinstated: BillingIndexSignerReinstatedTable;
   billing_reanchors: BillingReanchorsTable;
   billing_retirements: BillingRetirementsTable;
 }

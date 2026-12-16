@@ -64,7 +64,7 @@ const COMMAND_DESCRIPTIONS: Record<CommandType, string> = {
   cancelPolicyOff:
     "Administrator: withdraws or declines the open request to turn policies off.",
   reanchorWorkspace:
-    "Listed host operator: anchors the organization to the current billing key, so an earlier key can be dropped (ADR 0019).",
+    "Listed host operator: anchors the organization's trusted workspace, confirmed by its id, to the current billing key, so an earlier key can be dropped (ADR 0019).",
 };
 
 /**

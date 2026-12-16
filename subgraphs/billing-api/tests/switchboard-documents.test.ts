@@ -427,6 +427,9 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
     // ADR 0019: the re-anchor check reads the same index.
     expect(await port.anchoredBy("ws-1", k.did)).toBe(true);
     expect(await port.anchoredBy("ws-1", "did:key:previous")).toBe(false);
+    const bootstraps = await port.bootstrapsOf("ws-1");
+    expect(bootstraps.map((row) => row.signerDid)).toEqual([k.did]);
+    expect(Number.isSafeInteger(bootstraps[0].ordinal)).toBe(true);
     expect(calls).toEqual(
       expect.arrayContaining([
         "host.get(ws-1)",

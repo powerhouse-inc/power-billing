@@ -360,7 +360,7 @@ export const COMMAND_INPUT_SHAPES: Record<CommandType, InputShape> = {
   },
   confirmPolicyOff: { requestId: true },
   cancelPolicyOff: { requestId: true },
-  reanchorWorkspace: { name: true },
+  reanchorWorkspace: { name: true, workspaceId: true },
 };
 
 /** `value` with only the fields `shape` declares (lists item by item). */
@@ -1087,12 +1087,16 @@ export type Command =
    * Added 2026-12-16 (ADR 0019). Listed host operator only. Anchors the
    * drive's organization to the current billing key with a re-anchor signed
    * by that key, so an earlier key can be dropped from
-   * `BILLING_SIGNER_PREVIOUS_DIDS`. `name` must be the organization's name,
-   * as a confirmation (`INVALID_INPUT` on `name` otherwise). Changes nothing
-   * when the workspace is already anchored to the current key.
-   * `INVALID_STATE` when the drive has no organization.
+   * `BILLING_SIGNER_PREVIOUS_DIDS`. Only the workspace Billing already
+   * trusts for the drive. `workspaceId` must be that workspace's id: without
+   * it, or with another, nothing is written and `INVALID_INPUT` on
+   * `workspaceId` names the trusted workspace with the signer and ordinal of
+   * its BOOTSTRAP, for the operator to check. `name` must be the
+   * organization's name (`INVALID_INPUT` on `name`), a typo guard only.
+   * Changes nothing when the workspace is already anchored to the current
+   * key. `INVALID_STATE` when the drive has no trusted organization.
    */
-  | { type: "reanchorWorkspace"; name: string }
+  | { type: "reanchorWorkspace"; name: string; workspaceId: string | null }
   /**
    * Added 2026-12-16 (07i, A11). Administrator only: the directory's change
    * history, newest first, `limit` entries (default 50, 1–200) older than

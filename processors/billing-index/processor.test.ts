@@ -238,9 +238,7 @@ const found = (...candidates: WorkspaceCandidate[]) => ({
 const SIGNER_MISSING = { available: false, reason: "SIGNER_MISSING" };
 
 /** The operator's cutoffs (ADR 0019): the last ordinal each earlier key anchors. */
-const cutoffs = (
-  ...entries: [RenownCryptoSigner, number][]
-): KeyRotation => ({
+const cutoffs = (...entries: [RenownCryptoSigner, number][]): KeyRotation => ({
   cutoffs: Object.fromEntries(
     entries.map(([signer, ordinal]) => [signer.app.key, ordinal]),
   ),
@@ -716,6 +714,11 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
     expect(await BillingIndex.anchoredBy(db!, "ws-none", K.app.key)).toBe(
       false,
     );
+    // The operator sees who signed a workspace's BOOTSTRAP, and when.
+    expect(await BillingIndex.bootstrapsOf(db!, "ws-old")).toEqual([
+      { signerDid: OLD_K.app.key, ordinal: 1 },
+    ]);
+    expect(await BillingIndex.bootstrapsOf(db!, "ws-none")).toEqual([]);
   });
 
   describe("security review 31 (ticket 31b)", () => {
@@ -769,6 +772,10 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
           await bootstrap("ws-k", { appDriveId: "app-2", ordinal: 2 }),
         ]);
         await restart([OLD_K]);
+        // The healthy replicas keep answering on the shared store.
+        expect(await lookupAs([K, OLD_K], "app-2")).toEqual(
+          found(candidate("ws-k", { ordinal: 2 })),
+        );
         // The healthy replicas restart: K is still current, without limit.
         await restart([K, OLD_K], cutoffs([OLD_K, 1]));
         await processor.onOperations([
@@ -789,7 +796,9 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
       await rotatedOrganization();
       // Replica B (old configuration) wrote the trust set after replica A
       // recorded OLD_K as rotated out.
-      const store = BillingIndex.query("BillingIndex", db!);
+      const store = await db!.createNamespace<DB>(
+        BillingIndex.getNamespace("x"),
+      );
       await store
         .deleteFrom("billing_index_signer_cutoff")
         .where("did", "=", OLD_K.app.key)
@@ -799,9 +808,9 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
         .values({ did: K.app.key, cutoff_ordinal: 0 })
         .execute();
       expect(await lookupAs([OLD_K, K])).toEqual(SIGNER_MISSING);
-      expect(
-        await BillingIndex.findWorkspaceCandidates(db!, "app-1"),
-      ).toEqual(SIGNER_MISSING);
+      expect(await BillingIndex.findWorkspaceCandidates(db!, "app-1")).toEqual(
+        SIGNER_MISSING,
+      );
     });
 
     it("H1: reinstating a rotated-out key is explicit and keeps its cutoff as a floor, also after it is rotated out again", async () => {
@@ -878,7 +887,9 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
         }),
       ]);
       // The reviewer's PoC asked for `includeRotated`; that option is gone.
-      const lookup = BillingIndex.findWorkspaceCandidates as (
+      const lookup = BillingIndex.findWorkspaceCandidates.bind(
+        BillingIndex,
+      ) as (
         ...args: unknown[]
       ) => ReturnType<typeof BillingIndex.findWorkspaceCandidates>;
       expect(
@@ -987,6 +998,220 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
         expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
         await restart([K, OLD_K], cutoffs([OLD_K, 1]));
         expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
+      } finally {
+        warnings.restore();
+      }
+    });
+
+    it("never raises a recorded cutoff: a stale configuration with a higher one changes nothing, a lower one lowers it", async () => {
+      const { processor } = await rotatedOrganization();
+      await processor.onOperations([
+        await bootstrap("ws-forged", {
+          signer: OLD_K,
+          appDriveId: "app-2",
+          ordinal: 5,
+        }),
+      ]);
+      // An older or mistyped configuration records OLD_K at 9.
+      await restart([K, OLD_K], cutoffs([OLD_K, 9]));
+      expect(await lookupAs([K, OLD_K], "app-2")).toEqual(found());
+      expect(await lookupAs([K, OLD_K])).toEqual(found(candidate("ws-old")));
+      // The key leaked at an unknown earlier time: the operator lowers it.
+      await restart([K, OLD_K], cutoffs([OLD_K, 0]));
+      expect(await lookupAs([K, OLD_K])).toEqual(found());
+      await restart([K, OLD_K], cutoffs([OLD_K, 1]));
+      expect(await lookupAs([K, OLD_K])).toEqual(found());
+    });
+
+    it("anchors nothing with a malformed cutoff, and says so", async () => {
+      const warnings = captureWarnings();
+      try {
+        const before = await createIndex({ trusted: trust(OLD_K) });
+        await before.processor.onOperations([
+          await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+        ]);
+        for (const cutoff of [-1, 1.5, Number.NaN, 2 ** 53]) {
+          await restart([K, OLD_K], { cutoffs: { [OLD_K.app.key]: cutoff } });
+          expect(await lookupAs([K, OLD_K])).toEqual(found());
+        }
+        expect(warnings.lines()).toHaveLength(4);
+        for (const line of warnings.lines()) {
+          expect(line).toContain(`SIGNER_CUTOFF_MISSING: ${OLD_K.app.key}`);
+        }
+      } finally {
+        warnings.restore();
+      }
+    });
+
+    it("refuses a reinstatement that names another key, or whose `from` is below a row the key already signed", async () => {
+      const warnings = captureWarnings();
+      try {
+        const { processor } = await rotatedOrganization();
+        await processor.onOperations([
+          await bootstrap("ws-forged", {
+            signer: OLD_K,
+            appDriveId: "app-2",
+            ordinal: 50,
+          }),
+        ]);
+        for (const reinstate of [
+          { did: NEW_K.app.key, from: 60 },
+          { did: OLD_K.app.key, from: 40 },
+          { did: OLD_K.app.key, from: -1 },
+        ]) {
+          await restart([OLD_K, K], { ...cutoffs([K, 55]), reinstate });
+          expect(await lookupAs([OLD_K, K])).toEqual(SIGNER_MISSING);
+        }
+        expect(
+          warnings
+            .lines()
+            .filter((line) => line.includes("SIGNER_ROTATED_OUT")),
+        ).toHaveLength(3);
+        // Nothing changed: K is still current, without a cutoff.
+        await processor.onOperations([
+          await bootstrap("ws-k", { appDriveId: "app-3", ordinal: 60 }),
+        ]);
+        expect(await lookupAs([K, OLD_K], "app-3")).toEqual(
+          found(candidate("ws-k", { ordinal: 60 })),
+        );
+        expect(await lookupAs([K, OLD_K], "app-2")).toEqual(found());
+      } finally {
+        warnings.restore();
+      }
+    });
+
+    it("closes a reinstated key's window where it started when it is rotated out without a cutoff, and never reopens it", async () => {
+      const warnings = captureWarnings();
+      try {
+        await rotatedOrganization();
+        const back = await restart([OLD_K, K], {
+          ...cutoffs([K, 55]),
+          reinstate: { did: OLD_K.app.key, from: 60 },
+        });
+        await back.processor.onOperations([
+          await bootstrap("ws-again", {
+            signer: OLD_K,
+            appDriveId: "app-3",
+            ordinal: 70,
+          }),
+        ]);
+        expect(await lookupAs([OLD_K, K], "app-3")).toEqual(
+          found(candidate("ws-again", { ordinal: 70 })),
+        );
+        // Rotated out again, listed without a cutoff.
+        await restart([NEW_K, OLD_K]);
+        expect(await lookupAs([NEW_K, OLD_K], "app-3")).toEqual(found());
+        expect(await lookupAs([NEW_K, OLD_K])).toEqual(
+          found(candidate("ws-old")),
+        );
+        // A cutoff recorded later lowers nothing back open.
+        await restart([NEW_K, OLD_K], cutoffs([OLD_K, 80]));
+        expect(await lookupAs([NEW_K, OLD_K], "app-3")).toEqual(found());
+        // K, rotated out at 55 and then dropped, is never current again
+        // by mistake.
+        await restart([K, NEW_K], cutoffs([NEW_K, 90]));
+        expect(await lookupAs([K, NEW_K])).toEqual(SIGNER_MISSING);
+      } finally {
+        warnings.restore();
+      }
+    });
+
+    it("never lets a configuration that reinstated a key reopen it, even after its cutoff was lowered", async () => {
+      const warnings = captureWarnings();
+      try {
+        await rotatedOrganization();
+        const reinstating = {
+          ...cutoffs([K, 55]),
+          reinstate: { did: OLD_K.app.key, from: 60 },
+        };
+        await restart([OLD_K, K], reinstating);
+        await restart([NEW_K, OLD_K], cutoffs([OLD_K, 80]));
+        // A leak is found: the operator lowers OLD_K to its first cutoff.
+        await restart([NEW_K, OLD_K], cutoffs([OLD_K, 1]));
+        // The old reinstating configuration boots again, on one replica.
+        await restart([OLD_K, K], reinstating);
+        expect(warnings.lines()).toContainEqual(
+          expect.stringContaining(`SIGNER_ROTATED_OUT: ${OLD_K.app.key}`),
+        );
+        expect(await lookupAs([OLD_K, K])).toEqual(SIGNER_MISSING);
+        // NEW_K is still current, and still trusted after a restart.
+        expect(await lookupAs([NEW_K, OLD_K])).toEqual(
+          found(candidate("ws-old")),
+        );
+        await restart([NEW_K, OLD_K], cutoffs([OLD_K, 1]));
+        expect(await lookupAs([NEW_K, OLD_K])).toEqual(
+          found(candidate("ws-old")),
+        );
+      } finally {
+        warnings.restore();
+      }
+    });
+
+    it("refuses while the stored current key is missing, ambiguous or not trusted", async () => {
+      await rotatedOrganization();
+      const store = await db!.createNamespace<DB>(
+        BillingIndex.getNamespace("x"),
+      );
+      await store.deleteFrom("billing_index_signer_current").execute();
+      expect(await lookupAs([K, OLD_K])).toEqual(SIGNER_MISSING);
+      await store
+        .insertInto("billing_index_signer_current")
+        .values([{ did: K.app.key }, { did: OLD_K.app.key }])
+        .execute();
+      expect(await lookupAs([K, OLD_K])).toEqual(SIGNER_MISSING);
+      await store.deleteFrom("billing_index_signer_current").execute();
+      await store
+        .insertInto("billing_index_signer_current")
+        .values({ did: NEW_K.app.key })
+        .execute();
+      expect(await lookupAs([K, OLD_K])).toEqual(SIGNER_MISSING);
+      expect(await BillingIndex.findWorkspaceCandidates(db!, "app-1")).toEqual(
+        SIGNER_MISSING,
+      );
+    });
+
+    it("M2: the runbook has the operator read the cutoff from the operation index head after stopping every replica, never from BillingIndex", () => {
+      const runbook = readFileSync(
+        fileURLToPath(new URL("../../BILLING-OPERATOR.md", import.meta.url)),
+        "utf8",
+      );
+      const rotation = runbook.slice(
+        runbook.indexOf("### Rotate the billing key"),
+        runbook.indexOf("#### Upgrade a deployment"),
+      );
+      const stop = rotation.indexOf("**Stop every Switchboard replica,**");
+      const read = rotation.indexOf(
+        "select coalesce(max(ordinal), 0) as cutoff from operation_index_operations;",
+      );
+      const record = rotation.indexOf("`<old did>@<cutoff>`");
+      expect(stop).toBeGreaterThan(-1);
+      expect(read).toBeGreaterThan(stop);
+      expect(record).toBeGreaterThan(read);
+      // Not the processor's progress (`inspection { processors { lastOrdinal } }`).
+      expect(rotation).not.toMatch(/lastOrdinal/);
+    });
+
+    it("trusts no earlier key when the rotation configuration cannot be read, and says so", async () => {
+      const warnings = captureWarnings();
+      try {
+        const before = await createIndex({ trusted: trust(OLD_K) });
+        await before.processor.onOperations([
+          await bootstrap("ws-old", { signer: OLD_K, ordinal: 1 }),
+        ]);
+        const module = {
+          relationalDb: db,
+          processorApp: "switchboard",
+          host: hostInfo(),
+        } as unknown as IProcessorHostModule;
+        const factory = await createBillingIndexFactoryBuilder(
+          trust(K, OLD_K),
+          () => Promise.reject(new Error("unreadable")),
+        )(module);
+        await factory({ id: "drive" } as PHDocumentHeader);
+        expect(await lookupAs([K, OLD_K])).toEqual(found());
+        expect(warnings.lines()[0]).toContain(
+          "SIGNER_CUTOFF_MISSING: the key rotation configuration could not be read",
+        );
       } finally {
         warnings.restore();
       }
@@ -1274,14 +1499,18 @@ describe("BillingIndex host key and housekeeping", () => {
     await expect(
       BillingIndex.anchoredBy(failing, "ws-1", K.app.key),
     ).rejects.toThrow("connection lost");
+    await expect(BillingIndex.bootstrapsOf(failing, "ws-1")).rejects.toThrow(
+      "connection lost",
+    );
   });
 
-  it("answers not anchored before the index is set up", async () => {
+  it("answers not anchored, and no BOOTSTRAP, before the index is set up", async () => {
     db = createTestRelationalDb();
     expect(await BillingIndex.anchoredBy(db, "ws-1", K.app.key)).toBe(false);
+    expect(await BillingIndex.bootstrapsOf(db, "ws-1")).toEqual([]);
   });
 
-  it("clears a namespace whose tables are already gone, and passes on another error while reading its cutoffs", async () => {
+  it("clears a namespace whose tables are already gone, and passes on a database error while it drops the replayed tables", async () => {
     const { processor, lookup } = await createIndex();
     await processor.onOperations([await bootstrap("ws-1")]);
     const store = await db!.createNamespace(BillingIndex.getNamespace("x"));
@@ -1290,8 +1519,10 @@ describe("BillingIndex host key and housekeeping", () => {
     expect(await lookup("app-1")).toEqual(found());
 
     const failing = new BillingIndex("BillingIndex", {}, {
-      selectFrom: () => {
-        throw Object.assign(new Error("connection lost"), { code: "08006" });
+      schema: {
+        dropTable: () => {
+          throw Object.assign(new Error("connection lost"), { code: "08006" });
+        },
       },
     } as unknown as IRelationalDb<DB>);
     await expect(failing.clear()).rejects.toThrow("connection lost");

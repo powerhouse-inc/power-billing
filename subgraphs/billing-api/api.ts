@@ -1281,11 +1281,11 @@ export function createBillingApi(
   /**
    * ADR 0019: anchors the drive's organization to the current billing key K
    * with a K-signed REANCHOR_WORKSPACE, so an earlier key can be dropped.
-   * Listed host operators only. The workspace is the one the lookup trusts,
-   * never an id from input. Only when none is trusted does it look among an
-   * earlier key's workspaces whatever their cutoff, for a cutoff that was
-   * lost; the document check still applies, and the operator names the
-   * organization to confirm.
+   * Listed host operators only. Only the workspace the normal lookup trusts:
+   * no lookup bypasses an earlier key's cutoff, so an organization a key set
+   * up after its cutoff is never adopted (security review 31, M1). The
+   * operator confirms that workspace's id, after seeing who signed its
+   * BOOTSTRAP and at which ordinal; the name is a typo guard only (L4).
    */
   async function reanchorWorkspace(
     caller: Caller,
@@ -1300,12 +1300,7 @@ export function createBillingApi(
     }
     return withDriveLock(caller.driveId, async () => {
       const { marker, managed } = await granter();
-      let lookup = await documents.findWorkspace(caller.driveId, managed);
-      if (lookup.kind === "none") {
-        lookup = await documents.findWorkspace(caller.driveId, managed, {
-          includeRotated: true,
-        });
-      }
+      const lookup = await documents.findWorkspace(caller.driveId, managed);
       if (lookup.kind === "unavailable") {
         failUnlessNotReady(lookup, caller.driveId);
         fail("UNAVAILABLE", INDEX_NOT_READY);
@@ -1314,6 +1309,16 @@ export function createBillingApi(
         fail("INVALID_STATE", "Billing is not set up for this drive yet.");
       }
       const ref = lookup.workspace;
+      if (command.workspaceId !== ref.workspaceId) {
+        const signed = (await documents.bootstrapsOf(ref.workspaceId))
+          .map((row) => `${row.signerDid} at ordinal ${row.ordinal}`)
+          .join("; ");
+        fail(
+          "INVALID_INPUT",
+          `Billing trusts workspace ${ref.workspaceId} for this drive. Its BOOTSTRAP was signed by ${signed || "no recorded key"}. Check them, then enter that workspace id to confirm.`,
+          "workspaceId",
+        );
+      }
       const state = await documents.readWorkspace(ref.workspaceId, request);
       // The lookup checked the document: live, this drive's, this ledger's.
       if (state.organization?.name !== command.name) {

@@ -125,7 +125,7 @@ describe("ADR 0019: a previous billing key never sets up a new organization", ()
 describe("ADR 0019: the operator re-anchors an organization to the current key", () => {
   it("signs one REANCHOR_WORKSPACE with the current key, and the organization survives dropping the previous key", async () => {
     const { t, current, workspaceId } = await rotated();
-    const result = ok(await t.command(OPERATOR, REANCHOR));
+    const result = ok(await t.command(OPERATOR, { ...REANCHOR, workspaceId }));
     expect(result.workspace.phase).toBe("setup");
     const written = reanchors(t, workspaceId);
     expect(written).toHaveLength(1);
@@ -145,14 +145,19 @@ describe("ADR 0019: the operator re-anchors an organization to the current key",
 
   it("changes nothing when the workspace is already anchored to the current key", async () => {
     const { t, workspaceId } = await rotated();
-    ok(await t.command(OPERATOR, REANCHOR));
-    ok(await t.command(OPERATOR, REANCHOR));
+    ok(await t.command(OPERATOR, { ...REANCHOR, workspaceId }));
+    ok(await t.command(OPERATOR, { ...REANCHOR, workspaceId }));
     expect(reanchors(t, workspaceId)).toHaveLength(1);
     // A workspace the current key bootstrapped needs none.
     const fresh = setup();
     ok(await fresh.command(OPERATOR, BOOTSTRAP));
-    ok(await fresh.command(OPERATOR, REANCHOR));
     const [ws] = await fresh.documents.liveWorkspaces(DRIVE);
+    ok(
+      await fresh.command(OPERATOR, {
+        ...REANCHOR,
+        workspaceId: ws.workspaceId,
+      }),
+    );
     expect(
       fresh.documents
         .operationLog(ws.workspaceId)
@@ -162,17 +167,25 @@ describe("ADR 0019: the operator re-anchors an organization to the current key",
 
   it("is for listed host operators only", async () => {
     const { t, workspaceId } = await rotated();
+    const confirmed = { ...REANCHOR, workspaceId };
     for (const who of [ADMIN, STRANGER]) {
-      expect(code(await t.command(who, REANCHOR))).toBe("FORBIDDEN");
+      expect(code(await t.command(who, confirmed))).toBe("FORBIDDEN");
     }
-    expect(code(await t.command(undefined, REANCHOR))).toBe("UNAUTHENTICATED");
+    expect(code(await t.command(undefined, confirmed))).toBe("UNAUTHENTICATED");
     expect(reanchors(t, workspaceId)).toHaveLength(0);
   });
 
   it("asks for the organization's name and writes nothing on a mismatch", async () => {
     const { t, workspaceId } = await rotated();
-    const result = await t.command(OPERATOR, { ...REANCHOR, name: "Acme Inc" });
-    expect(code(result)).toBe("INVALID_INPUT");
+    const result = await t.command(OPERATOR, {
+      ...REANCHOR,
+      name: "Acme Inc",
+      workspaceId,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "name" },
+    });
     expect(reanchors(t, workspaceId)).toHaveLength(0);
   });
 
@@ -210,9 +223,42 @@ describe("ADR 0019: the operator re-anchors an organization to the current key",
       OTHER_DRIVE,
     );
     expect(code(result)).toBe("INVALID_STATE");
+    // Naming the forgery's id changes nothing: the id is only a confirmation.
+    const named = await t.command(
+      OPERATOR,
+      { ...REANCHOR, name: "Mallory Org", workspaceId: forged.workspaceId },
+      OTHER_DRIVE,
+    );
+    expect(code(named)).toBe("INVALID_STATE");
     expect(reanchors(t, forged.workspaceId)).toHaveLength(0);
     expect(ok(await t.workspace(OPERATOR, OTHER_DRIVE)).phase).toBe(
       "unconfigured",
     );
+  });
+
+  it("makes the operator confirm the trusted workspace's id, after showing who signed its BOOTSTRAP and at which ordinal (security review 31, M1)", async () => {
+    const { t, old, workspaceId } = await rotated();
+    const [bootstrap] = await t.documents.bootstrapsOf(workspaceId);
+    expect(bootstrap.signerDid).toBe(old.did);
+    for (const input of [REANCHOR, { ...REANCHOR, workspaceId: "ws-other" }]) {
+      const result = await t.command(OPERATOR, input);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_INPUT", field: "workspaceId" },
+      });
+      const message = result.ok ? "" : result.error.message;
+      expect(message).toContain(workspaceId);
+      expect(message).toContain(`${old.did} at ordinal ${bootstrap.ordinal}`);
+    }
+    // A malformed id is refused before any lookup.
+    expect(
+      await t.command(OPERATOR, { ...REANCHOR, workspaceId: "ws one" }),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_INPUT", field: "workspaceId" },
+    });
+    expect(reanchors(t, workspaceId)).toHaveLength(0);
+    ok(await t.command(OPERATOR, { ...REANCHOR, workspaceId }));
+    expect(reanchors(t, workspaceId)).toHaveLength(1);
   });
 });

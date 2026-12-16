@@ -1055,7 +1055,10 @@ export const BillingApiCancelPolicyOffInput = ph.input(
 export const BillingApiReanchorWorkspaceInput = ph.input(
   "BillingApiReanchorWorkspaceInput",
   {
-    fields: { name: ph.String({ required: true }) },
+    fields: {
+      name: ph.String({ required: true }),
+      workspaceId: ph.String(),
+    },
   },
 );
 

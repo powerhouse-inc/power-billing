@@ -3,6 +3,7 @@ import {
   deletedDocumentId,
   RelationalDbProcessor,
   type IRelationalDb,
+  type IRelationalQueryBuilder,
   type ProcessorFilter,
 } from "@powerhousedao/shared/processors";
 import {
@@ -10,6 +11,7 @@ import {
   type Action,
   type OperationWithContext,
 } from "document-model";
+import { sql } from "kysely";
 import { up } from "./migrations.js";
 import type { DB } from "./schema.js";
 
@@ -44,19 +46,46 @@ export type WorkspaceCandidates =
 /** The host key as the index recorded it; `ready: false` before its tables exist. */
 export type HostKey = { ready: false } | { ready: true; did: string | null };
 
-export type CandidateOptions = {
-  /**
-   * ADR 0019, for the operator's re-anchor only: an earlier key's rows count
-   * whenever they were stored, so an organization whose rotation cutoff was
-   * lost (a read model rebuilt from nothing) can be found and re-anchored.
-   */
-  includeRotated?: boolean;
+/**
+ * The operator's key rotation record (ADR 0019, security review 31), from
+ * configuration: each earlier key's cutoff, the last operation-index ordinal
+ * it anchors, and an optional reinstatement of a rotated-out key. The index
+ * never computes, raises or deletes a cutoff.
+ */
+export type KeyRotation = {
+  /** `BILLING_SIGNER_PREVIOUS_DIDS` entries `did@<cutoff>`, by did. */
+  cutoffs?: Readonly<Record<string, number>>;
+  /** `BILLING_SIGNER_REINSTATE=did@<from>`: trust that key again after `from`. */
+  reinstate?: { did: string; from: number };
 };
 
-type Cutoff = { did: string; cutoff_ordinal: number };
+/** A workspace's BOOTSTRAP as the index recorded it, for the operator. */
+export type RecordedBootstrap = { signerDid: string; ordinal: number };
+
+/** A rotated-out key's record: its first cutoff and its reinstatements. */
+type KeyRecord = {
+  /** Null: rotated out without a recorded cutoff, so it anchors nothing. */
+  cutoff: number | null;
+  /** `until` null: open, the key is current again. */
+  windows: { from: number; until: number | null }[];
+};
+
+/** The stored trust set, as every lookup reads it. */
+type StoredTrust = {
+  signers: string[];
+  current: string;
+  /** Whether `did`'s BOOTSTRAP or re-anchor at `ordinal` counts. */
+  anchors(did: string, ordinal: number): boolean;
+};
 
 const NAMESPACE = "BillingIndex";
 const MAX_ID_LENGTH = 255;
+/** The tables a replay rebuilds; `clear()` drops only these. */
+const REPLAYED_TABLES = [
+  "billing_candidates",
+  "billing_retirements",
+  "billing_reanchors",
+] as const;
 // Postgres: undefined_table, invalid_schema_name.
 const MISSING_RELATION_CODES = new Set(["42P01", "3F000"]);
 
@@ -102,8 +131,7 @@ export async function verifiedSignerOf(
 export class BillingIndex extends RelationalDbProcessor<DB> {
   private readonly trustedDids: readonly string[];
   private readonly hostDid: string | undefined;
-  /** The rotation cutoffs `clear()` keeps across the rebuild (ADR 0019). */
-  private carriedCutoffs: readonly Cutoff[] | undefined;
+  private readonly rotation: KeyRotation;
 
   constructor(
     namespace: string,
@@ -112,9 +140,11 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
     driveId?: string,
     trustedDids: readonly string[] = [],
     hostDid?: string,
+    rotation: KeyRotation = {},
   ) {
     super(namespace, filter, relationalDb, driveId);
     this.hostDid = hostDid;
+    this.rotation = rotation;
     // Never the host key, whatever the loader says (design 07 A12). The
     // first did is the current key: if it is the host key, trust nothing,
     // rather than promote an earlier key past its cutoff (ADR 0019).
@@ -203,52 +233,16 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
   }
 
   /**
-   * Drops and rebuilds the namespace, keeping the rotation cutoffs: they
-   * record when each earlier key stopped being current, which a replay of
-   * the operations cannot tell (ADR 0019).
+   * Rebuilds what a replay can rebuild: drops only the rows taken from
+   * operations, never the namespace. The trust set and the operator's
+   * rotation record stay in place, so a crash or another processor's setup
+   * in the middle loses or zeroes nothing (security review 31, L1, L2).
    */
   override async clear(): Promise<void> {
-    let kept: Cutoff[] = [];
-    try {
-      kept = (
-        await this.relationalDb
-          .selectFrom("billing_index_signer_cutoff")
-          .select(["did", "cutoff_ordinal"])
-          .execute()
-      ).map((row) => ({
-        did: row.did,
-        cutoff_ordinal: Number(row.cutoff_ordinal),
-      }));
-    } catch (error) {
-      if (!isMissingRelation(error)) throw error;
+    for (const table of REPLAYED_TABLES) {
+      await this.relationalDb.schema.dropTable(table).ifExists().execute();
     }
-    this.carriedCutoffs = kept;
-    try {
-      await super.clear();
-    } finally {
-      this.carriedCutoffs = undefined;
-    }
-  }
-
-  /** The last ordinal `did` anchored at: its latest BOOTSTRAP or re-anchor row. */
-  private async lastAnchorOrdinal(did: string): Promise<number> {
-    const [bootstrap, reanchor] = await Promise.all([
-      this.relationalDb
-        .selectFrom("billing_candidates")
-        .select((eb) => eb.fn.max("ordinal").as("last"))
-        .where("signer_did", "=", did)
-        .executeTakeFirst(),
-      this.relationalDb
-        .selectFrom("billing_reanchors")
-        .select((eb) => eb.fn.max("ordinal").as("last"))
-        .where("signer_did", "=", did)
-        .executeTakeFirst(),
-    ]);
-    return Math.max(
-      0,
-      Number(bootstrap?.last ?? 0),
-      Number(reanchor?.last ?? 0),
-    );
+    await this.initAndUpgrade();
   }
 
   onDisconnect(): Promise<void> {
@@ -264,26 +258,9 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
   // Also runs after clear(), so a rebuilt index knows the dids it trusts.
   override async initAndUpgrade(): Promise<void> {
     await up(this.relationalDb);
-    const dids = this.trustedDids;
-    await this.freezeRotatedKeys(dids);
-    // Add before removing, so a reader never sees an empty list while K exists.
-    if (dids.length > 0) {
-      await this.relationalDb
-        .insertInto("billing_index_signer")
-        .values(dids.map((did) => ({ did })))
-        .onConflict((oc) => oc.column("did").doNothing())
-        .execute();
-    }
-    // The current key anchors without limit, also after a rollback to it.
-    if (dids.length > 0) {
-      await this.relationalDb
-        .deleteFrom("billing_index_signer_cutoff")
-        .where("did", "=", dids[0])
-        .execute();
-    }
-    let stale = this.relationalDb.deleteFrom("billing_index_signer");
-    if (dids.length > 0) stale = stale.where("did", "not in", dids);
-    await stale.execute();
+    // Without a usable key this replica changes no trust another replica
+    // relies on: billing-api refuses without K anyway (POC-C).
+    if (this.trustedDids.length > 0) await this.applyKeyConfiguration();
 
     if (this.hostDid !== undefined) {
       await this.relationalDb
@@ -299,104 +276,245 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
   }
 
   /**
-   * ADR 0019: before trusting `dids` (current key first), gives every key
-   * that stops being current, or is listed as earlier, a cutoff: the last
-   * ordinal it anchored by now. Rows it adds later anchor nothing, so a
-   * rotated or leaked key never sets up a new organization. A cutoff, once
-   * set, stays until its key is current again; `clear()` keeps them.
+   * ADR 0019, security review 31: records the operator's rotation record,
+   * then the trust set, current key first. A configuration whose current key
+   * was rotated out, and is not validly reinstated, trusts nothing and
+   * changes nothing stored: a stale replica, a restored secret or a rollback
+   * can neither reopen that key nor freeze the real current one (H1).
+   * Records are only added or lowered, never raised or deleted.
    */
-  private async freezeRotatedKeys(dids: readonly string[]): Promise<void> {
+  private async applyKeyConfiguration(): Promise<void> {
     const db = this.relationalDb;
-    const carried = this.carriedCutoffs ?? [];
-    if (carried.length > 0) {
-      await db
-        .insertInto("billing_index_signer_cutoff")
-        .values([...carried])
-        .onConflict((oc) => oc.column("did").doNothing())
-        .execute();
-    }
-    const [current, ...previous] = dids;
-    const frozen = new Set(
-      (
-        await db
-          .selectFrom("billing_index_signer_cutoff")
-          .select("did")
-          .execute()
-      ).map((row) => row.did),
-    );
-    // The keys the stored trust set treats as current.
-    const wasCurrent = (
+    const [current, ...previous] = this.trustedDids;
+    // The trust set before the records: another replica writes its records
+    // before its trust set, so a key this boot sees in the trust set has its
+    // record seen too, and is never mistaken for one that left unlisted.
+    const storedSigners = (
       await db.selectFrom("billing_index_signer").select("did").execute()
-    )
-      .map((row) => row.did)
-      .filter((did) => !frozen.has(did));
-    for (const did of new Set([...wasCurrent, ...previous])) {
-      if (did === current || frozen.has(did)) continue;
+    ).map((row) => row.did);
+    const storedCurrent = (
       await db
-        .insertInto("billing_index_signer_cutoff")
-        .values({ did, cutoff_ordinal: await this.lastAnchorOrdinal(did) })
-        .onConflict((oc) => oc.column("did").doNothing())
+        .selectFrom("billing_index_signer_current")
+        .select("did")
+        .execute()
+    ).map((row) => row.did);
+    const records = await this.keyRecords();
+
+    const record = records.get(current);
+    let reinstateFrom: number | undefined;
+    if (record && !record.windows.some((window) => window.until === null)) {
+      reinstateFrom = await this.validReinstatement(current, record);
+      if (reinstateFrom === undefined) {
+        console.warn(
+          `[billing-index] SIGNER_ROTATED_OUT: ${current} was rotated out, so this configuration trusts no billing key and changes nothing. Start with the current billing key, or reinstate this one with BILLING_SIGNER_REINSTATE=<did>@<from> (BILLING-OPERATOR.md).`,
+        );
+        return;
+      }
+    }
+
+    // 1. The rotation record, before the trust set: a crash in between
+    // leaves a stored current key that is rotated out, which every lookup
+    // refuses (fails closed).
+    const cutoffs = this.rotation.cutoffs ?? {};
+    for (const did of previous) {
+      const cutoff = Object.hasOwn(cutoffs, did) ? cutoffs[did] : undefined;
+      if (cutoff === undefined || !Number.isSafeInteger(cutoff) || cutoff < 0) {
+        console.warn(
+          `[billing-index] SIGNER_CUTOFF_MISSING: ${did} is listed in BILLING_SIGNER_PREVIOUS_DIDS without a cutoff (did@<ordinal>), so it anchors nothing beyond a cutoff recorded before.`,
+        );
+        await this.recordRotatedOut(did);
+      } else {
+        await this.recordCutoff(did, cutoff);
+      }
+    }
+    // A key that leaves without being listed is recorded too, so it can
+    // never become current again by mistake.
+    for (const did of new Set([...storedSigners, ...storedCurrent])) {
+      if (did === current || previous.includes(did)) continue;
+      if (!records.has(did)) {
+        console.warn(
+          `[billing-index] SIGNER_DROPPED: ${did} stopped being the billing key without a cutoff in BILLING_SIGNER_PREVIOUS_DIDS; it anchors nothing until you list it with one.`,
+        );
+      }
+      await this.recordRotatedOut(did);
+    }
+    if (reinstateFrom !== undefined) {
+      // A conflict is only another processor of this boot inserting it.
+      await db
+        .insertInto("billing_index_signer_reinstated")
+        .values({ did: current, from_ordinal: reinstateFrom })
+        .onConflict((oc) => oc.columns(["did", "from_ordinal"]).doNothing())
         .execute();
     }
+
+    // 2. The trust set. Add before removing, so a reader never sees an
+    // empty list while K exists.
+    await db
+      .insertInto("billing_index_signer")
+      .values(this.trustedDids.map((did) => ({ did })))
+      .onConflict((oc) => oc.column("did").doNothing())
+      .execute();
+    await db
+      .insertInto("billing_index_signer_current")
+      .values({ did: current })
+      .onConflict((oc) => oc.column("did").doNothing())
+      .execute();
+    await db
+      .deleteFrom("billing_index_signer_current")
+      .where("did", "!=", current)
+      .execute();
+    await db
+      .deleteFrom("billing_index_signer")
+      .where("did", "not in", this.trustedDids)
+      .execute();
+  }
+
+  /** Every rotated-out key's record, by did. */
+  private async keyRecords(): Promise<Map<string, KeyRecord>> {
+    const db = this.relationalDb;
+    const records = new Map<string, KeyRecord>();
+    for (const row of await db
+      .selectFrom("billing_index_signer_cutoff")
+      .select(["did", "cutoff_ordinal"])
+      .execute()) {
+      records.set(row.did, {
+        cutoff: ordinalOrNull(row.cutoff_ordinal),
+        windows: [],
+      });
+    }
+    for (const row of await db
+      .selectFrom("billing_index_signer_reinstated")
+      .select(["did", "from_ordinal", "until_ordinal"])
+      .execute()) {
+      records.get(row.did)?.windows.push({
+        from: Number(row.from_ordinal),
+        until: ordinalOrNull(row.until_ordinal),
+      });
+    }
+    return records;
+  }
+
+  /**
+   * `BILLING_SIGNER_REINSTATE`'s `from` when it validly reinstates `did`:
+   * it names `did`, `from` is at or above every cutoff `did` had, and above
+   * every earlier reinstatement's start. So rows between its cutoff and
+   * `from` never count (H1), and a configuration that reinstated it before
+   * can never reopen it, even after its cutoff was lowered. Also refused
+   * when the index already holds a row `did` signed above `from`: a guard
+   * against a stale reading of the head, not a defence.
+   */
+  private async validReinstatement(
+    did: string,
+    record: KeyRecord,
+  ): Promise<number | undefined> {
+    const reinstate = this.rotation.reinstate;
+    if (
+      reinstate?.did !== did ||
+      !Number.isSafeInteger(reinstate.from) ||
+      reinstate.from < 0
+    ) {
+      return undefined;
+    }
+    const reused = record.windows.some(
+      (window) =>
+        reinstate.from <= window.from || reinstate.from < (window.until ?? 0),
+    );
+    if (reinstate.from < (record.cutoff ?? 0) || reused) return undefined;
+    for (const table of ["billing_candidates", "billing_reanchors"] as const) {
+      const later = await this.relationalDb
+        .selectFrom(table)
+        .select("ordinal")
+        .where("signer_did", "=", did)
+        .where("ordinal", ">", reinstate.from)
+        .executeTakeFirst();
+      if (later) return undefined;
+    }
+    return reinstate.from;
+  }
+
+  /**
+   * The operator's cutoff for an earlier key: recorded, or lowered, never
+   * raised. Closes the key's open reinstatement at it, and lowers earlier
+   * reinstatements to it.
+   */
+  private async recordCutoff(did: string, cutoff: number): Promise<void> {
+    await this.relationalDb
+      .insertInto("billing_index_signer_cutoff")
+      .values({ did, cutoff_ordinal: cutoff })
+      .onConflict((oc) =>
+        oc.column("did").doUpdateSet((eb) => ({
+          // least() skips a null: an unrecorded cutoff takes this one.
+          cutoff_ordinal: eb.fn("least", [
+            eb.ref("billing_index_signer_cutoff.cutoff_ordinal"),
+            eb.ref("excluded.cutoff_ordinal"),
+          ]),
+        })),
+      )
+      .execute();
+    await this.relationalDb
+      .updateTable("billing_index_signer_reinstated")
+      .set((eb) => ({
+        until_ordinal: eb.fn("least", [
+          eb.ref("until_ordinal"),
+          eb.val(cutoff),
+        ]),
+      }))
+      .where("did", "=", did)
+      .execute();
+  }
+
+  /**
+   * An earlier key without a cutoff in this configuration: recorded as
+   * rotated out (nothing more if it already is), and an open reinstatement
+   * closed where it started, so it anchors nothing new.
+   */
+  private async recordRotatedOut(did: string): Promise<void> {
+    await this.relationalDb
+      .insertInto("billing_index_signer_cutoff")
+      .values({ did, cutoff_ordinal: null })
+      .onConflict((oc) => oc.column("did").doNothing())
+      .execute();
+    await this.relationalDb
+      .updateTable("billing_index_signer_reinstated")
+      .set({ until_ordinal: sql.ref<number>("from_ordinal") })
+      .where("did", "=", did)
+      .where("until_ordinal", "is", null)
+      .execute();
   }
 
   /**
    * Every workspace a billing key anchors for an app drive (ADR 0019): its
    * BOOTSTRAP was signed, or a REANCHOR_WORKSPACE naming the same app drive
    * and ledger was signed, by the current key, or by an earlier key at or
-   * before its cutoff. Retired ones and ones the reducer refused included,
-   * earliest BOOTSTRAP ordinal first. billing-api decides against the
-   * documents. Trusted server-side lookup: the caller checks its own access
-   * to the app drive. `expectedSigners`: the caller's trust set, current
-   * key first.
+   * below the cutoff the operator recorded for it. No option bypasses a
+   * cutoff. Retired ones and ones the reducer refused included, earliest
+   * BOOTSTRAP ordinal first. billing-api decides against the documents.
+   * Trusted server-side lookup: the caller checks its own access to the app
+   * drive. `expectedSigners`: the caller's trust set, current key first.
    */
   static async findWorkspaceCandidates(
     db: IRelationalDb<any>,
     appDriveId: string,
     expectedSigners?: readonly string[],
-    options: CandidateOptions = {},
   ): Promise<WorkspaceCandidates> {
     const query = BillingIndex.query(NAMESPACE, db);
     try {
-      const signers = (
-        await query.selectFrom("billing_index_signer").select("did").execute()
-      ).map((row) => row.did);
-      const cutoffs = new Map(
-        signers.length === 0
-          ? []
-          : (
-              await query
-                .selectFrom("billing_index_signer_cutoff")
-                .select(["did", "cutoff_ordinal"])
-                .where("did", "in", signers)
-                .execute()
-            ).map((row) => [row.did, Number(row.cutoff_ordinal)] as const),
-      );
-      const current = signers.filter((did) => !cutoffs.has(did));
+      const trust = await BillingIndex.storedTrust(query);
       // A processor restart or key rotation can leave an older trust set in
       // storage. Refuse the lookup until the API and processor agree, on
       // the dids and on which one is current.
       if (
-        signers.length === 0 ||
+        trust === null ||
         (expectedSigners &&
-          (signers.length !== expectedSigners.length ||
-            signers.some((did) => !expectedSigners.includes(did)) ||
-            current.length !== 1 ||
-            current[0] !== expectedSigners[0]))
+          (trust.signers.length !== expectedSigners.length ||
+            trust.signers.some((did) => !expectedSigners.includes(did)) ||
+            trust.current !== expectedSigners[0]))
       ) {
         return { available: false, reason: "SIGNER_MISSING" };
       }
-      // A did no longer (or not yet) trusted doesn't count; an earlier key
-      // counts only up to its cutoff.
-      const anchors = (did: string, ordinal: unknown) => {
-        if (!signers.includes(did)) return false;
-        const cutoff = cutoffs.get(did);
-        return (
-          cutoff === undefined ||
-          options.includeRotated === true ||
-          Number(ordinal) <= cutoff
-        );
-      };
+      const { signers } = trust;
+      const anchors = (did: string, ordinal: unknown) =>
+        trust.anchors(did, Number(ordinal));
       const vouching = (
         await query
           .selectFrom("billing_reanchors")
@@ -480,6 +598,102 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
   }
 
   /**
+   * The stored trust set, or null when no key may be trusted: no signer, no
+   * single current key, or a current key that was rotated out and is not
+   * reinstated (as when two replicas race, H1). An earlier key anchors an
+   * ordinal at or below its recorded cutoff, or inside a reinstatement;
+   * one without a recorded cutoff anchors nothing.
+   */
+  private static async storedTrust(
+    query: IRelationalQueryBuilder<DB>,
+  ): Promise<StoredTrust | null> {
+    const signers = (
+      await query.selectFrom("billing_index_signer").select("did").execute()
+    ).map((row) => row.did);
+    const currentRows = await query
+      .selectFrom("billing_index_signer_current")
+      .select("did")
+      .execute();
+    if (signers.length === 0 || currentRows.length !== 1) return null;
+    const current = currentRows[0].did;
+    if (!signers.includes(current)) return null;
+    const cutoffs = new Map(
+      (
+        await query
+          .selectFrom("billing_index_signer_cutoff")
+          .select(["did", "cutoff_ordinal"])
+          .where("did", "in", signers)
+          .execute()
+      ).map((row) => [row.did, ordinalOrNull(row.cutoff_ordinal)] as const),
+    );
+    const windows = (
+      await query
+        .selectFrom("billing_index_signer_reinstated")
+        .select(["did", "from_ordinal", "until_ordinal"])
+        .where("did", "in", signers)
+        .execute()
+    ).map((row) => ({
+      did: row.did,
+      from: Number(row.from_ordinal),
+      until: ordinalOrNull(row.until_ordinal),
+    }));
+    // Only the current key may have an open reinstatement.
+    const open = (did: string) =>
+      windows.some(
+        (window) =>
+          window.did === did && window.until === null && did === current,
+      );
+    if (cutoffs.has(current) && !open(current)) return null;
+    return {
+      signers,
+      current,
+      anchors(did, ordinal) {
+        if (!signers.includes(did) || !Number.isSafeInteger(ordinal)) {
+          return false;
+        }
+        if (!cutoffs.has(did)) return did === current;
+        const cutoff = cutoffs.get(did);
+        if (cutoff !== null && cutoff !== undefined && ordinal <= cutoff) {
+          return true;
+        }
+        return windows.some(
+          (window) =>
+            window.did === did &&
+            ordinal > window.from &&
+            (window.until === null ? did === current : ordinal <= window.until),
+        );
+      },
+    };
+  }
+
+  /**
+   * The BOOTSTRAP rows recorded for a workspace, earliest first, whoever
+   * signed them; empty before the index is set up. The operator sees them
+   * before confirming a re-anchor (ADR 0019, security review 31 M1).
+   */
+  static async bootstrapsOf(
+    db: IRelationalDb<any>,
+    workspaceDocumentId: string,
+  ): Promise<RecordedBootstrap[]> {
+    try {
+      const rows = await BillingIndex.query(NAMESPACE, db)
+        .selectFrom("billing_candidates")
+        .select(["signer_did", "ordinal"])
+        .where("workspace_document_id", "=", workspaceDocumentId)
+        .orderBy("ordinal")
+        .orderBy("signer_did")
+        .execute();
+      return rows.map((row) => ({
+        signerDid: row.signer_did,
+        ordinal: Number(row.ordinal),
+      }));
+    } catch (error) {
+      if (isMissingRelation(error)) return [];
+      throw error;
+    }
+  }
+
+  /**
    * Whether `did` signed this workspace's BOOTSTRAP, or a re-anchor naming
    * its BOOTSTRAP's app drive and ledger (ADR 0019). False before the index
    * is set up.
@@ -543,6 +757,10 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
       throw error;
     }
   }
+}
+
+function ordinalOrNull(value: unknown): number | null {
+  return value === null || value === undefined ? null : Number(value);
 }
 
 function isMissingRelation(error: unknown): boolean {

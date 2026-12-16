@@ -737,6 +737,13 @@ export function parseCommand(value: unknown): Command {
     case "cancelPolicyOff":
       return { type, requestId: id(input.requestId, "requestId") };
     case "reanchorWorkspace":
-      return { type, name: text(input.name, "name", { max: LIMITS.name }) };
+      return {
+        type,
+        name: text(input.name, "name", { max: LIMITS.name }),
+        workspaceId:
+          input.workspaceId === undefined || input.workspaceId === null
+            ? null
+            : id(input.workspaceId, "workspaceId", 255),
+      };
   }
 }
