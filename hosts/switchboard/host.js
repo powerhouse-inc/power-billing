@@ -1,5 +1,15 @@
 // @ts-check
 import config from "../../powerhouse.config.json" with { type: "json" };
+import { readFileSync } from "node:fs";
+
+// Billing: the Billing drive's icon, shown on its card on Connect's home page
+// and beside it in the sidebar. A data URI, so Connect shows it from any
+// origin. Connect keeps its own icon (connect.branding.icon is null).
+// A drive gets it when the Switchboard creates the drive; an existing drive
+// needs SET_DRIVE_ICON (BILLING-OPERATOR.md, "Branding").
+const BILLING_DRIVE_ICON = `data:image/svg+xml;base64,${readFileSync(
+  new URL("../connect/branding/billing-icon.svg", import.meta.url),
+).toString("base64")}`;
 
 /** @satisfies {PHHost} */
 export default {
@@ -37,7 +47,12 @@ export default {
     // list and point Connect at it (as a remote client / remote drive), so
     // the drive is OWNED in exactly one place.
     drives: [
-      { slug: "powerhouse", name: "billing", preferredEditor: "billing" },
+      {
+        slug: "powerhouse",
+        name: "billing",
+        icon: BILLING_DRIVE_ICON,
+        preferredEditor: "billing",
+      },
     ],
   },
 };
