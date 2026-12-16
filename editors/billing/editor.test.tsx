@@ -42,6 +42,10 @@ vi.mock("@powerhousedao/reactor-browser", () => ({
   useSelectedNode: () => mockSelectedNode(),
   useSetSelectedNode: () => mockSetSelectedNode,
   useCloseNode: () => mockCloseNode,
+  useDispatch: () => [undefined, vi.fn()],
+  useUserPermissions: () => ({ isAllowedToEditDocuments: false }),
+  useSyncList: () => [],
+  DriveCollectionId: { forDrive: (id: string) => id },
 }));
 
 vi.mock("./hooks/useBillingWorkspace.js", () => ({

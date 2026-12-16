@@ -20,6 +20,7 @@ import {
   DriveCollectionId,
   getFullReactorClient,
 } from "@powerhousedao/reactor-browser";
+import { BILLING_DRIVE_ICON } from "../lib/billing-icon.js";
 import { getVerifiedLocalSync, verifyLocalReactor } from "./local-reactor.js";
 import type { ConnectSyncManager, LocalReactor } from "./local-reactor.js";
 import type { RemoteRegistration } from "./personal-endpoint.js";
@@ -101,7 +102,7 @@ export function createConnectStoragePort(
       // client, so the drive stays on this device.
       const { client } = requireLocalReactor();
       const handle = await client.write.drives.create({
-        global: { name },
+        global: { name, icon: BILLING_DRIVE_ICON },
         preferredEditor: BILLING_APP_ID,
       });
       await handle.readable;

@@ -5,6 +5,7 @@ import {
 } from "./connect-port.js";
 import type { ConnectClient, ConnectSyncManager } from "./connect-port.js";
 import { NO_LOCAL_REACTOR_REASON } from "./local-reactor.js";
+import { BILLING_DRIVE_ICON } from "../lib/billing-icon.js";
 import {
   BillingPrivateIndex,
   PrivateIndexRefusedError,
@@ -203,7 +204,7 @@ describe("createConnectStoragePort (production wiring against window.ph)", () =>
     const id = await port.createLocalDrive("Billing · private drafts");
     expect(id).toBe("drive-created-local");
     expect(fake.driveCreate).toHaveBeenCalledWith({
-      global: { name: "Billing · private drafts" },
+      global: { name: "Billing · private drafts", icon: BILLING_DRIVE_ICON },
       preferredEditor: "billing",
     });
 

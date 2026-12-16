@@ -529,7 +529,8 @@ The embedded stock invoice editor still renders PDF-import and payment buttons. 
 
 In `powerhouse.config.json`:
 
-- `connect.branding`: app name **Powerhouse Billing**, icon master `hosts/connect/branding/billing-icon.png` (1024 px). To update the icon, edit `billing-icon.svg` and re-render sizes `16`, `32`, `64`, `192`, `512`, and `1024` with `rsvg-convert -w <n> -h <n> billing-icon.svg -o billing-icon_<n>x<n>.png`.
+- `connect.branding`: app name **Powerhouse Billing**. `icon` stays `null`, so Connect keeps its own icon. Billing's icon is the Billing drive's icon instead: `hosts/switchboard/host.js` reads `hosts/connect/branding/billing-icon.svg` and gives it to the `powerhouse` drive as a data URI, which Connect shows on the drive's card and in the sidebar.
+- The Switchboard sets a declared drive's `icon` and `preferredEditor` only when it creates the drive. For a drive created earlier, dispatch `SET_DRIVE_ICON` (scope `global`, input `{ "icon": "<data URI>" }`) and, if its card reads **Drive Explorer App**, `SET_PREFERRED_EDITOR` (scope `header`, input `{ "preferredEditor": "billing" }`).
 - `connect.packages.externalEnabled: false`: Billing runs only bundled packages.
 - `connect.ai.assistantEnabled: false`, Sentry `dsn: null`, OpenPanel `clientId: ""`: keep off so app activity is not sent to third parties.
 - `connect.reactor`: enforcement flags stay off to match Switchboard. Change them only across Connect and Switchboard together.

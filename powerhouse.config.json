@@ -15,7 +15,7 @@
   "connect": {
     "branding": {
       "appName": "Powerhouse Billing",
-      "icon": "hosts/connect/branding/billing-icon.png",
+      "icon": null,
       "favicon": null,
       "loader": null
     },

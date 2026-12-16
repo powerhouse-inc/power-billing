@@ -141,7 +141,7 @@ export function DraftPageShell({
     : null;
 
   return (
-    <div className="bl-doc-shell">
+    <div className="bl-doc-shell bl-doc-shell-wide">
       <div className="bl-doc-header">
         <div className="bl-row">
           <Button kind="quiet" onClick={onBack}>

@@ -64,7 +64,7 @@ The interactive [Foundations](index.html#foundations) view shows both themes sid
 | Receipt confirmed      | `--bl-green`      | `#12683F` | `#8EE4B6` |
 | Payment issue          | `--bl-red`        | `#AC302C` | `#FFA9A3` |
 
-The [Billing icon](app-icon.svg) uses a white receipt and blue payment arrow on the same charcoal tile as Power BD. Its 512 × 512 canvas has a 68-unit corner radius. Exports are available at [512 px](app-icon.png) and [128 px](app-icon-128.png). Keep the line artwork decorative. Never use its shape to imply a financial trend.
+The [Billing icon](app-icon.svg) uses a white receipt and an amber payment arrow on a bright blue tile, so it stands out from Connect's grey drive icons. It is the same file as `hosts/connect/branding/billing-icon.svg`, which the Billing drives and the app's own `BillingIcon` use; a test keeps the copies identical. Its 512 × 512 canvas has a 68-unit corner radius. Exports are available at [512 px](app-icon.png) and [128 px](app-icon-128.png). Keep the line artwork decorative. Never use its shape to imply a financial trend.
 
 ### Layout and interaction
 

@@ -1091,7 +1091,18 @@
   flex-direction: column;
   gap: var(--bl-4);
   max-width: 1120px;
+  min-width: 0;
   margin: auto;
+}
+
+/* The invoice editor uses the whole work area; its own `container` class
+   centres it, so Billing adds no width limit around it. */
+.billing .bl-doc-shell.bl-doc-shell-wide {
+  max-width: none;
+}
+
+.billing .ba-scroll .bl-content:has(> .bl-doc-shell-wide) {
+  max-width: none;
 }
 
 .billing .bl-doc-header {
@@ -1147,8 +1158,19 @@
   background: var(--bl-surface);
   border: 1px solid var(--bl-line);
   border-radius: var(--bl-radius-lg);
-  overflow: clip;
+  /* The invoice editor's line-item table has a fixed minimum width: scroll
+     it sideways on a narrow screen rather than cutting it off. */
+  overflow-x: auto;
+  overflow-y: hidden;
   min-height: 360px;
+  /* The invoice package is laid out for normal wrapping; Billing's
+     overflow-wrap: anywhere split its buttons letter by letter. */
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.billing .bl-invoice-embed button {
+  white-space: nowrap;
 }
 
 /* Dark-mode theming for embedded @powerhousedao/invoice form fields.
