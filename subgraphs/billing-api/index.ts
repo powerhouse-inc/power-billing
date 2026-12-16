@@ -8,6 +8,7 @@ import {
   Subgraph,
   type Context,
   type SchemaBuilder,
+  type SubgraphArgs,
   type SubgraphSchemaEntry,
 } from "@powerhousedao/reactor-api";
 import { ph } from "document-model";
@@ -32,6 +33,17 @@ export class BillingApiSubgraph extends Subgraph {
 
   #api: BillingApi | undefined;
   readonly #contexts = new WeakMap<BillingRequest, Context>();
+  /**
+   * The host's attachment clients by subject (reactor-api index.d.mts:1157,
+   * :1580; AttachmentClientProvider.forSubject index.mjs:11253-11255). Only
+   * the evidence check of repair uses it, with a `memberSubject` (07f M2).
+   */
+  readonly #attachmentProvider: SubgraphArgs["attachments"];
+
+  constructor(args: SubgraphArgs) {
+    super(args);
+    this.#attachmentProvider = args.attachments;
+  }
   #sweepTimer: ReturnType<typeof setInterval> | undefined;
   #sweeping: Promise<void> | undefined;
 
@@ -47,6 +59,39 @@ export class BillingApiSubgraph extends Subgraph {
         // The host's own reads: workspace lookups run outside any caller's view.
         hostRead: () => this.readClient,
         clientsOf: (request) => this.clientsOf(this.#contexts.get(request)),
+        // As the request's caller. A request no resolver registered fails
+        // loudly rather than read as whatever it carries (07f review M2).
+        attachmentsFor: (request) => {
+          const context = this.#contexts.get(request);
+          if (!context) {
+            throw new Error("billing-api: attachments for an unknown request");
+          }
+          return this.attachmentsFor(context);
+        },
+        // Repair, as a stale claim's contributor: the subject is built only
+        // by memberSubject (documents.ts), an address with no app key.
+        attachmentsForSubject: (subject) => {
+          if (!this.#attachmentProvider) {
+            throw new Error(
+              "This host provides no attachment client to subgraphs",
+            );
+          }
+          return this.#attachmentProvider.forSubject({
+            address: subject.address,
+          });
+        },
+        // The host key and K, by did and by K's Renown address. Without K
+        // loaded the check fails closed. The host's own Renown address is
+        // not exposed to subgraphs (only to processors, reactor-api
+        // index.mjs:12749-12757); members are wallet addresses, never dids.
+        refusedSubjects: async () => {
+          const billing = await loadBillingSigner();
+          return [
+            await BillingIndex.hostKeyDid(this.relationalDb),
+            billing.did,
+            billing.signer.user?.address,
+          ];
+        },
         requireProtection: !allowOpenPolicy,
       });
       this.#api = createBillingApi(documents, {

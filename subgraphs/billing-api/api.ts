@@ -282,6 +282,28 @@ const isDenial = (error: unknown) =>
 const STILL_PUBLISHING =
   "This submission is still being published. Try again shortly.";
 
+/** 07f: an evidence file is not readable through the new invoice yet. */
+const EVIDENCE_NOT_READY =
+  "An evidence file has not reached the organization yet. Submit again to finish; your submission is kept.";
+
+/** 07f: the host could not decide whether the evidence is readable. */
+const EVIDENCE_UNCHECKED =
+  "The evidence files could not be checked right now. Submit again shortly; your submission is kept.";
+
+/**
+ * The evidence window and its step (07f). Sized from V4, the lag between an
+ * invoice job being readable and the host serving its refs. On the e2e
+ * Switchboard (2026-12-16, 50 samples) the first read after the job
+ * returned was already served every time (one round trip, 10-22 ms). The
+ * window allows about 100 times that for a slower read model, and stays
+ * short enough for one request; the client retries EVIDENCE_PENDING itself.
+ */
+const EVIDENCE_WINDOW_MS = 2_000;
+const EVIDENCE_RETRY_MS = 200;
+
+const realSleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 const RELEASED_BY_REPAIR =
   "Released by repair: its invoice was not published and nobody retried.";
 
@@ -348,10 +370,22 @@ export type BillingApiOptions = {
   staleAfterMs?: number;
   /**
    * How long a stale PUBLISHING claim whose document is ISSUED but does not
-   * match the claim may wait for a same-key retry before repair abandons it
-   * (default 24 h, the attachment reservation lifetime; 07d comment item 3).
+   * match the claim, or whose evidence is pending or cannot be checked, may
+   * wait for a same-key retry before repair abandons it (default 24 h, the
+   * attachment reservation lifetime; 07d comment item 3, 07f review M1).
    */
   attachmentReservationMs?: number;
+  /**
+   * How long a submit waits for its evidence to be readable through the new
+   * invoice before answering EVIDENCE_PENDING (07f). The host indexes an
+   * operation's `AttachmentRef` inputs shortly after the operation is
+   * applied; the default covers that lag (V4, measured in 07f) with margin.
+   */
+  evidenceWindowMs?: number;
+  /** The pause between two evidence checks inside the window (07f). */
+  evidenceRetryMs?: number;
+  /** Waits between evidence checks; tests replace it. */
+  sleep?: (ms: number) => Promise<void>;
   /**
    * Earlier billing keys' dids (BILLING_SIGNER_PREVIOUS_DIDS): READ rows they
    * granted are billing-api's too, so a key rotation moves them to K (07e).
@@ -362,6 +396,12 @@ export type BillingApiOptions = {
    * the rest wait for the next command (07e review M4).
    */
   repairsPerCommand?: number;
+  /**
+   * How long a record whose repair left it as it was, or failed, is skipped
+   * by later commands' repair in this process (default 10 min), so stuck
+   * records cannot take every command's `repairsPerCommand` (07f review M1).
+   */
+  repairBackoffMs?: number;
   /**
    * Host permission reads, and invoice reads for drift, one sweep makes at
    * most (default 500). What is left over is checked first by the next
@@ -400,6 +440,7 @@ export function createBillingApi(
   options: BillingApiOptions = {},
 ) {
   const now = options.now ?? (() => new Date());
+  const sleep = options.sleep ?? realSleep;
   // Write-through entries that cover processor lag (design D5), by app drive.
   const knownWorkspaces = new Map<string, KnownWorkspace>();
   const lagWindowMs = options.indexLagWindowMs ?? 120_000;
@@ -1773,6 +1814,18 @@ export function createBillingApi(
       }
     }
 
+    // 07f: into review only once every file is readable through this invoice.
+    const evidence = await checkEvidence(
+      ref,
+      record,
+      request,
+      (evidenceRef, signal) =>
+        documents.statAttachment(documentId, evidenceRef, request, signal),
+      { wait: true },
+    );
+    if (evidence === "pending") fail("EVIDENCE_PENDING", EVIDENCE_NOT_READY);
+    if (evidence === "unavailable") fail("UNAVAILABLE", EVIDENCE_UNCHECKED);
+
     assertActionsApplied(
       await documents.dispatchWorkspace(
         ref.workspaceId,
@@ -1838,7 +1891,67 @@ export function createBillingApi(
     );
   }
 
-  /** Best effort: a record left PUBLISHING is hidden and resolved by a retry or by repair (07e). */
+  /**
+   * The evidence check (07f; design 07 D6 step 4). Grants the contributor
+   * READ on the PUBLISHING document (D4, `readersOf`), then stats every ref
+   * through it with `stat`, as the contributor, until all are `available`.
+   * `pending`, AttachmentNotFound and AttachmentPending (bytes not sent yet,
+   * or the reference index behind the invoice job, V4) are retried within
+   * `evidenceWindowMs` when `wait` is set, then answer `pending`. Any other
+   * failure answers `unavailable` at once: AttachmentAccessUnavailable and
+   * AttachmentAccessFailed by name, as the docs ask (09-attachments/04), a
+   * reader row that could not be written, or anything unknown. Only
+   * `available` may lead to PUBLISH. No evidence: nothing is checked.
+   * The window ends after `ceil(window / step) + 1` passes even if the clock
+   * stands still, and no host call outlives what is left of it (07f review
+   * L3); a call cut off that way counts as `pending`.
+   */
+  async function checkEvidence(
+    ref: WorkspaceRef,
+    record: SubmissionRecord,
+    request: BillingRequest,
+    stat: (ref: string, signal: AbortSignal) => Promise<{ status: string }>,
+    { wait }: { wait: boolean },
+  ): Promise<"available" | "pending" | "unavailable"> {
+    const waiting = new Set(record.evidence.map((e) => e.ref));
+    if (waiting.size === 0) return "available";
+    const totals = await syncReaders(ref, [record.id], request);
+    if (totals.errors > 0) return "unavailable";
+    const fullWindow = options.evidenceWindowMs ?? EVIDENCE_WINDOW_MS;
+    const step = Math.max(1, options.evidenceRetryMs ?? EVIDENCE_RETRY_MS);
+    const window = wait ? fullWindow : 0;
+    const deadline = now().getTime() + window;
+    const passes = Math.ceil(window / step) + 1;
+    for (let pass = 1; ; pass++) {
+      // Without a wait (repair) one pass still gets the full window per call.
+      const left = wait ? deadline - now().getTime() : fullWindow;
+      const signal = AbortSignal.timeout(Math.max(1, left));
+      for (const evidenceRef of [...waiting]) {
+        let status: string;
+        try {
+          ({ status } = await stat(evidenceRef, signal));
+        } catch (error) {
+          const name = (error as { name?: unknown } | null)?.name;
+          if (name === "AttachmentNotFound" || name === "AttachmentPending") {
+            continue;
+          }
+          if (signal.aborted) return "pending";
+          options.onUnexpected?.(error);
+          return "unavailable";
+        }
+        if (status === "available") waiting.delete(evidenceRef);
+      }
+      if (waiting.size === 0) return "available";
+      const remaining = deadline - now().getTime();
+      if (remaining <= 0 || pass >= passes) return "pending";
+      await sleep(Math.min(step, remaining));
+    }
+  }
+
+  /**
+   * Best effort: a record left PUBLISHING is hidden and resolved by a retry
+   * or by repair (07e). The contributor's PUBLISHING row goes with it (07f).
+   */
   async function abandon(
     caller: Caller,
     ref: WorkspaceRef,
@@ -1865,6 +1978,8 @@ export function createBillingApi(
     } catch (error) {
       options.onUnexpected?.(error);
     }
+    // An ABANDONED record has no readers (07e review L5); never throws.
+    await syncReaders(ref, [id], request);
   }
 
   // -------------------------------------------------------------------------
@@ -2121,32 +2236,60 @@ export function createBillingApi(
   /**
    * A PUBLISHING claim nobody retried, once stale (07d comment item 3): no
    * document, an untouched or half-built one → ABANDON; ISSUED and matching
-   * the claim → PUBLISH; ISSUED but not verifiable → ABANDON only after the
-   * attachment reservation lifetime. A same-key submit in this process holds
-   * the record's lock and is left alone; across replicas the reducers decide
-   * (PUBLISH and ABANDON each refuse the other's result).
+   * the claim with its evidence readable as the contributor (07f) →
+   * PUBLISH; ISSUED but not verifiable, its evidence still pending, or the
+   * host unable to decide on it → ABANDON only after the attachment
+   * reservation lifetime (design 07 D7; 07f review M1). A same-key submit in
+   * this process holds the record's lock and is left alone; across replicas
+   * the reducers decide (PUBLISH and ABANDON each refuse the other's
+   * result). Answers `waiting` when the claim was left as it was, so
+   * `repairDue` backs it off.
    */
   async function repairPublishing(
     caller: Caller,
     ref: WorkspaceRef,
     id: string,
     request: BillingRequest,
-  ): Promise<void> {
-    if (submitLocks.has(id)) return;
-    await withLock(submitLocks, id, async () => {
+  ): Promise<"done" | "waiting" | "busy"> {
+    if (submitLocks.has(id)) return "busy";
+    return withLock(submitLocks, id, async () => {
       const record = findRecord(
         (await documents.readWorkspace(ref.workspaceId, request)).submissions,
         id,
       );
-      if (record?.phase !== "PUBLISHING" || !isStale(record.updatedAt)) return;
+      if (record?.phase !== "PUBLISHING" || !isStale(record.updatedAt)) {
+        return "done";
+      }
       if (record.documentId == null) {
-        return abandon(caller, ref, id, request, RELEASED_BY_REPAIR);
+        await abandon(caller, ref, id, request, RELEASED_BY_REPAIR);
+        return "done";
       }
-      const invoice = await documents.readInvoice(record.documentId, request);
+      const documentId = record.documentId;
+      const invoice = await documents.readInvoice(documentId, request);
       if (invoice.status !== "ISSUED") {
-        return abandon(caller, ref, id, request, RELEASED_BY_REPAIR);
+        await abandon(caller, ref, id, request, RELEASED_BY_REPAIR);
+        return "done";
       }
-      if (matchesClaim(record, invoice)) {
+      // A failed evidence check never publishes (07f). Repair checks once,
+      // as the contributor whose files they are: the same host rule as
+      // their own retry, which this command's caller cannot stand in for.
+      // The subject is the contributor's address alone (memberSubject).
+      const evidence = matchesClaim(record, invoice)
+        ? await checkEvidence(
+            ref,
+            record,
+            request,
+            (evidenceRef, signal) =>
+              documents.statAttachmentAs(
+                documentId,
+                evidenceRef,
+                record.contributor,
+                signal,
+              ),
+            { wait: false },
+          )
+        : "mismatch";
+      if (evidence === "available") {
         assertActionsApplied(
           await documents.dispatchWorkspace(
             ref.workspaceId,
@@ -2161,14 +2304,32 @@ export function createBillingApi(
           ),
           1,
         );
-        return;
+        return "done";
       }
       const reservationMs = options.attachmentReservationMs ?? 86_400_000;
       if (now().getTime() - Date.parse(record.updatedAt) > reservationMs) {
-        return abandon(caller, ref, id, request, RELEASED_BY_REPAIR);
+        await abandon(caller, ref, id, request, RELEASED_BY_REPAIR);
+        return "done";
       }
+      return "waiting";
     });
   }
+
+  /**
+   * Records whose last repair left them as they were (or threw), by
+   * `workspaceId/id`, with the time they are due again (07f review M1).
+   * Per process; a record backing off takes no `repairsPerCommand` slot.
+   */
+  const repairBackoff = new Map<string, number>();
+  const backoffKey = (ref: WorkspaceRef, id: string) =>
+    `${ref.workspaceId}/${id}`;
+  const backingOff = (ref: WorkspaceRef, id: string) => {
+    const until = repairBackoff.get(backoffKey(ref, id));
+    if (until === undefined) return false;
+    if (now().getTime() < until) return true;
+    repairBackoff.delete(backoffKey(ref, id));
+    return false;
+  };
 
   /** Records the sweep found drifting from their invoice, by workspace, for the next command. */
   const driftFlags = new Map<string, Set<string>>();
@@ -2204,17 +2365,32 @@ export function createBillingApi(
           s.id !== except &&
           ((s.pending != null && isStale(s.pending.at)) ||
             (s.phase === "PUBLISHING" && isStale(s.updatedAt)) ||
-            flagged?.has(s.id)),
+            flagged?.has(s.id)) &&
+          !backingOff(ref, s.id),
       )
       .sort((a, b) => since(a) - since(b))
       .slice(0, Math.max(0, options.repairsPerCommand ?? 5));
     if (due.length === 0) return state;
     const published: string[] = [];
+    const backoffMs = options.repairBackoffMs ?? 600_000;
     for (const record of due) {
       flagged?.delete(record.id);
       try {
         if (record.phase === "PUBLISHING") {
-          await repairPublishing(caller, ref, record.id, request);
+          const outcome = await repairPublishing(
+            caller,
+            ref,
+            record.id,
+            request,
+          );
+          if (outcome === "waiting") {
+            repairBackoff.set(
+              backoffKey(ref, record.id),
+              now().getTime() + backoffMs,
+            );
+          } else if (outcome === "done") {
+            repairBackoff.delete(backoffKey(ref, record.id));
+          }
           published.push(record.id);
         } else if (record.phase === "PUBLISHED" && record.documentId) {
           // Fresh, as an earlier repair or another replica may have moved it.
@@ -2241,6 +2417,11 @@ export function createBillingApi(
           }
         }
       } catch (error) {
+        // A repair that keeps failing backs off too (07f review M1).
+        repairBackoff.set(
+          backoffKey(ref, record.id),
+          now().getTime() + backoffMs,
+        );
         options.onUnexpected?.(error);
       }
     }

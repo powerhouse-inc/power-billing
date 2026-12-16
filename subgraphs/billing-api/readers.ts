@@ -10,8 +10,10 @@
  * waits for review, and what they decided while they keep the role; payment
  * operators in the payment queue and on PAYMENTCLOSED. The previous version
  * of a correction is a record of its own, so its readers are exactly those
- * `readablePrevious` admits. Administrators by role alone, unpublished and
- * abandoned records, and orphan documents get nobody.
+ * `readablePrevious` admits. A claim still PUBLISHING with evidence gets its
+ * contributor alone, for the evidence check (D4, 07f). Administrators by
+ * role alone, other unpublished and abandoned records, and orphan documents
+ * get nobody.
  */
 import type { WorkspaceState } from "./documents.js";
 import { canView, type SubmissionRecord } from "./view.js";
@@ -26,7 +28,9 @@ export function readersOf(
 ): string[] {
   const organization = state.organization;
   if (!organization || organization.retired) return [];
-  if (record.phase !== "PUBLISHED" || !record.documentId) return [];
+  if (!record.documentId) return [];
+  if (record.phase === "PUBLISHING") return evidenceChecker(state, record);
+  if (record.phase !== "PUBLISHED") return [];
   const members = new Map(
     state.members.map((member) => [member.address.toLowerCase(), member]),
   );
@@ -43,6 +47,24 @@ export function readersOf(
       ),
     )
     .sort();
+}
+
+/**
+ * D4 "Invoice (record PUBLISHING) → contributor" (07f): the contributor
+ * alone, while they hold the contributor role, and only when the claim
+ * has evidence, because the evidence check reads it as them (D6 step 4).
+ * Nobody else reads a document before PUBLISH. ABANDON or PUBLISH ends it.
+ */
+function evidenceChecker(
+  state: WorkspaceState,
+  record: SubmissionRecord,
+): string[] {
+  if (record.evidence.length === 0) return [];
+  const contributor = record.contributor.toLowerCase();
+  const member = state.members.find(
+    (m) => m.address.toLowerCase() === contributor,
+  );
+  return member?.roles.includes("contributor") ? [contributor] : [];
 }
 
 /** Every record in `record`'s correction chain: what it replaces and what replaces it. */

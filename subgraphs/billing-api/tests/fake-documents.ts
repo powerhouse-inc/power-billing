@@ -38,6 +38,7 @@ import {
 } from "../../../processors/billing-index/test-signers.js";
 import {
   indexedAppDrives,
+  memberSubject,
   organizationOf,
   selectWorkspace,
   type ActionOutcome,
@@ -90,6 +91,20 @@ export type FakeDocumentHostView = {
   grants: FakeGrant[];
 };
 
+/**
+ * The organization Switchboard's copy of an evidence file (07f), by ref:
+ * `available` (the default), `pending` (reserved, bytes not sent:
+ * AttachmentPending),
+ * `missing` (never uploaded: AttachmentNotFound), or the access failure
+ * the host would throw, by name.
+ */
+export type FakeEvidenceBytes =
+  | "available"
+  | "pending"
+  | "missing"
+  | "AttachmentAccessUnavailable"
+  | "AttachmentAccessFailed";
+
 /** A stored operation: the action as admitted, with its signer did. */
 export type FakeLoggedOperation = {
   action: WorkspaceAction | InvoiceAction;
@@ -126,6 +141,17 @@ export type FakeBillingDocuments = BillingDocuments & {
   afterPermissionRead?: (documentId: string) => void | Promise<void>;
   /** When set, permission writes on this document throw (07e M3). */
   failPermissionWrites: string | null;
+  /** Evidence bytes on the host by ref; a ref not listed is `available` (07f). */
+  evidence: Map<string, FakeEvidenceBytes>;
+  /**
+   * Answers of the reference index still to come for a ref: while above
+   * zero, a stat of that ref is AttachmentNotFound and counts one down (V4).
+   */
+  referenceLag: Map<string, number>;
+  /** Every `statAttachment` and `statAttachmentAs` call, as `address ref@documentId`. */
+  statCalls: string[];
+  /** The `statAttachmentAs` calls alone, in the same form (07f review M2). */
+  subjectCalls: string[];
   /** Applies the jobs held back by `apply-later`, in order. */
   releaseHeldInvoiceJobs(): Promise<void>;
   /** The name an invoice document was created with. */
@@ -489,6 +515,45 @@ export function createFakeBillingDocuments(
     },
   };
 
+  /** As reactor-api's AuthorizedAttachmentService would answer `address` (07f). */
+  async function statAs(
+    documentId: string,
+    ref: string,
+    address: string,
+  ): Promise<{ status: string }> {
+    await Promise.resolve();
+    fake.statCalls.push(`${address} ${ref}@${documentId}`);
+    const named = (name: string) =>
+      Object.assign(new Error(`${name}: ${ref}`), { name });
+    // As reactor-api's AuthorizedAttachmentService.decideRead: the index
+    // first, then the caller's read, then an operation carrying the ref.
+    const bytes = fake.evidence.get(ref) ?? "available";
+    if (
+      bytes === "AttachmentAccessUnavailable" ||
+      bytes === "AttachmentAccessFailed"
+    ) {
+      throw named(bytes);
+    }
+    const carried = (logs.get(documentId) ?? []).some(
+      (entry) =>
+        entry.outcome.kind === "applied" &&
+        JSON.stringify(entry.action.input).includes(ref),
+    );
+    if (!address || !carried || !fake.canHostRead(documentId, address)) {
+      throw named("AttachmentNotFound");
+    }
+    const lag = fake.referenceLag.get(ref) ?? 0;
+    if (lag > 0) {
+      fake.referenceLag.set(ref, lag - 1);
+      throw named("AttachmentNotFound");
+    }
+    if (bytes === "missing") throw named("AttachmentNotFound");
+    // The adapter reads the header with `download`, which throws for an
+    // upload that has not finished instead of answering `pending`.
+    if (bytes === "pending") throw named("AttachmentPending");
+    return { status: bytes };
+  }
+
   const fake: FakeBillingDocuments = {
     indexReady: true,
     indexLag: false,
@@ -497,6 +562,10 @@ export function createFakeBillingDocuments(
     permissionWrites: [],
     permissionReads: [],
     failPermissionWrites: null,
+    evidence: new Map(),
+    referenceLag: new Map(),
+    statCalls: [],
+    subjectCalls: [],
 
     markQuery(request) {
       queryRequests.add(request);
@@ -627,6 +696,21 @@ export function createFakeBillingDocuments(
 
     revokeReaders(documentId, users, granter) {
       return revokeManaged(permissionRows, documentId, users, granter);
+    },
+
+    statAttachment(documentId, ref, request) {
+      return statAs(
+        documentId,
+        ref,
+        request.user?.address?.toLowerCase() ?? "",
+      );
+    },
+
+    async statAttachmentAs(documentId, ref, address) {
+      // The adapter's own subject rule, with no host or K address to refuse.
+      const subject = memberSubject(address, []);
+      fake.subjectCalls.push(`${subject.address} ${ref}@${documentId}`);
+      return statAs(documentId, ref, subject.address);
     },
 
     listLedger(ledgerDriveId) {

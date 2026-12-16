@@ -19,6 +19,7 @@ import type { DB } from "../../../processors/billing-index/schema.js";
 import { signFor } from "../../../processors/billing-index/test-signers.js";
 import {
   createSwitchboardDocuments,
+  memberSubject,
   type SwitchboardDocumentsDeps,
 } from "../documents.js";
 import { AccessRemovalFailed } from "../readers.js";
@@ -77,6 +78,11 @@ function stubDocument(id: string, documentType: string): PHDocument {
   };
 }
 
+/** The host key, K and K's Renown address, as `refusedSubjects` answers them (07f M2). */
+const HOST_DID = "did:key:zHostKey";
+const K_DID = "did:key:zBillingKey";
+const K_ADDRESS = "0x" + "b".repeat(40);
+
 function adapter(
   options: {
     permissions?: boolean;
@@ -97,6 +103,10 @@ function adapter(
     >;
     /** Target ids of each document's outgoing `child` edges, in pages. */
     children?: Map<string, string[][]>;
+    /** What the host's attachment client answers a download (07f). */
+    attachment?: () => Promise<{ status: string }>;
+    /** The host key's did, K's did and K's address, by default (07f M2). */
+    refusedSubjects?: (string | null | undefined)[] | Error;
   } = {},
 ) {
   const calls: string[] = [];
@@ -217,12 +227,51 @@ function adapter(
         }),
     },
   );
+  const attachmentClient = (who: string) => ({
+    async download({
+      ref,
+      documentId,
+      signal,
+    }: {
+      ref: string;
+      documentId: string;
+      signal?: AbortSignal;
+    }) {
+      calls.push(
+        `attachments(${who}).download(${ref}, ${documentId}${signal ? ", signal" : ""})`,
+      );
+      const header = await (
+        options.attachment ?? (() => Promise.resolve({ status: "available" }))
+      )();
+      return {
+        header,
+        body: {
+          cancel: () => {
+            calls.push("body.cancel()");
+            return Promise.resolve();
+          },
+        },
+      };
+    },
+  });
   const port = createSwitchboardDocuments({
     relationalDb: db,
     getPermissionService: () =>
       options.permissions === false ? undefined : permissions,
     hostRead: () => hostRead,
     clientsOf: () => ({ read, write }),
+    attachmentsFor: (request) =>
+      attachmentClient(request.user?.address ?? "anonymous"),
+    attachmentsForSubject: (subject) =>
+      attachmentClient(
+        `subject ${JSON.stringify(subject)}${"key" in subject ? " WITH KEY" : ""}`,
+      ),
+    refusedSubjects: () =>
+      options.refusedSubjects instanceof Error
+        ? Promise.reject(options.refusedSubjects)
+        : Promise.resolve(
+            options.refusedSubjects ?? [HOST_DID, K_DID, K_ADDRESS],
+          ),
     requireProtection: options.requireProtection ?? true,
   });
   return { port, calls, permissions };
@@ -609,5 +658,128 @@ describe("Switchboard adapter: readers (07e)", () => {
     entry.operation.action = action;
     await index.onOperations([entry]);
     expect(await port.listAppDrives()).toEqual([APP_DRIVE]);
+  });
+});
+
+describe("Switchboard adapter: evidence (07f)", () => {
+  const REF = `attachment://v1:${"a".repeat(64)}`;
+
+  it("reads the header as the request's caller through the document, and never the bytes", async () => {
+    const { port, calls } = adapter();
+    expect(
+      await port.statAttachment("inv-1", REF, { user: { address: "0xa1" } }),
+    ).toEqual({ status: "available" });
+    expect(calls).toEqual([
+      `attachments(0xa1).download(${REF}, inv-1)`,
+      "body.cancel()",
+    ]);
+  });
+
+  it("passes the caller's abort signal on to the download (07f review L3)", async () => {
+    const { port, calls } = adapter();
+    await port.statAttachment(
+      "inv-1",
+      REF,
+      { user: { address: "0xa1" } },
+      AbortSignal.timeout(1_000),
+    );
+    expect(calls[0]).toBe(`attachments(0xa1).download(${REF}, inv-1, signal)`);
+  });
+
+  it("checks as a named member through forSubject, with the address alone and no app key (07f M2)", async () => {
+    const { port, calls } = adapter();
+    const alice = "0x" + "A1".repeat(20);
+    expect(await port.statAttachmentAs("inv-1", REF, alice)).toEqual({
+      status: "available",
+    });
+    expect(calls).toEqual([
+      `attachments(subject {"address":"${alice.toLowerCase()}"}).download(${REF}, inv-1)`,
+      "body.cancel()",
+    ]);
+  });
+
+  it("refuses to check as anyone but a member's address, and never as the host or K (07f M2)", async () => {
+    const { port, calls } = adapter();
+    for (const address of [
+      "",
+      "0x",
+      "0xa1",
+      "did:key:zAnyone",
+      HOST_DID,
+      K_DID,
+      K_ADDRESS,
+      K_ADDRESS.toUpperCase().replace("0X", "0x"),
+      ` ${"0x" + "a".repeat(40)}`,
+    ]) {
+      await expect(
+        port.statAttachmentAs("inv-1", REF, address),
+      ).rejects.toMatchObject({ name: "BillingSubjectRefused" });
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("fails closed when the refused addresses cannot be read (07f M2)", async () => {
+    const { port, calls } = adapter({
+      refusedSubjects: new Error("K not loaded"),
+    });
+    await expect(
+      port.statAttachmentAs("inv-1", REF, "0x" + "a".repeat(40)),
+    ).rejects.toThrow("K not loaded");
+    expect(calls).toEqual([]);
+  });
+
+  it("passes the host's error through with its name", async () => {
+    const { port } = adapter({
+      attachment: () =>
+        Promise.reject(
+          Object.assign(new Error("pending"), { name: "AttachmentPending" }),
+        ),
+    });
+    await expect(
+      port.statAttachment("inv-1", REF, { user: { address: "0xa1" } }),
+    ).rejects.toMatchObject({ name: "AttachmentPending" });
+  });
+});
+
+describe("memberSubject (07f M2)", () => {
+  const alice = "0x" + "a".repeat(40);
+
+  it("is the lowercased address alone: no app key, so no grant keyed by one applies", () => {
+    const subject = memberSubject(alice.toUpperCase().replace("0X", "0x"), []);
+    expect(subject).toEqual({ address: alice });
+    expect("key" in subject).toBe(false);
+    expect(Object.isFrozen(subject)).toBe(true);
+  });
+
+  it("refuses an empty or malformed address, which would read as the anonymous subject or nobody", () => {
+    for (const address of [
+      undefined,
+      null,
+      "",
+      "0x",
+      "0xa1",
+      42,
+      `${alice}0`,
+    ]) {
+      expect(() => memberSubject(address, [])).toThrow(
+        expect.objectContaining({ name: "BillingSubjectRefused" }),
+      );
+    }
+  });
+
+  it("refuses the host's and K's addresses, in any case", () => {
+    const host = "0x" + "c".repeat(40);
+    for (const address of [
+      host,
+      K_ADDRESS,
+      host.toUpperCase().replace("0X", "0x"),
+    ]) {
+      expect(() => memberSubject(address, [host, null, K_ADDRESS])).toThrow(
+        expect.objectContaining({ name: "BillingSubjectRefused" }),
+      );
+    }
+    expect(memberSubject(alice, [host, null, K_ADDRESS])).toEqual({
+      address: alice,
+    });
   });
 });

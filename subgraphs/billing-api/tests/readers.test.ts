@@ -320,7 +320,13 @@ describe("07e: readers follow status, roles and membership", () => {
     const record = state.submissions.find((s) => s.id === id)!;
     expect(readersOf(state, record)).toEqual(sorted(ALICE, REVIEWER, RITA2));
     expect(readersOf(state, { ...record, phase: "ABANDONED" })).toEqual([]);
-    expect(readersOf(state, { ...record, phase: "PUBLISHING" })).toEqual([]);
+    // 07f (07e review L5): the D4 PUBLISHING row, for the evidence check only.
+    expect(readersOf(state, { ...record, phase: "PUBLISHING" })).toEqual([
+      ALICE,
+    ]);
+    expect(
+      readersOf(state, { ...record, phase: "PUBLISHING", evidence: [] }),
+    ).toEqual([]);
     expect(
       readersOf(
         {
@@ -656,7 +662,8 @@ describe("07e: repair of records nobody touches (07d comment items 1-4)", () => 
     ).toBe("UNAVAILABLE");
     const [claim] = t.documents.workspaceState(t.ref.workspaceId)!.submissions;
     expect(claim.phase).toBe("PUBLISHING");
-    expect(t.readers(claim.documentId!)).toEqual([]);
+    // 07f (07e review L5): the contributor alone, for the evidence check.
+    expect(t.readers(claim.documentId!)).toEqual([ALICE]);
 
     advance(STALE);
     await t.anotherCommand();

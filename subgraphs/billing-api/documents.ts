@@ -153,6 +153,36 @@ export interface BillingDocuments {
     granter: ReaderGranter,
   ): Promise<ReaderChange>;
 
+  /**
+   * The evidence check of a submit (07f; design 07 D6 step 4): the header of
+   * `ref` read through `documentId` with `subgraph.attachmentsFor(request)`,
+   * as the request's caller. The host serves it only when that caller may read the document
+   * and an operation of it carries `ref` in an `AttachmentRef` input
+   * (reactor-api AttachmentAccessService.canReadAttachment). Answers the
+   * header's `status` (`pending` or `available`); the host's errors pass
+   * through unchanged, and callers tell them apart by `name`.
+   */
+  statAttachment(
+    documentId: string,
+    ref: string,
+    request: BillingRequest,
+    signal?: AbortSignal,
+  ): Promise<{ status: string }>;
+
+  /**
+   * `statAttachment` as the member `address` rather than a request's caller:
+   * repair's check of a stale claim, as its contributor (07f review M2). The
+   * subject comes from `memberSubject` alone, so it is a member's address
+   * with no app key, never the host or K; a refused one throws
+   * BillingSubjectRefused before the host is asked.
+   */
+  statAttachmentAs(
+    documentId: string,
+    ref: string,
+    address: string,
+    signal?: AbortSignal,
+  ): Promise<{ status: string }>;
+
   /** Ids of the documents under a ledger drive (`child` edges), for the orphan check (07e). */
   listLedger(ledgerDriveId: string): Promise<string[]>;
 
@@ -368,6 +398,77 @@ async function grantCounts(
   });
 }
 
+/** The part of the host's IAttachmentClient the evidence check uses (07f). */
+export type AttachmentReader = {
+  download(input: {
+    ref: `attachment://v${number}:${string}`;
+    documentId: string;
+    signal?: AbortSignal;
+  }): Promise<{
+    header: { status: string };
+    body: { cancel(): Promise<void> };
+  }>;
+};
+
+/** A member's address as an attachment subject: no app key (07f review M2). */
+export type MemberSubject = { readonly address: string };
+
+const MEMBER_ADDRESS = /^0x[0-9a-f]{40}$/;
+
+function subjectRefused(reason: string): Error {
+  return Object.assign(new Error(`billing-api: ${reason}`), {
+    name: "BillingSubjectRefused",
+  });
+}
+
+/**
+ * The only way billing-api builds an attachment subject that is not a
+ * request's caller (07f review M2): the lowercased wallet address of a
+ * member and nothing else. No app key, so grants keyed by one never apply.
+ * An empty or malformed address throws, as it would read as the anonymous
+ * subject; so does any entry of `refused` (the host's and K's addresses and
+ * dids), whatever its case.
+ */
+export function memberSubject(
+  address: unknown,
+  refused: readonly (string | null | undefined)[],
+): MemberSubject {
+  const lowered = typeof address === "string" ? address.toLowerCase() : "";
+  if (!MEMBER_ADDRESS.test(lowered)) {
+    throw subjectRefused("not a member's wallet address");
+  }
+  if (refused.some((entry) => entry?.toLowerCase() === lowered)) {
+    throw subjectRefused("the host's or the billing key's address");
+  }
+  return Object.freeze({ address: lowered });
+}
+
+/**
+ * The header of `ref` read through `documentId`. The subgraph client
+ * (IAttachmentClient, reactor-attachments client.d.ts:281) declares no
+ * `stat`. `download` runs the same read decision (reactor-api
+ * AuthorizedAttachmentService.decideRead, index.mjs:11168-11211) and answers
+ * the header; the body is cancelled unread. On Switchboard each call also
+ * refreshes the file's last-access time and opens, then releases, a read
+ * stream (reactor-attachments index.js:317-330, :279-282; 07f review L1). A
+ * pending upload throws AttachmentPending instead of answering `pending`.
+ * validation.ts admits only v1 refs.
+ */
+async function headerOf(
+  client: AttachmentReader,
+  documentId: string,
+  ref: string,
+  signal?: AbortSignal,
+): Promise<{ status: string }> {
+  const { header, body } = await client.download({
+    ref: ref as `attachment://v1:${string}`,
+    documentId,
+    ...(signal ? { signal } : {}),
+  });
+  await body.cancel().catch(() => undefined);
+  return { status: header.status };
+}
+
 export type SwitchboardDocumentsDeps = {
   relationalDb: IRelationalDb;
   getPermissionService: () => PermissionService | undefined;
@@ -384,6 +485,19 @@ export type SwitchboardDocumentsDeps = {
       readonly drives: Pick<IReactorWriteClient["drives"], "addFile">;
     };
   };
+  /** The subgraph's attachment client bound to the request's caller (`attachmentsFor`). */
+  attachmentsFor: (request: BillingRequest) => AttachmentReader;
+  /**
+   * The host's attachment client for a subject (the subgraph constructor's
+   * `attachments.forSubject`). Only `statAttachmentAs` calls it, with a
+   * subject `memberSubject` built.
+   */
+  attachmentsForSubject: (subject: MemberSubject) => AttachmentReader;
+  /**
+   * Addresses and dids `memberSubject` refuses: the host key's and K's,
+   * and K's Renown address when it has one. A rejection fails the check.
+   */
+  refusedSubjects: () => Promise<readonly (string | null | undefined)[]>;
   /**
    * False only on the OPEN development path: then a missing permission
    * service skips protection instead of failing closed (07c review M1).
@@ -562,6 +676,20 @@ export function createSwitchboardDocuments(
       const permissions = permissionsOrThrow();
       if (!permissions) return NO_CHANGE();
       return revokeManaged(permissions, documentId, users, granter);
+    },
+
+    statAttachment(documentId, ref, request, signal) {
+      return headerOf(deps.attachmentsFor(request), documentId, ref, signal);
+    },
+
+    async statAttachmentAs(documentId, ref, address, signal) {
+      const subject = memberSubject(address, await deps.refusedSubjects());
+      return headerOf(
+        deps.attachmentsForSubject(subject),
+        documentId,
+        ref,
+        signal,
+      );
     },
 
     async listLedger(ledgerDriveId) {
