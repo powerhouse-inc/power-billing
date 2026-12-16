@@ -49,6 +49,7 @@ export function DraftPageShell({
     invoice: InvoiceSnapshot;
     evidence: Evidence[];
     replaces: string | null;
+    changeNote?: string | null;
   }) => Promise<void>;
 }) {
   const [pendingState, setPendingState] = useState<InvoiceState | null>(null);
@@ -93,6 +94,7 @@ export function DraftPageShell({
       invoice: InvoiceSnapshot;
       evidence: Evidence[];
       replaces: string | null;
+      changeNote?: string | null;
     }) => {
       await onSubmitDraft(payload);
       setPendingState(null);
@@ -102,6 +104,10 @@ export function DraftPageShell({
     },
     [onSubmitDraft],
   );
+
+  const replacingSubmission = initialReplacesId
+    ? (rejectedSubmissions.find((s) => s.id === initialReplacesId) ?? null)
+    : null;
 
   const currentGlobal = draftDoc?.state.global;
   const displayNo = currentGlobal?.invoiceNo.trim() || "Untitled draft";
@@ -139,10 +145,7 @@ export function DraftPageShell({
         </div>
         <div className="bl-row">
           {displayAmount ? (
-            <span
-              className="bl-money"
-              style={{ fontSize: "var(--bl-title)", marginRight: "8px" }}
-            >
+            <span className="bl-money bl-doc-total bl-mr-2">
               {displayAmount}
             </span>
           ) : null}
@@ -159,10 +162,22 @@ export function DraftPageShell({
         </div>
       </div>
 
+      {replacingSubmission ? (
+        <div className="bl-callout" data-tone="amber">
+          <div>
+            <strong>
+              Correcting returned invoice {replacingSubmission.invoiceNo}:
+            </strong>{" "}
+            {replacingSubmission.rejection?.reason ||
+              "Update this draft keeping the same invoice number, then resubmit with a one-line change note."}
+          </div>
+        </div>
+      ) : null}
+
       {linkedSubmission ? (
         <div className="bl-callout" data-tone="blue">
           <Send aria-hidden="true" />
-          <div className="bl-between" style={{ flex: 1 }}>
+          <div className="bl-between bl-flex-1">
             <span>
               A copy of this draft was submitted on{" "}
               {formatDisplayDate(linkedSubmission.submittedAt)}. Further private
