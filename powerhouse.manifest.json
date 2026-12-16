@@ -44,5 +44,64 @@
       "name": "billing-api"
     }
   ],
-  "config": []
+  "config": [
+    {
+      "name": "BILLING_SIGNER_PRIVATE_KEY",
+      "type": "secret",
+      "required": true,
+      "description": "The billing key: a P-256 private key that billing-api uses to sign each organization's setup, retirement and re-anchoring (ADR 0011, ADR 0019). BillingIndex trusts only workspaces signed by it, so without it no organization can be set up and existing ones answer UNAVAILABLE. Must differ from the Switchboard host key. Generate with `node scripts/billing-signer-key.mjs` and back up the key and its did. Never commit or log it."
+    },
+    {
+      "name": "BILLING_SIGNER_PREVIOUS_DIDS",
+      "type": "var",
+      "required": false,
+      "description": "Only after rotating the billing key: comma-separated earlier keys as `did@<cutoff>`, where the cutoff is the reactor's last operation ordinal signed by that key. Each listed key counts only for what it anchored at or before its cutoff. Public dids only; private keys never go here (BILLING-OPERATOR.md, \"Rotate the billing key\")."
+    },
+    {
+      "name": "BILLING_SIGNER_REINSTATE",
+      "type": "var",
+      "required": false,
+      "description": "Only to make a rotated-out billing key current again: `did@<from>` (ADR 0019). Leave unset otherwise."
+    },
+    {
+      "name": "BILLING_READER_SWEEP_MS",
+      "type": "var",
+      "required": false,
+      "default": "300000",
+      "description": "How often, in milliseconds, the background sweep repairs member read grants and stalled invoice steps. Default 300000 (5 minutes)."
+    },
+    {
+      "name": "AUTH_ENABLED",
+      "type": "boolean",
+      "required": true,
+      "default": "true",
+      "description": "Must be true. Billing identifies every caller by their Renown bearer token and refuses to serve an open host."
+    },
+    {
+      "name": "DOCUMENT_PERMISSIONS_ENABLED",
+      "type": "boolean",
+      "required": true,
+      "default": "true",
+      "description": "Must be true. Billing grants and revokes members' read access to the Billing drive through per-document permissions."
+    },
+    {
+      "name": "DEFAULT_PROTECTION",
+      "type": "boolean",
+      "required": true,
+      "default": "true",
+      "description": "Must be true, or the Billing drive must be protected explicitly. Organization data stays readable only by members Billing has granted."
+    },
+    {
+      "name": "ADMINS",
+      "type": "var",
+      "required": true,
+      "description": "Comma-separated lowercase 0x wallet addresses of the host operators. Only these addresses can set up a Billing organization."
+    },
+    {
+      "name": "REQUIRE_AUTHENTICATED_CALLER",
+      "type": "boolean",
+      "required": false,
+      "description": "Recommended true: anonymous GraphQL callers get HTTP 401 before any resolver runs. Billing's own API refuses anonymous callers either way, so a shared host whose other apps need anonymous reads can leave it false."
+    }
+  ]
 }
