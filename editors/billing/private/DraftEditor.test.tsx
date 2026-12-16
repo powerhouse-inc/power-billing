@@ -304,4 +304,37 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     expect(text).not.toContain("Download .phd");
     expect(mockEditorDispatch.current).toBeNull();
   });
+
+  it("omits duplicate Back button, title, and submit button when embedded inside DraftPageShell (issue 8)", () => {
+    const draft = makeInvoiceDraft("draft-embedded-1", "INV-303");
+    mockDraftLocations.set("draft-embedded-1", "device");
+    mockDocumentById.mockReturnValue([draft, vi.fn()]);
+
+    mounted = mountReact(
+      <DraftEditor
+        id="draft-embedded-1"
+        embedded
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+
+    expect(
+      mounted.container.findOne(
+        (el) => el.tagName === "BUTTON" && el.textContent.includes("Back"),
+      ),
+    ).toBeNull();
+    expect(
+      mounted.container.findOne(
+        (el) =>
+          el.tagName === "BUTTON" &&
+          el.textContent.includes("Submit for payment"),
+      ),
+    ).toBeNull();
+    expect(mounted.container.findOne((el) => el.tagName === "H2")).toBeNull();
+    expect(mounted.container.textContent).toContain("Download .phd");
+    expect(mounted.container.textContent).toContain(
+      "Saved on this device only",
+    );
+  });
 });

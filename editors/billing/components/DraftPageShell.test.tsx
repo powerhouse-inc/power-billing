@@ -117,4 +117,38 @@ describe("DraftPageShell (closed private space title & returner name)", () => {
     expect(text).toContain("returned by Fiona Reviewer");
     expect(text).toContain("Hours should match the timesheet.");
   });
+
+  it("uses sentence-cased 'Stays on this device' and 'View published invoice' copy (issue 8)", () => {
+    const doc = createInvoiceDocument({
+      global: { invoiceNo: "INV-050", currency: "USD" },
+    });
+
+    mounted = mountReact(
+      <DraftPageShell
+        draftId={doc.header.id}
+        draftDoc={doc}
+        draftLocationLabel="This device"
+        organizationName="Acme Operations"
+        endpointUrl="https://org.example/graphql/billing-api"
+        canSubmitToOrg={true}
+        linkedSubmission={{
+          draftId: doc.header.id,
+          submissionId: "sub-50",
+          submissionKey: "sub-key-50",
+          submittedAt: "2026-12-16T00:00:00.000Z",
+          revision: 1,
+        }}
+        rejectedSubmissions={[]}
+        onBack={vi.fn()}
+        onOpenSubmission={vi.fn()}
+        onSubmitDraft={vi.fn(() => Promise.resolve())}
+      />,
+    );
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("Stays on this device until you submit it.");
+    expect(text).not.toContain("Stays on This device");
+    expect(text).toContain("View published invoice");
+    expect(text).not.toContain("View published copy");
+  });
 });

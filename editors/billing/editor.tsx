@@ -51,7 +51,7 @@ import {
 } from "./lib/roleViewModel.js";
 import { usePrivateWorkspace } from "./private/index.js";
 import type { BillingEntry, BillingPage } from "./types.js";
-import { shortAddress } from "./vocabulary.js";
+import { isFinalRejection, shortAddress } from "./vocabulary.js";
 
 type OpenItem =
   | {
@@ -506,7 +506,7 @@ function AuthenticatedBillingApp({
         (s) =>
           s.status === "REJECTED" &&
           s.rejection !== null &&
-          !s.rejection.final &&
+          !isFinalRejection(s) &&
           !s.replacedBy,
       ),
     [billingWs.workspace],

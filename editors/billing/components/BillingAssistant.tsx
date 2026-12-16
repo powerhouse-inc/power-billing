@@ -15,10 +15,11 @@ import type { BillingEntry } from "../types.js";
 import {
   formatCurrencyTotals,
   formatMoney,
+  getStageMeta,
   groupTotalsByCurrency,
+  isFinalRejection,
   isOutstandingStage,
   isPaymentStage,
-  stages,
 } from "../vocabulary.js";
 
 export function Mark() {
@@ -76,7 +77,7 @@ export function answerBillingQuestion(
   if (exactByNo.length > 0) {
     if (exactByNo.length === 1) {
       const row = exactByNo[0];
-      const stageInfo = stages[row.status];
+      const stageInfo = getStageMeta(row.status, isFinalRejection(row));
       const extra =
         row.status === "REJECTED" && row.rejection?.reason
           ? ` Reason: ${row.rejection.reason}`
@@ -105,8 +106,9 @@ export function answerBillingQuestion(
       );
     }
     const first = matched[0];
+    const firstStage = getStageMeta(first.status, isFinalRejection(first));
     return respond(
-      `${first.invoiceNo} (${formatMoney(first.amount, first.currency)}) is ${stages[first.status][0].toLowerCase()}. ${stages[first.status][3]}`,
+      `${first.invoiceNo} (${formatMoney(first.amount, first.currency)}) is ${firstStage[0].toLowerCase()}. ${firstStage[3]}`,
       matched,
     );
   }
@@ -114,13 +116,19 @@ export function answerBillingQuestion(
   const groups: readonly [RegExp, string, (e: BillingEntry) => boolean][] = [
     [/\bdraft|private/, "in private drafts", (e) => e.status === "DRAFT"],
     [
-      /\breturned|\breject/,
-      "returned for correction",
-      (e) => e.status === "REJECTED",
+      /\brejected for good\b|\bfinal(?:ly)? reject/,
+      "rejected for good",
+      (e) => isFinalRejection(e),
     ],
     [
+      /\breturned\b/,
+      "returned for correction",
+      (e) => e.status === "REJECTED" && !isFinalRejection(e),
+    ],
+    [/\breject/, "returned or rejected", (e) => e.status === "REJECTED"],
+    [
       /\bissue|\bfailed|\bproblem/,
-      "flagged with a payment issue",
+      "flagged with a payment problem",
       (e) => e.status === "PAYMENTISSUE",
     ],
     [
@@ -393,7 +401,13 @@ export function BillingAssistant({
                       <span>
                         {entry.invoiceNo}
                         <small>
-                          {stages[entry.status][0]} ·{" "}
+                          {
+                            getStageMeta(
+                              entry.status,
+                              isFinalRejection(entry),
+                            )[0]
+                          }{" "}
+                          ·{" "}
                           {entry.scope !== "contributor"
                             ? entry.contributorName
                             : entry.organizationName}

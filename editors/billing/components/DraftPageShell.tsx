@@ -14,7 +14,11 @@ import type { LockedSubmission } from "../lib/evidence.js";
 import { resolveDraftHeaderTitle } from "../lib/policiesAndHistory.js";
 import { DraftEditor } from "../private/index.js";
 import type { DraftSubmissionLink } from "../types.js";
-import { formatDisplayDate, formatMoney } from "../vocabulary.js";
+import {
+  formatDisplayDate,
+  formatDraftStayNotice,
+  formatMoney,
+} from "../vocabulary.js";
 import { Button, Status } from "./Primitives.js";
 import { SubmitConfirmationDialog } from "./SubmitConfirmationDialog.js";
 
@@ -164,7 +168,7 @@ export function DraftPageShell({
             <p className="bl-note">
               {privateClosed
                 ? "Private draft · Editing stopped while your private workspace is closed."
-                : `Private draft · Stays on ${draftLocationLabel} until you submit a copy.`}
+                : formatDraftStayNotice(draftLocationLabel)}
             </p>
           </div>
         </div>
@@ -205,15 +209,15 @@ export function DraftPageShell({
           <Send aria-hidden="true" />
           <div className="bl-between bl-flex-1">
             <span>
-              A copy of this draft was submitted on{" "}
-              {formatDisplayDate(linkedSubmission.submittedAt)}. Further private
-              edits do not change the published submission.
+              This draft was submitted on{" "}
+              {formatDisplayDate(linkedSubmission.submittedAt)}. Further edits
+              to this private draft do not change the published invoice.
             </span>
             <Button
               kind="quiet"
               onClick={() => onOpenSubmission(linkedSubmission.submissionId)}
             >
-              View published copy
+              View published invoice
               <ChevronRight aria-hidden="true" />
             </Button>
           </div>
@@ -233,6 +237,7 @@ export function DraftPageShell({
       <div className="bl-invoice-embed">
         <DraftEditor
           id={draftId}
+          embedded
           onBack={onBack}
           onSubmit={openConfirmForState}
         />

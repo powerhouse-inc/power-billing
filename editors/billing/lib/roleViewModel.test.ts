@@ -13,6 +13,7 @@ import {
   deriveRoleViewModel,
   getEntriesForPage,
   getSubmissionActions,
+  isDraftEntry,
 } from "./roleViewModel.js";
 
 const ALICE = "0x1111111111111111111111111111111111111111";
@@ -640,6 +641,65 @@ describe("buildWorkspaceCollections", () => {
       "sub-decided",
       "sub-closed",
     ]);
+  });
+
+  it("excludes finally rejected and returned submissions from Drafts so sidebar count, Drafts page, and SummaryCards all agree (issues 4 & 7)", () => {
+    const privateDraft = createInvoiceDocument({
+      global: {
+        invoiceNo: "INV-DRAFT-1",
+        currency: "USD",
+        totalPriceTaxIncl: 500,
+      },
+    });
+    const finalRejected = makeSubmission({
+      id: "sub-final-rej",
+      invoiceNo: "ALI-2026-007",
+      status: "REJECTED",
+      rejection: { reason: "Duplicate", final: true },
+    });
+    const returnedOpen = makeSubmission({
+      id: "sub-ret-open",
+      invoiceNo: "ALI-2026-008",
+      status: "REJECTED",
+      rejection: { reason: "Fix dates", final: false },
+      replacedBy: null,
+    });
+    const returnedReplaced = makeSubmission({
+      id: "sub-ret-replaced",
+      invoiceNo: "ALI-2026-002",
+      status: "REJECTED",
+      rejection: { reason: "Fix total", final: false },
+      replacedBy: "sub-corr-2",
+    });
+
+    const workspace = makeWorkspace({
+      phase: "active",
+      roles: ["contributor"],
+      mine: [finalRejected, returnedOpen, returnedReplaced],
+    });
+    const vm = deriveRoleViewModel(workspace);
+    const collections = buildWorkspaceCollections({
+      workspace,
+      viewModel: vm,
+      drafts: [privateDraft],
+      locations: { [privateDraft.header.id]: "device" },
+      draftLinks: new Map(),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "This device",
+    });
+
+    const draftPageEntries = getEntriesForPage("Drafts", collections);
+    const summaryDraftEntries =
+      collections.contributorEntries.filter(isDraftEntry);
+
+    expect(collections.counts.Drafts).toBe(1);
+    expect(draftPageEntries.map((e) => e.invoiceNo)).toEqual(["INV-DRAFT-1"]);
+    expect(summaryDraftEntries.map((e) => e.invoiceNo)).toEqual([
+      "INV-DRAFT-1",
+    ]);
+    // All four entries remain visible in My invoices.
+    expect(getEntriesForPage("My invoices", collections)).toHaveLength(4);
   });
 });
 

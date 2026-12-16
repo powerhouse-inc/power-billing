@@ -43,13 +43,20 @@ import type { DraftLocation } from "./workspace.js";
 
 export interface DraftEditorProps {
   id: string;
+  /** When embedded inside DraftPageShell, omit the duplicate Back button, title, and primary submit button. */
+  embedded?: boolean;
   onBack: () => void;
   onSubmit: (state: InvoiceState) => Promise<void>;
 }
 
 const InvoiceEditor = Invoice.Component;
 
-export function DraftEditor({ id, onBack, onSubmit }: DraftEditorProps) {
+export function DraftEditor({
+  id,
+  embedded = false,
+  onBack,
+  onSubmit,
+}: DraftEditorProps) {
   const access = useDraftAccess(id);
   useEditorGuards();
   return (
@@ -79,6 +86,7 @@ export function DraftEditor({ id, onBack, onSubmit }: DraftEditorProps) {
           <Suspense fallback={<Loading />}>
             <GuardedDraft
               id={id}
+              embedded={embedded}
               location={access.location}
               checkWrite={access.checkWrite}
               onBack={onBack}
@@ -93,11 +101,13 @@ export function DraftEditor({ id, onBack, onSubmit }: DraftEditorProps) {
 
 function GuardedDraft({
   id,
+  embedded,
   location,
   checkWrite,
   onBack,
   onSubmit,
 }: DraftEditorProps & {
+  embedded: boolean;
   location: DraftLocation;
   checkWrite: () => string | null;
 }) {
@@ -121,6 +131,7 @@ function GuardedDraft({
     <EditorDocumentProvider document={document} dispatch={guarded}>
       <DraftBar
         id={id}
+        embedded={embedded}
         title={title}
         location={location}
         state={state}
@@ -139,6 +150,7 @@ function GuardedDraft({
 
 function DraftBar({
   id,
+  embedded,
   title,
   location,
   state,
@@ -146,6 +158,7 @@ function DraftBar({
   onSubmit,
 }: {
   id: string;
+  embedded: boolean;
   title: string;
   location: DraftLocation;
   state: InvoiceState;
@@ -175,19 +188,21 @@ function DraftBar({
 
   return (
     <div className="bp-draft-bar">
-      <button
-        type="button"
-        className="bp-button"
-        data-variant="quiet"
-        onClick={onBack}
-      >
-        <ArrowLeft className="bp-icon" aria-hidden />
-        Back
-      </button>
+      {!embedded ? (
+        <button
+          type="button"
+          className="bp-button"
+          data-variant="quiet"
+          onClick={onBack}
+        >
+          <ArrowLeft className="bp-icon" aria-hidden />
+          Back
+        </button>
+      ) : null}
       <div className="bp-title">
-        <h2>{title}</h2>
+        {!embedded ? <h2>{title}</h2> : null}
         <span className="bp-row bp-muted">
-          <span className="bp-badge">Private draft</span>
+          {!embedded ? <span className="bp-badge">Private draft</span> : null}
           {location === "device" ? (
             <>
               <Monitor className="bp-icon" aria-hidden /> Saved on this device
@@ -205,21 +220,23 @@ function DraftBar({
         <ToolbarUndoButton />
         <ToolbarRedoButton />
         <DownloadDraftButton id={id} onError={setDownloadError} />
-        <button
-          type="button"
-          className="bp-button"
-          data-variant="primary"
-          disabled={!isDraft || submitting}
-          aria-describedby={!isDraft ? "bp-submit-hint" : undefined}
-          onClick={() => void submit()}
-        >
-          {submitting ? (
-            <LoaderCircle className="bp-icon bp-spin" aria-hidden />
-          ) : (
-            <Send className="bp-icon" aria-hidden />
-          )}
-          Submit for payment
-        </button>
+        {!embedded ? (
+          <button
+            type="button"
+            className="bp-button"
+            data-variant="primary"
+            disabled={!isDraft || submitting}
+            aria-describedby={!isDraft ? "bp-submit-hint" : undefined}
+            onClick={() => void submit()}
+          >
+            {submitting ? (
+              <LoaderCircle className="bp-icon bp-spin" aria-hidden />
+            ) : (
+              <Send className="bp-icon" aria-hidden />
+            )}
+            Submit for payment
+          </button>
+        ) : null}
       </div>
       {downloadError ? <DownloadErrorCallout message={downloadError} /> : null}
       {!isDraft ? (

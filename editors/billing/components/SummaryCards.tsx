@@ -7,6 +7,7 @@ import {
   Send,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { isDraftEntry } from "../lib/roleViewModel.js";
 import type { BillingEntry } from "../types.js";
 import {
   formatMoney,
@@ -87,7 +88,7 @@ export function SummaryCards({
           },
           {
             name: "Drafts",
-            list: entries.filter((e) => e.status === "DRAFT"),
+            list: entries.filter(isDraftEntry),
             Icon: FilePenLine,
             tone: "purple",
           },

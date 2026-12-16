@@ -1,7 +1,11 @@
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import type { SubmissionSummary } from "../../../billing/protocol.js";
-import { submissionToBillingEntry } from "../lib/roleViewModel.js";
+import {
+  draftToBillingEntry,
+  submissionToBillingEntry,
+} from "../lib/roleViewModel.js";
 import { InvoiceRegister } from "./InvoiceRegister.js";
 import { mountReact } from "./testDom.js";
 import type { MountedTree } from "./testDom.js";
@@ -295,5 +299,103 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
     expect(createBtn).not.toBeNull();
     expect(createBtn?.disabled).toBe(true);
     expect(createBtn?.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("labels finally rejected invoices 'Rejected for good' (never Returned), separates them in the status filter, and agrees on Drafts summary totals (issues 4 & 7)", () => {
+    const privateDraft = draftToBillingEntry({
+      doc: createInvoiceDocument({
+        global: {
+          invoiceNo: "ALI-DRAFT-1",
+          currency: "USD",
+          totalPriceTaxIncl: 500,
+        },
+      }),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel: "This device",
+      linkedSubmissionId: null,
+    });
+    const returnedEntry = submissionToBillingEntry({
+      submission: makeSummary({
+        id: "sub-ret-1",
+        invoiceNo: "ALI-2026-002",
+        status: "REJECTED",
+        total: 4500,
+        rejection: { reason: "Missing hours", final: false },
+      }),
+      organizationName: "Acme Operations",
+      scope: "contributor",
+    });
+    const finalRejectedEntry = submissionToBillingEntry({
+      submission: makeSummary({
+        id: "sub-final-1",
+        invoiceNo: "ALI-2026-007",
+        status: "REJECTED",
+        total: 4200,
+        rejection: { reason: "Duplicate invoice", final: true },
+      }),
+      organizationName: "Acme Operations",
+      scope: "contributor",
+    });
+
+    const entries = [privateDraft, returnedEntry, finalRejectedEntry];
+
+    mounted = mountReact(
+      <InvoiceRegister
+        page="My invoices"
+        headerNote="Alice · This device"
+        summaryEntries={entries}
+        pageEntries={entries}
+        isFinancePage={false}
+        showSummary={true}
+        notice=""
+        canCreateDraft={true}
+        onOpen={vi.fn()}
+        onCreateDraft={vi.fn()}
+      />,
+    );
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("Rejected for good");
+    expect(text).toContain("Returned");
+    // Summary card counts only the 1 private draft ($500.00), matching counts.Drafts.
+    expect(text).toContain("$500.00");
+    expect(text).toContain("1 invoice");
+
+    // Status filter separates "Rejected for good" from "Returned".
+    const statusSelect = mounted.container.findOne(
+      (el) =>
+        el.tagName === "SELECT" &&
+        el.getAttribute("aria-label") === "Filter by status",
+    );
+    const filterLabels = statusSelect?.options.map((o) => o.textContent) ?? [];
+    expect(filterLabels).toContain("Returned");
+    expect(filterLabels).toContain("Rejected for good");
+
+    act(() => {
+      statusSelect?.setInputValue("REJECTED_FINAL");
+    });
+    expect(mounted.container.textContent).toContain("ALI-2026-007");
+    expect(mounted.container.textContent).not.toContain("ALI-2026-002");
+
+    // Drafts page uses "Private drafts" subtitle (never "Private drafts & returns").
+    mounted.rerender(
+      <InvoiceRegister
+        page="Drafts"
+        headerNote="Alice · This device"
+        summaryEntries={entries}
+        pageEntries={[privateDraft]}
+        isFinancePage={false}
+        showSummary={false}
+        notice=""
+        canCreateDraft={true}
+        onOpen={vi.fn()}
+        onCreateDraft={vi.fn()}
+      />,
+    );
+    expect(mounted.container.textContent).toContain("Private drafts");
+    expect(mounted.container.textContent).not.toContain(
+      "Private drafts & returns",
+    );
   });
 });

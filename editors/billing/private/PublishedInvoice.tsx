@@ -1,100 +1,76 @@
 /**
- * The copy finance received, shown read-only in the real invoice editor.
+ * Read-only view of the published invoice returned by billing-api.
  *
- * The snapshot is an in-memory document that no reactor stores. The region is
- * `inert`, its dispatch refuses every action, and the same network and
- * attachment guards as a draft apply. If the editor cannot render the
- * snapshot, a plain summary takes its place.
+ * Published invoices live in the organization's ledger drive and are read over
+ * billing-api rather than Connect's local reactor. We render this snapshot
+ * directly outside Connect's `EditorDocumentProvider` and `DocumentToolbar` so
+ * `ToolbarUndoButton` never queries the local reactor for a non-existent
+ * document id (`DocumentNotFoundError`). Editor guards stay armed as
+ * defense-in-depth while this view is mounted.
  */
-import { utils } from "@powerhousedao/invoice/document-models/invoice";
 import type { InvoiceState } from "@powerhousedao/invoice/document-models/invoice";
-import { Invoice } from "@powerhousedao/invoice/editors";
-import { EditorDocumentProvider } from "@powerhousedao/reactor-browser";
-import { LoaderCircle } from "lucide-react";
-import { Suspense, useMemo } from "react";
-import { formatMoney } from "../vocabulary.js";
-import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
-import { readOnlyDispatch } from "./guards.js";
+import { formatDisplayDate, formatMoney } from "../vocabulary.js";
+import { useEditorGuards } from "./editor-guards.js";
 
 export interface PublishedInvoiceProps {
   state: InvoiceState;
 }
 
-const InvoiceEditor = Invoice.Component;
-
 export function PublishedInvoice({ state }: PublishedInvoiceProps) {
   useEditorGuards();
-  const document = useMemo(
-    () => utils.createDocument({ global: state }),
-    [state],
-  );
-  return (
-    <section className="bp-snapshot" aria-label="Submitted invoice, read-only">
-      <EditorBoundary fallback={() => <SnapshotSummary state={state} />}>
-        <Suspense fallback={<Loading />}>
-          <div inert>
-            <EditorDocumentProvider
-              document={document}
-              dispatch={readOnlyDispatch}
-            >
-              <InvoiceEditor document={document} dispatch={readOnlyDispatch} />
-            </EditorDocumentProvider>
-          </div>
-        </Suspense>
-      </EditorBoundary>
-    </section>
-  );
-}
 
-function Loading() {
   return (
-    <p className="bp-notice bp-row bp-muted" role="status">
-      <LoaderCircle className="bp-icon bp-spin" aria-hidden />
-      Opening the invoice…
-    </p>
-  );
-}
-
-/** A plain read-only rendering for when the editor cannot show the snapshot. */
-function SnapshotSummary({ state }: { state: InvoiceState }) {
-  return (
-    <div className="bp-private bp-notice">
-      <dl className="bp-dl">
-        <dt>Invoice</dt>
-        <dd>{state.invoiceNo || "—"}</dd>
-        <dt>Issued</dt>
-        <dd>{state.dateIssued || "—"}</dd>
-        <dt>From</dt>
-        <dd>{state.issuer.name || "—"}</dd>
-        <dt>To</dt>
-        <dd>{state.payer.name || "—"}</dd>
-        <dt>Total</dt>
-        <dd>{formatMoney(state.totalPriceTaxIncl, state.currency)}</dd>
-      </dl>
-      <table className="bp-lines">
-        <caption className="bp-muted">Line items</caption>
-        <thead>
-          <tr>
-            <th scope="col">Description</th>
-            <th scope="col">Quantity</th>
-            <th scope="col">Total</th>
-          </tr>
-        </thead>
-        <tbody>
-          {state.lineItems.map((item) => (
-            <tr key={item.id}>
-              <td>{item.description}</td>
-              <td>{item.quantity}</td>
-              <td>
-                {formatMoney(
-                  item.totalPriceTaxIncl,
-                  item.currency || state.currency,
-                )}
-              </td>
+    <section className="bp-snapshot" aria-label="Published invoice, read-only">
+      <div className="bp-private bp-notice">
+        <dl className="bp-dl">
+          <dt>Invoice</dt>
+          <dd>{state.invoiceNo || "—"}</dd>
+          <dt>Issued</dt>
+          <dd>{formatDisplayDate(state.dateIssued)}</dd>
+          {state.dateDue ? (
+            <>
+              <dt>Due</dt>
+              <dd>{formatDisplayDate(state.dateDue)}</dd>
+            </>
+          ) : null}
+          {state.dateDelivered ? (
+            <>
+              <dt>Delivered</dt>
+              <dd>{formatDisplayDate(state.dateDelivered)}</dd>
+            </>
+          ) : null}
+          <dt>From</dt>
+          <dd>{state.issuer.name || "—"}</dd>
+          <dt>To</dt>
+          <dd>{state.payer.name || "—"}</dd>
+          <dt>Total</dt>
+          <dd>{formatMoney(state.totalPriceTaxIncl, state.currency)}</dd>
+        </dl>
+        <table className="bp-lines">
+          <caption className="bp-muted">Line items</caption>
+          <thead>
+            <tr>
+              <th scope="col">Description</th>
+              <th scope="col">Quantity</th>
+              <th scope="col">Total</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {state.lineItems.map((item) => (
+              <tr key={item.id}>
+                <td>{item.description}</td>
+                <td>{item.quantity}</td>
+                <td>
+                  {formatMoney(
+                    item.totalPriceTaxIncl,
+                    item.currency || state.currency,
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }

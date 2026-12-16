@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowLeft,
+  Ban,
   CalendarClock,
   CheckCheck,
   CircleCheck,
@@ -26,10 +27,14 @@ import { PublishedInvoice } from "../private/index.js";
 import { submissionDetailToInvoiceState } from "../types.js";
 import {
   formatDisplayDate,
+  formatInlineDates,
   formatMoney,
+  getStageMeta,
+  getSubmissionStageMessage,
+  hasRecordedPaymentAmount,
+  isFinalRejection,
   isPaymentStage,
   shortAddress,
-  stages,
 } from "../vocabulary.js";
 import { CorrectionComparison } from "./CorrectionComparison.js";
 import { EvidenceSection } from "./EvidenceSection.js";
@@ -142,10 +147,14 @@ export function SubmissionDetailView({
     detail.payments.length > 0
       ? detail.payments[detail.payments.length - 1]
       : null;
+  const defaultConfirmAmount =
+    latestPayment && hasRecordedPaymentAmount(latestPayment)
+      ? latestPayment.amount
+      : detail.total;
   const [txRef, setTxRef] = useState("");
   const [issueText, setIssueText] = useState("");
   const [confirmAmount, setConfirmAmount] = useState(() =>
-    String(latestPayment?.amount ?? detail.total),
+    String(defaultConfirmAmount),
   );
 
   const permissions = useMemo(
@@ -159,12 +168,13 @@ export function SubmissionDetailView({
 
   const normalizedMe = meAddress.toLowerCase();
   const isOwner = detail.contributor.address.toLowerCase() === normalizedMe;
+  const isFinallyRejected = isFinalRejection(detail);
   const canCorrectAndResubmit =
     isOwner &&
     meRoles.includes("contributor") &&
     detail.status === "REJECTED" &&
-    detail.rejection &&
-    !detail.rejection.final &&
+    !isFinallyRejected &&
+    detail.rejection !== null &&
     !detail.replacedBy &&
     Boolean(onStartCorrectionDraft);
 
@@ -202,7 +212,7 @@ export function SubmissionDetailView({
 
   // Fallback for older servers without `HistoryEntry.final`
   let lastRejectedIdx = -1;
-  if (detail.rejection?.final) {
+  if (isFinallyRejected) {
     for (let i = detail.history.length - 1; i >= 0; i -= 1) {
       if (
         (detail.history[i]?.kind ?? detail.history[i]?.action) === "REJECTED"
@@ -212,6 +222,15 @@ export function SubmissionDetailView({
       }
     }
   }
+
+  const stageMessage = getSubmissionStageMessage({
+    status: detail.status,
+    finalRejection: isFinallyRejected,
+    isOwner,
+    isReviewer: meRoles.includes("reviewer"),
+    isPayments: meRoles.includes("payments"),
+    replacedBy: detail.replacedBy,
+  });
 
   async function submitAction(command: Command, message: string) {
     setBusy(true);
@@ -273,7 +292,10 @@ export function SubmissionDetailView({
               <h1 ref={headingRef} tabIndex={-1}>
                 {detail.invoiceNo || detail.id}
               </h1>
-              <Status value={detail.status} />
+              <Status
+                value={detail.status}
+                finalRejection={isFinallyRejected}
+              />
               {round > 1 ? (
                 <span className="bl-badge" data-tone="blue">
                   Correction · round {round}
@@ -310,12 +332,16 @@ export function SubmissionDetailView({
       {detail.rejection ? (
         <div
           className="bl-callout"
-          data-tone={detail.rejection.final ? "red" : "amber"}
+          data-tone={isFinallyRejected ? "red" : "amber"}
         >
-          <Undo2 aria-hidden="true" />
+          {isFinallyRejected ? (
+            <Ban aria-hidden="true" />
+          ) : (
+            <Undo2 aria-hidden="true" />
+          )}
           <div>
             <strong>
-              {detail.rejection.final
+              {isFinallyRejected
                 ? "Rejected for good"
                 : "Returned for correction"}
               :
@@ -377,7 +403,7 @@ export function SubmissionDetailView({
 
       <div className="bl-doc-actions-bar">
         <div>
-          <p className="bl-muted">{stages[detail.status][3]}</p>
+          <p className="bl-muted">{stageMessage}</p>
           {detail.payAfter ? (
             <p className="bl-note">
               Pay-after date: {formatDisplayDate(detail.payAfter)}
@@ -476,7 +502,7 @@ export function SubmissionDetailView({
               kind="primary"
               disabled={busy || loading}
               onClick={() => {
-                setConfirmAmount(String(latestPayment.amount ?? detail.total));
+                setConfirmAmount(String(defaultConfirmAmount));
                 toggleForm("confirm");
               }}
             >
@@ -491,7 +517,7 @@ export function SubmissionDetailView({
         <section className="bl-panel bl-stack" aria-label="Accept invoice">
           <h3>Accept invoice for payment</h3>
           <p className="bl-note">
-            Acceptance approves {formatMoney(detail.total, detail.currency)} for{" "}
+            Accepts {formatMoney(detail.total, detail.currency)} for{" "}
             {detail.contributor.name}. Acceptance alone moves no funds.
           </p>
           <label>
@@ -584,7 +610,7 @@ export function SubmissionDetailView({
             />
             <span>
               Reject for good (closes invoice number permanently; cannot be
-              resubmitted)
+              submitted again)
             </span>
           </label>
           {error ? (
@@ -731,7 +757,7 @@ export function SubmissionDetailView({
           <p className="bl-note">
             Record the verified external transaction hash or wire reference for
             payment <span className="bl-mono">{latestPayment.id}</span>. The
-            contributor will then confirm receipt or report a problem.
+            owner will then confirm receipt or report a problem.
           </p>
           <label>
             Transaction hash or bank transfer reference
@@ -954,11 +980,13 @@ export function SubmissionDetailView({
                   ) : null}
                 </dt>
                 <dd>
-                  <div className="bl-money">
-                    {p.amount !== null
-                      ? formatMoney(p.amount, detail.currency)
-                      : "Pending"}
-                  </div>
+                  {hasRecordedPaymentAmount(p) ? (
+                    <div className="bl-money">
+                      {formatMoney(p.amount, detail.currency)}
+                    </div>
+                  ) : (
+                    <div className="bl-note">Amount not recorded</div>
+                  )}
                   <div className="bl-note">
                     {p.confirmed
                       ? "Confirmed"
@@ -972,25 +1000,32 @@ export function SubmissionDetailView({
       ) : null}
 
       {detail.history.length > 0 ? (
-        <section className="bl-panel bl-stack" aria-label="Audit history">
+        <section className="bl-panel bl-stack" aria-label="Activity">
           <h3>Activity</h3>
           <dl className="bl-properties">
             {detail.history.map((entry, idx) => {
               const eventKind: HistoryKind = entry.kind ?? entry.action;
-              const isFinalRejection =
+              const isFinalRejectionEntry =
                 eventKind === "REJECTED" &&
                 (typeof entry.final === "boolean"
                   ? entry.final
                   : idx === lastRejectedIdx);
-              const eventLabel = isFinalRejection
+              const eventLabel = isFinalRejectionEntry
                 ? "Rejected for good"
                 : HISTORY_LABELS[eventKind];
+              const fallbackStatusLabel = getStageMeta(
+                entry.status,
+                isFinalRejectionEntry,
+              )[0];
               const eventDetail =
                 eventKind === "PAYMENT_CLOSED"
                   ? (formatClosureReason(entry.detail) ??
-                    entry.detail ??
-                    stages[entry.status][0])
-                  : entry.detail || stages[entry.status][0];
+                    (entry.detail
+                      ? formatInlineDates(entry.detail)
+                      : fallbackStatusLabel))
+                  : entry.detail
+                    ? formatInlineDates(entry.detail)
+                    : fallbackStatusLabel;
 
               return (
                 <div key={`${entry.at}-${idx}`}>

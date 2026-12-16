@@ -61,7 +61,7 @@
   min-width: 0;
 }
 
-.billing button:not(.bl-invoice-embed *, .bl-drive-document *) {
+.billing :where(button:not(.bl-invoice-embed *, .bl-drive-document *)) {
   border: 0;
   background: none;
   cursor: pointer;
@@ -71,7 +71,8 @@
     color var(--bl-fast);
 }
 
-.billing button:not(.bl-invoice-embed *, .bl-drive-document *):disabled {
+.billing
+  :where(button:not(.bl-invoice-embed *, .bl-drive-document *):disabled) {
   opacity: 0.52;
   cursor: not-allowed;
 }
@@ -211,6 +212,10 @@
   border: 1px solid var(--bl-line);
   background: var(--bl-surface);
   box-shadow: 0 1px 2px #12182208;
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 .billing .bl-btn[data-kind="quiet"] {
@@ -1023,6 +1028,23 @@
   border-bottom: 1px solid var(--bl-line);
 }
 
+.billing .bl-doc-header > .bl-row {
+  align-items: flex-start;
+}
+
+.billing .bl-doc-header .bl-btn[data-kind="quiet"] {
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.billing .bp-button {
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
 .billing .bl-doc-actions-bar {
   display: flex;
   flex-wrap: wrap;
@@ -1051,6 +1073,195 @@
   border-radius: var(--bl-radius-lg);
   overflow: clip;
   min-height: 360px;
+}
+
+/* Dark-mode theming for embedded @powerhousedao/invoice form fields.
+   The invoice package's document-engineering controls ship Tailwind `bg-white`
+   with `dark:bg-charcoal-900` (a palette color not emitted in Connect's build),
+   leaving white inputs behind light text in dark mode. Scope overrides to
+   `.bl-invoice-embed .invoice-editor` using Billing's `--bl-*` tokens. */
+.dark
+  .billing
+  .bl-invoice-embed
+  .invoice-editor
+  [class*="dark:bg-charcoal-900"],
+.billing.dark .bl-invoice-embed .invoice-editor [class*="dark:bg-charcoal-900"],
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  [class*="dark:bg-charcoal-900"],
+.dark
+  .billing
+  .bl-invoice-embed
+  .invoice-editor
+  input:not([type="checkbox"]):not([type="radio"]),
+.billing.dark
+  .bl-invoice-embed
+  .invoice-editor
+  input:not([type="checkbox"]):not([type="radio"]),
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  input:not([type="checkbox"]):not([type="radio"]),
+.dark .billing .bl-invoice-embed .invoice-editor textarea,
+.billing.dark .bl-invoice-embed .invoice-editor textarea,
+.billing[data-theme="dark"] .bl-invoice-embed .invoice-editor textarea,
+.dark .billing .bl-invoice-embed .invoice-editor select,
+.billing.dark .bl-invoice-embed .invoice-editor select,
+.billing[data-theme="dark"] .bl-invoice-embed .invoice-editor select,
+.dark .billing .bl-invoice-embed .invoice-editor button[role="combobox"],
+.billing.dark .bl-invoice-embed .invoice-editor button[role="combobox"],
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  button[role="combobox"] {
+  background-color: var(--bl-rail) !important;
+  color: var(--bl-text) !important;
+  border-color: var(--bl-line) !important;
+}
+
+.dark .billing .bl-invoice-embed .invoice-editor .base-picker__input,
+.billing.dark .bl-invoice-embed .invoice-editor .base-picker__input,
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  .base-picker__input {
+  background-color: var(--bl-rail) !important;
+  border-color: var(--bl-line) !important;
+  color: var(--bl-text) !important;
+}
+
+.dark .billing .bl-invoice-embed .invoice-editor .base-picker__input input,
+.billing.dark .bl-invoice-embed .invoice-editor .base-picker__input input,
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  .base-picker__input
+  input,
+.dark
+  .billing
+  .bl-invoice-embed
+  .invoice-editor
+  .base-picker__input
+  input:focus,
+.billing.dark .bl-invoice-embed .invoice-editor .base-picker__input input:focus,
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  .base-picker__input
+  input:focus {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  color: var(--bl-text) !important;
+}
+
+.dark .billing .bl-invoice-embed .invoice-editor input::placeholder,
+.billing.dark .bl-invoice-embed .invoice-editor input::placeholder,
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  input::placeholder,
+.dark .billing .bl-invoice-embed .invoice-editor textarea::placeholder,
+.billing.dark .bl-invoice-embed .invoice-editor textarea::placeholder,
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  textarea::placeholder {
+  color: var(--bl-muted) !important;
+  opacity: 0.85;
+}
+
+.dark .billing .bl-invoice-embed .invoice-editor .select__list-item--selected,
+.billing.dark .bl-invoice-embed .invoice-editor .select__list-item--selected,
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  .select__list-item--selected,
+.dark
+  .billing
+  .bl-invoice-embed
+  .invoice-editor
+  .select__list-item--selected
+  > div,
+.billing.dark
+  .bl-invoice-embed
+  .invoice-editor
+  .select__list-item--selected
+  > div,
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  .select__list-item--selected
+  > div {
+  color: var(--bl-text) !important;
+}
+
+.dark
+  .billing
+  .bl-invoice-embed
+  .invoice-editor
+  button[role="combobox"]
+  span[class*="text-gray-500"],
+.billing.dark
+  .bl-invoice-embed
+  .invoice-editor
+  button[role="combobox"]
+  span[class*="text-gray-500"],
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  button[role="combobox"]
+  span[class*="text-gray-500"] {
+  color: var(--bl-muted) !important;
+}
+
+.dark .billing .bl-invoice-embed .invoice-editor button[role="combobox"]:hover,
+.billing.dark .bl-invoice-embed .invoice-editor button[role="combobox"]:hover,
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  button[role="combobox"]:hover {
+  background-color: var(--bl-soft) !important;
+  border-color: var(--bl-field) !important;
+}
+
+.dark .billing .bl-invoice-embed .invoice-editor input:focus,
+.billing.dark .bl-invoice-embed .invoice-editor input:focus,
+.billing[data-theme="dark"] .bl-invoice-embed .invoice-editor input:focus,
+.dark .billing .bl-invoice-embed .invoice-editor textarea:focus,
+.billing.dark .bl-invoice-embed .invoice-editor textarea:focus,
+.billing[data-theme="dark"] .bl-invoice-embed .invoice-editor textarea:focus,
+.dark .billing .bl-invoice-embed .invoice-editor button[role="combobox"]:focus,
+.billing.dark .bl-invoice-embed .invoice-editor button[role="combobox"]:focus,
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  button[role="combobox"]:focus {
+  border-color: var(--bl-ring) !important;
+}
+
+.dark .billing .bl-invoice-embed .invoice-editor input:disabled,
+.billing.dark .bl-invoice-embed .invoice-editor input:disabled,
+.billing[data-theme="dark"] .bl-invoice-embed .invoice-editor input:disabled,
+.dark .billing .bl-invoice-embed .invoice-editor textarea:disabled,
+.billing.dark .bl-invoice-embed .invoice-editor textarea:disabled,
+.billing[data-theme="dark"] .bl-invoice-embed .invoice-editor textarea:disabled,
+.dark
+  .billing
+  .bl-invoice-embed
+  .invoice-editor
+  button[role="combobox"]:disabled,
+.billing.dark
+  .bl-invoice-embed
+  .invoice-editor
+  button[role="combobox"]:disabled,
+.billing[data-theme="dark"]
+  .bl-invoice-embed
+  .invoice-editor
+  button[role="combobox"]:disabled {
+  background-color: var(--bl-soft) !important;
+  color: var(--bl-muted) !important;
+  border-color: var(--bl-line) !important;
 }
 
 .billing .bl-drive-document {
@@ -1914,38 +2125,74 @@
   flex: none;
 }
 
-.billing .bm-switch {
+.billing button.bm-switch[role="switch"] {
   position: relative;
   display: inline-flex;
   align-items: center;
   width: 46px;
   height: 26px;
-  padding: 3px;
+  padding: 2.5px;
   border-radius: 99px;
-  border: 1px solid var(--bl-field);
-  background: var(--bl-soft);
+  border: 1.5px solid var(--bl-field);
+  background: color-mix(in srgb, var(--bl-field) 28%, var(--bl-soft));
   flex: none;
+  cursor: pointer;
   transition:
     background-color var(--bl-fast) var(--bl-ease),
     border-color var(--bl-fast) var(--bl-ease);
 }
 
-.billing .bm-switch[aria-checked="true"] {
+.billing button.bm-switch[role="switch"]:hover:not(:disabled) {
+  border-color: var(--bl-text);
+}
+
+.billing button.bm-switch[role="switch"]:focus-visible {
+  outline: 3px solid var(--bl-ring);
+  outline-offset: 2px;
+}
+
+.billing button.bm-switch[role="switch"][aria-checked="true"] {
   background: var(--bl-link);
   border-color: var(--bl-link);
 }
 
-.billing .bm-switch-thumb {
+.billing button.bm-switch[role="switch"] .bm-switch-thumb {
   display: block;
   width: 18px;
   height: 18px;
   border-radius: 50%;
   background: var(--bl-surface);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--bl-text) 28%, transparent);
   transform: translateX(0);
-  transition: transform var(--bl-fast) var(--bl-ease);
+  transition:
+    transform var(--bl-fast) var(--bl-ease),
+    background-color var(--bl-fast) var(--bl-ease);
 }
 
-.billing .bm-switch[aria-checked="true"] .bm-switch-thumb {
+.dark .billing button.bm-switch[role="switch"]:not([aria-checked="true"]),
+.billing.dark button.bm-switch[role="switch"]:not([aria-checked="true"]),
+.billing[data-theme="dark"]
+  button.bm-switch[role="switch"]:not([aria-checked="true"]) {
+  background: var(--bl-soft);
+  border-color: var(--bl-field);
+}
+
+.dark
+  .billing
+  button.bm-switch[role="switch"]:not([aria-checked="true"])
+  .bm-switch-thumb,
+.billing.dark
+  button.bm-switch[role="switch"]:not([aria-checked="true"])
+  .bm-switch-thumb,
+.billing[data-theme="dark"]
+  button.bm-switch[role="switch"]:not([aria-checked="true"])
+  .bm-switch-thumb {
+  background: var(--bl-text);
+  box-shadow: 0 1px 2px #0006;
+}
+
+.billing button.bm-switch[role="switch"][aria-checked="true"] .bm-switch-thumb {
+  background: var(--bl-surface);
   transform: translateX(20px);
 }
 
@@ -2246,6 +2493,10 @@
 }
 
 @container work (max-width: 520px) {
+  .billing .bl-doc-header > .bl-row {
+    flex-wrap: wrap;
+    width: 100%;
+  }
   .billing .bl-content .bl-title h1,
   .billing .bl-settings h1 {
     font-size: 1.4rem;
@@ -2429,8 +2680,14 @@
 @media (forced-colors: active) {
   .billing button[aria-pressed="true"],
   .billing [aria-current],
-  .billing .bm-switch[aria-checked="true"] {
+  .billing button.bm-switch[role="switch"] {
+    outline: 2px solid ButtonText;
+  }
+  .billing button.bm-switch[role="switch"][aria-checked="true"] {
     outline: 2px solid Highlight;
+  }
+  .billing button.bm-switch[role="switch"] .bm-switch-thumb {
+    background: ButtonText;
   }
 }
 

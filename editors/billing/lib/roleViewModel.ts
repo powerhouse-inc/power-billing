@@ -348,6 +348,18 @@ export interface WorkspaceCollections {
 }
 
 /**
+ * Single rule deciding whether an entry belongs in Drafts.
+ * Used identically by the sidebar badge, the Drafts page, and the My invoices
+ * Drafts summary card so all three always agree.
+ *
+ * Only private drafts (`DRAFT`) count as drafts; returned or finally rejected
+ * published submissions stay in My invoices (CONTEXT.md).
+ */
+export function isDraftEntry(entry: BillingEntry): boolean {
+  return entry.kind === "draft" && entry.status === "DRAFT";
+}
+
+/**
  * Format a single draft's true storage location from `privateWs.locations`.
  */
 export function formatDraftLocation(
@@ -536,9 +548,7 @@ export function buildWorkspaceCollections(params: {
 
   const counts: Partial<Record<BillingPage, number>> = {};
   if (includePrivateDrafts) {
-    counts.Drafts = contributorEntries.filter(
-      (e) => e.status === "DRAFT" || e.status === "REJECTED",
-    ).length;
+    counts.Drafts = contributorEntries.filter(isDraftEntry).length;
   }
   if (viewModel?.mode === "active" && viewModel.isContributor) {
     counts.Outstanding = contributorEntries.filter((e) =>
@@ -579,9 +589,7 @@ export function getEntriesForPage(
     case "My invoices":
       return collections.contributorEntries;
     case "Drafts":
-      return collections.contributorEntries.filter(
-        (e) => e.status === "DRAFT" || e.status === "REJECTED",
-      );
+      return collections.contributorEntries.filter(isDraftEntry);
     case "Outstanding":
       return collections.contributorEntries.filter((e) =>
         isOutstandingStage(e.status),

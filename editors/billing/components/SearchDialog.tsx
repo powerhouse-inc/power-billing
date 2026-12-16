@@ -8,7 +8,12 @@ import {
   Search,
 } from "lucide-react";
 import type { BillingEntry } from "../types.js";
-import { formatDisplayDate, formatMoney, stages } from "../vocabulary.js";
+import {
+  formatDisplayDate,
+  formatMoney,
+  getStageMeta,
+  isFinalRejection,
+} from "../vocabulary.js";
 import { Dialog, Status } from "./Primitives.js";
 
 export interface SearchAction {
@@ -49,7 +54,7 @@ export function SearchDialog({
         item.organizationName,
         item.locationLabel,
         formatDisplayDate(item.dateIso),
-        stages[item.status][0],
+        getStageMeta(item.status, isFinalRejection(item))[0],
         formatMoney(item.amount, item.currency),
         String(item.amount),
         item.currency,
@@ -183,7 +188,10 @@ export function SearchDialog({
                 )}
               </span>
               {item ? (
-                <Status value={item.status} />
+                <Status
+                  value={item.status}
+                  finalRejection={isFinalRejection(item)}
+                />
               ) : (
                 <ChevronRight aria-hidden />
               )}

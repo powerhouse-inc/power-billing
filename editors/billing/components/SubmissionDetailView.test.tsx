@@ -705,4 +705,204 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
     expect(fieldset?.getAttribute("aria-invalid")).toBeNull();
     expect(radiogroup).not.toBeNull();
   });
+
+  it("shows Rejected for good (never Returned) and withholds correction action when rejection.final is true or the REJECTED history entry is final (issue 4)", () => {
+    const onStartCorrectionDraft = vi.fn();
+    const finalDetail: SubmissionDetail = {
+      ...makeDetail(),
+      invoiceNo: "ALI-2026-007",
+      status: "REJECTED",
+      rejection: {
+        reason: "Duplicate of a previously paid invoice.",
+        final: true,
+      },
+      history: [
+        {
+          at: "2026-12-16T03:00:00.000Z",
+          actor: FIONA,
+          actorName: "Rosa",
+          action: "REJECTED",
+          kind: "REJECTED",
+          detail: "Duplicate of a previously paid invoice.",
+          status: "REJECTED",
+          final: true,
+        },
+      ],
+    };
+
+    mounted = mountReact(
+      <SubmissionDetailView
+        detail={finalDetail}
+        organizationName="Acme Operations"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={ALICE}
+        meRoles={["contributor"]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={vi.fn(() => Promise.resolve())}
+        onStartCorrectionDraft={onStartCorrectionDraft}
+      />,
+    );
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("Rejected for good");
+    expect(text).toContain("cannot be submitted again");
+    expect(text).not.toContain("Returned");
+    expect(button(mounted, "Create corrected draft")).toBeNull();
+
+    // Also when rejection is absent and finality is only on the REJECTED history entry.
+    mounted.rerender(
+      <SubmissionDetailView
+        detail={{ ...finalDetail, rejection: null }}
+        organizationName="Acme Operations"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={ALICE}
+        meRoles={["contributor"]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={vi.fn(() => Promise.resolve())}
+        onStartCorrectionDraft={onStartCorrectionDraft}
+      />,
+    );
+
+    const historyOnlyText = mounted.container.textContent;
+    expect(historyOnlyText).toContain("Rejected for good");
+    expect(historyOnlyText).not.toContain("Returned");
+    expect(button(mounted, "Create corrected draft")).toBeNull();
+  });
+
+  it("formats Activity Pay after timestamps consistently with no raw ISO strings (issue 5)", () => {
+    const detail: SubmissionDetail = {
+      ...makeDetail(),
+      status: "ACCEPTED",
+      payAfter: "2026-12-16T03:01:17.946Z",
+      history: [
+        {
+          at: "2026-12-16T03:01:17.946Z",
+          actor: FIONA,
+          actorName: "Rosa",
+          action: "ACCEPTED",
+          kind: "ACCEPTED",
+          detail: "Pay after 2026-12-16T03:01:17.946Z",
+          status: "ACCEPTED",
+        },
+      ],
+    };
+
+    mounted = mountReact(
+      <SubmissionDetailView
+        detail={detail}
+        organizationName="Acme Operations"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={FIONA}
+        meRoles={["payments"]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={vi.fn(() => Promise.resolve())}
+      />,
+    );
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("Pay after 16 Dec 2026");
+    expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
+  });
+
+  it("shows Amount not recorded instead of $0.00 for payments with unknown amount (0 or null) and prefills Confirm receipt with invoice total (issue 6)", () => {
+    const detail: SubmissionDetail = {
+      ...makeDetail(),
+      total: 4800,
+      status: "PAYMENTSENT",
+      can: ["confirmReceipt"],
+      payments: [
+        {
+          id: "pay-zero",
+          processorRef: "WIRE-3001",
+          paymentDate: "2026-12-16T00:00:00.000Z",
+          txnRef: "0xabc3",
+          confirmed: false,
+          issue: null,
+          amount: 0,
+        },
+        {
+          id: "pay-null",
+          processorRef: "WIRE-3002",
+          paymentDate: "2026-12-16T00:00:00.000Z",
+          txnRef: null,
+          confirmed: false,
+          issue: null,
+          amount: null,
+        },
+      ],
+    };
+
+    mounted = mountReact(
+      <SubmissionDetailView
+        detail={detail}
+        organizationName="Acme Operations"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={ALICE}
+        meRoles={["contributor"]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={vi.fn(() => Promise.resolve())}
+      />,
+    );
+
+    const text = mounted.container.textContent;
+    expect(text).toContain("Amount not recorded");
+    expect(text).not.toContain("$0.00");
+
+    // Opening Confirm receipt prefills the invoice total instead of 0.
+    act(() => {
+      button(mounted!, "Confirm receipt")?.click();
+    });
+    const amountInput = mounted.container.findOne(
+      (el) => el.tagName === "INPUT" && el.type === "number",
+    );
+    expect(amountInput?.value).toBe("4800");
+  });
+
+  it("shows role-appropriate status copy for reviewers and payment operators without contributor-voiced text (issue 8)", () => {
+    const issuedDetail: SubmissionDetail = {
+      ...makeDetail(),
+      status: "ISSUED",
+      can: ["accept", "reject"],
+    };
+
+    mounted = mountReact(
+      <SubmissionDetailView
+        detail={issuedDetail}
+        organizationName="Acme Operations"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={FIONA}
+        meRoles={["reviewer"]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={vi.fn(() => Promise.resolve())}
+      />,
+    );
+
+    const reviewerText = mounted.container.textContent;
+    expect(reviewerText).not.toContain("Finance can review the published copy");
+    expect(reviewerText).not.toContain("published copy");
+    expect(reviewerText).toContain("Waiting for review");
+
+    // Payment operator viewing a PAYMENTSENT invoice does not see contributor receipt prompt.
+    mounted.rerender(
+      <SubmissionDetailView
+        detail={{ ...makeDetail(), status: "PAYMENTSENT", can: [] }}
+        organizationName="Acme Operations"
+        endpointUrl="https://org.example/graphql/billing-api"
+        meAddress={FIONA}
+        meRoles={["payments"]}
+        loading={false}
+        onBack={vi.fn()}
+        onRunCommand={vi.fn(() => Promise.resolve())}
+      />,
+    );
+
+    const operatorText = mounted.container.textContent;
+    expect(operatorText).not.toContain("Check the incoming payment");
+    expect(operatorText).toContain("Waiting for the owner to confirm receipt");
+  });
 });

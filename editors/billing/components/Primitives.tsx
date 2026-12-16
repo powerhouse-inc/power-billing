@@ -1,11 +1,17 @@
 import { useEffect, useId, useRef } from "react";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { X } from "lucide-react";
-import { stages } from "../vocabulary.js";
+import { getStageMeta } from "../vocabulary.js";
 import type { Stage } from "../vocabulary.js";
 
-export function Status({ value }: { value: Stage }) {
-  const [label, tone, Icon] = stages[value];
+export function Status({
+  value,
+  finalRejection = false,
+}: {
+  value: Stage;
+  finalRejection?: boolean;
+}) {
+  const [label, tone, Icon] = getStageMeta(value, finalRejection);
   return (
     <span className="bl-badge" data-tone={tone}>
       <Icon size={14} aria-hidden />

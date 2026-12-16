@@ -15,7 +15,12 @@ import type {
   BillingPage,
   SubmissionBillingEntry,
 } from "../types.js";
-import { formatDisplayDate, formatMoney, stages } from "../vocabulary.js";
+import {
+  formatDisplayDate,
+  formatMoney,
+  getStageMeta,
+  isFinalRejection,
+} from "../vocabulary.js";
 import type { Stage } from "../vocabulary.js";
 import { Button, Segment, Status } from "./Primitives.js";
 import { SummaryCards } from "./SummaryCards.js";
@@ -51,6 +56,21 @@ const DEFAULT_SORT_OPTIONS: readonly SortKey[] = [
   "Lowest amount",
 ];
 
+type StatusFilterKey = "All" | Stage | "REJECTED_FINAL";
+
+function statusFilterKeyOf(
+  entry: BillingEntry,
+): Exclude<StatusFilterKey, "All"> {
+  return isFinalRejection(entry) ? "REJECTED_FINAL" : entry.status;
+}
+
+function statusFilterLabel(key: Exclude<StatusFilterKey, "All">): string {
+  if (key === "REJECTED_FINAL") {
+    return getStageMeta("REJECTED", true)[0];
+  }
+  return getStageMeta(key, false)[0];
+}
+
 function pageSubtitle(
   page: BillingPage,
   reviewTab: ReviewTab,
@@ -70,7 +90,7 @@ function pageSubtitle(
     case "Payments":
       return paymentsTab === "Closed" ? "Closed payments" : "Payment queue";
     case "Drafts":
-      return "Private drafts & returns";
+      return "Private drafts";
     case "Receipts":
       return "Confirmed payments";
     case "Outstanding":
@@ -135,7 +155,7 @@ export function InvoiceRegister({
   onOpen: (entry: BillingEntry) => void;
   onCreateDraft: () => void;
 }) {
-  const [statusFilter, setStatusFilter] = useState<"All" | Stage>("All");
+  const [statusFilter, setStatusFilter] = useState<StatusFilterKey>("All");
   const [sortChoice, setSortChoice] = useState<SortKey | null>(null);
   const [localReviewTab, setLocalReviewTab] =
     useState<ReviewTab>("Waiting for review");
@@ -168,9 +188,9 @@ export function InvoiceRegister({
     sortChoice && sortOptions.includes(sortChoice) ? sortChoice : defaultSort;
 
   const statusOptions = Array.from(
-    new Set(activeEntries.map((entry) => entry.status)),
+    new Set(activeEntries.map((entry) => statusFilterKeyOf(entry))),
   );
-  const effectiveFilter =
+  const effectiveFilter: StatusFilterKey =
     statusFilter === "All" || statusOptions.includes(statusFilter)
       ? statusFilter
       : "All";
@@ -178,7 +198,9 @@ export function InvoiceRegister({
   const filtered =
     effectiveFilter === "All"
       ? activeEntries
-      : activeEntries.filter((entry) => entry.status === effectiveFilter);
+      : activeEntries.filter(
+          (entry) => statusFilterKeyOf(entry) === effectiveFilter,
+        );
 
   const visible =
     sort === "Queue order"
@@ -267,14 +289,13 @@ export function InvoiceRegister({
               aria-label="Filter by status"
               value={effectiveFilter}
               onChange={(e) => {
-                const val = e.target.value;
-                setStatusFilter(val === "All" ? "All" : (val as Stage));
+                setStatusFilter(e.target.value as StatusFilterKey);
               }}
             >
               <option value="All">All statuses</option>
               {statusOptions.map((s) => (
                 <option key={s} value={s}>
-                  {stages[s][0]}
+                  {statusFilterLabel(s)}
                 </option>
               ))}
             </select>
@@ -402,7 +423,10 @@ export function InvoiceRegister({
                     )}
                   </td>
                   <td>
-                    <Status value={item.status} />
+                    <Status
+                      value={item.status}
+                      finalRejection={isFinalRejection(item)}
+                    />
                     {closureReasonLabel ? (
                       <span className="bl-cell-sub">{closureReasonLabel}</span>
                     ) : null}
