@@ -23,6 +23,13 @@ import { BillingWorkspace } from "../../document-models/billing-workspace/index.
 import { Invoice } from "../../document-models/invoice/index.js";
 import type { InvoiceAction, InvoiceState } from "./invoice.js";
 import {
+  managedUsers,
+  revokeManaged,
+  writeReaders,
+  type ReaderChange,
+  type ReaderGranter,
+} from "./readers.js";
+import {
   BillingIndex,
   type WorkspaceCandidate,
   type WorkspaceCandidates,
@@ -120,6 +127,63 @@ export interface BillingDocuments {
     documentId: string,
     request: BillingRequest,
   ): Promise<InvoiceState>;
+
+  /**
+   * Makes the document's billing-managed READ rows (`grantedBy` in
+   * `granter.managed`) exactly `readers` (07e), revoking first. Never grants
+   * WRITE or ADMIN and leaves another granter's row as it finds it right
+   * before each write (`writeReaders`, readers.ts). A host permission write,
+   * so it also runs outside a request (the setup sweep). Throws
+   * AccessRemovalFailed when a revocation, or the read that decides it,
+   * fails.
+   */
+  setReaders(
+    documentId: string,
+    readers: readonly string[],
+    granter: ReaderGranter,
+  ): Promise<ReaderChange>;
+
+  /** The users holding a billing-managed row on the document (the orphan check). */
+  managedReaders(documentId: string, granter: ReaderGranter): Promise<string[]>;
+
+  /** Revokes these users' rows, each only if still billing-managed (the orphan strip). */
+  revokeReaders(
+    documentId: string,
+    users: readonly string[],
+    granter: ReaderGranter,
+  ): Promise<ReaderChange>;
+
+  /** Ids of the documents under a ledger drive (`child` edges), for the orphan check (07e). */
+  listLedger(ledgerDriveId: string): Promise<string[]>;
+
+  /** The app drives K bootstrapped a workspace for, per the index (the 07e sweep). */
+  listAppDrives(): Promise<string[]>;
+}
+
+/**
+ * App drives with a candidate signed by a key the index trusts now. Only a
+ * list to sweep: each drive's workspace is still chosen by `findWorkspace`.
+ */
+export async function indexedAppDrives(db: IRelationalDb): Promise<string[]> {
+  const query = BillingIndex.query(BillingIndex.getNamespace(""), db);
+  let signers: string[];
+  try {
+    signers = (
+      await query.selectFrom("billing_index_signer").select("did").execute()
+    ).map((row) => row.did);
+  } catch {
+    // Not migrated yet: nothing to sweep.
+    return [];
+  }
+  if (signers.length === 0) return [];
+  const rows = await query
+    .selectFrom("billing_candidates")
+    .select("app_drive_id")
+    .distinct()
+    .where("signer_did", "in", signers)
+    .orderBy("app_drive_id")
+    .execute();
+  return rows.map((row) => row.app_drive_id);
 }
 
 // ---------------------------------------------------------------------------
@@ -278,7 +342,12 @@ export function organizationOf(
 
 type PermissionService = Pick<
   DocumentPermissionService,
-  "setDocumentProtection" | "getDocumentProtection" | "loadPermissionSnapshots"
+  | "setDocumentProtection"
+  | "getDocumentProtection"
+  | "loadPermissionSnapshots"
+  | "getDocumentPermissions"
+  | "grantPermission"
+  | "revokePermission"
 >;
 
 /** Document and operation grants on each id, read past the permission cache. */
@@ -303,7 +372,10 @@ export type SwitchboardDocumentsDeps = {
   relationalDb: IRelationalDb;
   getPermissionService: () => PermissionService | undefined;
   /** The host's own read client, for lookups outside a request. */
-  hostRead: () => Pick<IReactorReadClient, "get" | "getIncomingRelationships">;
+  hostRead: () => Pick<
+    IReactorReadClient,
+    "get" | "getIncomingRelationships" | "getOutgoingRelationshipEdges"
+  >;
   clientsOf: (request: BillingRequest) => {
     readonly read: Pick<IReactorReadClient, "get" | "newDocument">;
     readonly write: {
@@ -318,6 +390,13 @@ export type SwitchboardDocumentsDeps = {
    */
   requireProtection: boolean;
 };
+
+const NO_CHANGE = (): ReaderChange => ({
+  granted: [],
+  revoked: [],
+  foreign: [],
+  legacy: [],
+});
 
 /** Production BillingDocuments adapter backed by Switchboard's reactor and BillingIndex. */
 export function createSwitchboardDocuments(
@@ -466,6 +545,46 @@ export function createSwitchboardDocuments(
         );
       }
       return document.state.global;
+    },
+
+    async setReaders(documentId, readers, granter) {
+      const permissions = permissionsOrThrow();
+      if (!permissions) return NO_CHANGE();
+      return writeReaders(permissions, documentId, readers, granter);
+    },
+
+    async managedReaders(documentId, granter) {
+      const permissions = permissionsOrThrow();
+      return permissions ? managedUsers(permissions, documentId, granter) : [];
+    },
+
+    async revokeReaders(documentId, users, granter) {
+      const permissions = permissionsOrThrow();
+      if (!permissions) return NO_CHANGE();
+      return revokeManaged(permissions, documentId, users, granter);
+    },
+
+    async listLedger(ledgerDriveId) {
+      const read = deps.hostRead();
+      const ids: string[] = [];
+      let page = await read.getOutgoingRelationshipEdges(
+        ledgerDriveId,
+        "child",
+      );
+      for (;;) {
+        ids.push(...page.results.map((edge) => edge.targetId));
+        if (!page.nextCursor) return ids;
+        page = await read.getOutgoingRelationshipEdges(
+          ledgerDriveId,
+          "child",
+          undefined,
+          { cursor: page.nextCursor, limit: page.options.limit },
+        );
+      }
+    },
+
+    listAppDrives() {
+      return indexedAppDrives(deps.relationalDb);
     },
   };
 }

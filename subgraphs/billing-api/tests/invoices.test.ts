@@ -10,6 +10,7 @@ import { BillingWorkspace } from "../../../document-models/billing-workspace/ind
 import { Invoice } from "@powerhousedao/invoice/document-models/invoice";
 import { dryRunIssue, invoiceActions, issuedAsExpected } from "../invoice.js";
 import { invoiceSnapshot } from "../validation.js";
+import { testBillingSigner } from "./billing-signer.js";
 import {
   ADMIN,
   ALICE,
@@ -101,8 +102,17 @@ describe("07d: submit publishes an invoice document", () => {
       parentId: ref.ledgerDriveId,
       protected: true,
       owner: null,
-      grants: [],
     });
+    // 07e: READ for the owner and the reviewers (PAYER also reviews), granted
+    // by billing-api's key; nothing else.
+    const kDid = (await testBillingSigner()).did.toLowerCase();
+    expect(t.documents.hostView(t.documentId)?.grants).toEqual(
+      [ALICE, REVIEWER, PAYER].map((address) => ({
+        address,
+        permission: "READ",
+        grantedBy: kDid,
+      })),
+    );
     const invoiceLog = t.documents.operationLog(t.documentId);
     expect(invoiceLog.at(-1)?.action.type).toBe("ISSUE");
     expect(invoiceLog.every((entry) => entry.outcome.kind === "applied")).toBe(
@@ -1169,7 +1179,7 @@ describe("M2: a decision whose outcome is unknown stays in flight", () => {
     expect(completes).toEqual(["FAILED", "APPLIED"]);
   });
 
-  it("an invoice that moved after a FAILED settle is synced with SYNC_STATUS by the next decision", async () => {
+  it("an invoice that moved after a FAILED settle is recorded as the original decision by the next decision (07e H1)", async () => {
     const t = await submitted();
     t.documents.invoiceFault = "apply-later";
     expect(
@@ -1199,11 +1209,18 @@ describe("M2: a decision whose outcome is unknown stays in flight", () => {
       submissionId: t.id,
     });
     expect(!again.ok && again.error).toMatchObject({ code: "INVALID_STATE" });
-    expect((await lastOf(t, "SYNC_STATUS"))?.action.input).toMatchObject({
-      id: t.id,
-      status: "ACCEPTED",
+    expect(await lastOf(t, "SYNC_STATUS")).toBeUndefined();
+    expect(
+      (await lastOf(t, "SETTLE_LATE_TRANSITION"))?.action.input,
+    ).toMatchObject({ id: t.id, actor: REVIEWER });
+    const settled = await recordOf(t, t.id);
+    expect(settled).toMatchObject({ status: "ACCEPTED", failed: null });
+    expect(settled.payAfter).not.toBeNull();
+    // The approver is on the record, as for a decision that applied in time.
+    expect(settled.events.at(-1)).toMatchObject({
+      action: "ACCEPTED",
+      actor: REVIEWER,
     });
-    expect((await recordOf(t, t.id)).status).toBe("ACCEPTED");
     ok(
       await t.command(PAYER, {
         type: "schedulePayment",

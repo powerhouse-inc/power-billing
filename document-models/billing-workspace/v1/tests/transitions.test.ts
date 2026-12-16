@@ -523,3 +523,188 @@ describe("Billing Workspace transitions: separateApproverAndPayer (D10, A1)", ()
     expect(record(document)?.status).toBe("PAYMENTSCHEDULED");
   });
 });
+
+describe("Billing Workspace transitions: a job that applied after FAILED (07e review H1)", () => {
+  const settle = (
+    transitionId: string,
+    options: {
+      id?: string;
+      payAfter?: string | null;
+      rejection?: { reason: string; final: boolean } | null;
+      detail?: string | null;
+    } = {},
+  ) =>
+    actions.settleLateTransition({
+      id: options.id ?? "sub_1",
+      transitionId,
+      payAfter: options.payAfter ?? null,
+      rejection: options.rejection ?? null,
+      detail: options.detail ?? null,
+      actor: ADMIN,
+      at: at(40),
+    });
+
+  /** `actor` began `action` as t-1, and its COMPLETE said FAILED. */
+  const failed = (
+    action: "ACCEPT" | "REJECT" = "ACCEPT",
+    actor = BOB,
+    document = submitted(activeTeam()),
+  ) =>
+    apply(
+      document,
+      begin(action, actor, "ISSUED", { transitionId: "t-1", at: at(20) }),
+      complete("t-1", { outcome: "FAILED" }),
+    );
+
+  it("FAILED keeps the decision with its actor; the next BEGIN drops it", () => {
+    const document = failed();
+    expectApplied(document);
+    expect(record(document)).toMatchObject({
+      status: "ISSUED",
+      pending: null,
+      failed: {
+        transitionId: "t-1",
+        action: "ACCEPT",
+        actor: BOB,
+        at: at(20),
+      },
+    });
+    const again = apply(
+      document,
+      begin("ACCEPT", DAVE, "ISSUED", { transitionId: "t-2" }),
+    );
+    expectApplied(again);
+    expect(record(again)?.failed).toBeNull();
+  });
+
+  it("a late ACCEPT is recorded as the original decision: approver, pay-after and event", () => {
+    const document = apply(
+      failed("ACCEPT", DAVE, setPolicies(submitted(activeTeam()), true)),
+      settle("t-1", { payAfter: at(60), detail: `Pay after ${at(60)}` }),
+    );
+    expectApplied(document);
+    expect(record(document)).toMatchObject({
+      status: "ACCEPTED",
+      payAfter: at(60),
+      pending: null,
+      failed: null,
+      updatedAt: at(40),
+    });
+    expect(record(document)?.events.at(-1)).toStrictEqual({
+      at: at(40),
+      actor: DAVE,
+      action: "ACCEPTED",
+      detail: `Pay after ${at(60)}`,
+      status: "ACCEPTED",
+    });
+    // ADR 0002: the approver still may not pay it; the pay-after gate holds.
+    expectRefused(
+      apply(document, begin("SCHEDULE", DAVE, "ACCEPTED", { at: at(70) })),
+      "SELF_ACTION",
+    );
+    expectRefused(
+      apply(document, begin("SCHEDULE", CAROL, "ACCEPTED", { at: at(50) })),
+      "PAY_AFTER_NOT_REACHED",
+    );
+    expectApplied(
+      apply(document, begin("SCHEDULE", CAROL, "ACCEPTED", { at: at(60) })),
+    );
+  });
+
+  it("a late REJECT records the rejection by the reviewer who decided it", () => {
+    const document = apply(
+      failed("REJECT"),
+      settle("t-1", { rejection: { reason: " Wrong rate ", final: true } }),
+    );
+    expectApplied(document);
+    expect(record(document)).toMatchObject({
+      status: "REJECTED",
+      finalRejected: true,
+      rejection: { reason: "Wrong rate", final: true, by: BOB, at: at(40) },
+    });
+    expect(record(document)?.events.at(-1)).toMatchObject({
+      actor: BOB,
+      action: "REJECTED",
+    });
+  });
+
+  it("refuses a missing record, another or no failed transition, and a second settle", () => {
+    expectRefused(
+      apply(failed(), settle("t-1", { id: "sub_404", payAfter: at(60) })),
+      "NOT_FOUND",
+    );
+    expectRefused(
+      apply(failed(), settle("t-2", { payAfter: at(60) })),
+      "INVALID_STATE",
+    );
+    expectRefused(
+      apply(submitted(activeTeam()), settle("t-1", { payAfter: at(60) })),
+      "INVALID_STATE",
+    );
+    const settled = apply(failed(), settle("t-1", { payAfter: at(60) }));
+    expectApplied(settled);
+    expectRefused(
+      apply(settled, settle("t-1", { payAfter: at(60) })),
+      "INVALID_STATE",
+    );
+  });
+
+  it("refuses when the mirror no longer allows the decision", () => {
+    const document = failed();
+    const moved = structuredClone(document);
+    moved.state.global.submissions[0].status = "PAYMENTSCHEDULED";
+    expectRefused(
+      apply(moved, settle("t-1", { payAfter: at(60) })),
+      "INVALID_STATE",
+    );
+  });
+
+  it("needs the same fields as an APPLIED COMPLETE", () => {
+    expectRefused(apply(failed(), settle("t-1")), "INVALID_INPUT", "payAfter");
+    expectRefused(
+      apply(failed("REJECT"), settle("t-1")),
+      "INVALID_INPUT",
+      "rejection",
+    );
+    expectRefused(
+      apply(
+        failed("REJECT"),
+        settle("t-1", { rejection: { reason: "  ", final: false } }),
+      ),
+      "INVALID_INPUT",
+      "rejection.reason",
+    );
+    expectRefused(
+      apply(
+        failed(),
+        settle("t-1", { payAfter: at(60), detail: "x".repeat(1001) }),
+      ),
+      "INVALID_INPUT",
+      "detail",
+    );
+  });
+
+  it("a FAILED COMPLETE refuses detail over 1000 characters too", () => {
+    expectRefused(
+      apply(
+        submitted(activeTeam()),
+        begin("ACCEPT", BOB, "ISSUED", { transitionId: "t-1" }),
+        complete("t-1", { outcome: "FAILED", detail: "x".repeat(1001) }),
+      ),
+      "INVALID_INPUT",
+      "detail",
+    );
+  });
+
+  it("SYNC_STATUS refuses the late decision's status and clears it on any other", () => {
+    const sync = (status: "ACCEPTED" | "PAYMENTCLOSED") =>
+      actions.syncStatus({ id: "sub_1", status, actor: ADMIN, at: at(30) });
+    expectRefused(apply(failed(), sync("ACCEPTED")), "INVALID_STATE");
+    const elsewhere = apply(failed(), sync("PAYMENTCLOSED"));
+    expectApplied(elsewhere);
+    expect(record(elsewhere)).toMatchObject({
+      status: "PAYMENTCLOSED",
+      failed: null,
+    });
+  });
+});

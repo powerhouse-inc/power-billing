@@ -37,6 +37,7 @@ import {
   signFor,
 } from "../../../processors/billing-index/test-signers.js";
 import {
+  indexedAppDrives,
   organizationOf,
   selectWorkspace,
   type ActionOutcome,
@@ -46,6 +47,12 @@ import {
   type WorkspaceState,
 } from "../documents.js";
 import type { InvoiceAction, InvoiceState } from "../invoice.js";
+import {
+  managedUsers,
+  revokeManaged,
+  writeReaders,
+  type PermissionRows,
+} from "../readers.js";
 import { testBillingSigner } from "./billing-signer.js";
 
 type WorkspaceDocument = DocumentOf<typeof BillingWorkspace>;
@@ -108,6 +115,17 @@ export type FakeBillingDocuments = BillingDocuments & {
   ) => Promise<void>;
   /** The next `dispatchInvoice` fails this way once (then resets to null). */
   invoiceFault: InvoiceFault | null;
+  /** Host permission writes made by `setReaders`, in order ("+addr@doc", "-addr@doc"). */
+  permissionWrites: string[];
+  /** Host permission row reads, by document id (the sweep's work bound). */
+  permissionReads: string[];
+  /**
+   * Optional hook awaited after each permission row read, e.g. to land an
+   * operator's grant between billing-api's read and its write (07e M1).
+   */
+  afterPermissionRead?: (documentId: string) => void | Promise<void>;
+  /** When set, permission writes on this document throw (07e M3). */
+  failPermissionWrites: string | null;
   /** Applies the jobs held back by `apply-later`, in order. */
   releaseHeldInvoiceJobs(): Promise<void>;
   /** The name an invoice document was created with. */
@@ -425,11 +443,60 @@ export function createFakeBillingDocuments(
     );
   }
 
+  // As reactor-api's DocumentPermissionService: one row per (document,
+  // user); grant upserts it (taking it over), revoke deletes it. The reader
+  // sync runs the same code as the Switchboard adapter over these rows.
+  const hostRecord = (documentId: string) => {
+    const record = hosts.get(documentId);
+    if (!record) throw new Error(`No host row for ${documentId}.`);
+    return record;
+  };
+  const failWrite = (documentId: string) => {
+    if (fake.failPermissionWrites === documentId) {
+      throw new Error(`Injected: permission write on ${documentId} failed.`);
+    }
+  };
+  const permissionRows: PermissionRows = {
+    async getDocumentPermissions(documentId) {
+      await Promise.resolve();
+      fake.permissionReads.push(documentId);
+      const rows = hostRecord(documentId).grants.map((g) => ({
+        userAddress: g.address,
+        permission: g.permission,
+        grantedBy: g.grantedBy,
+      }));
+      await fake.afterPermissionRead?.(documentId);
+      return rows;
+    },
+    async grantPermission(documentId, user, permission, grantedBy) {
+      await Promise.resolve();
+      failWrite(documentId);
+      const record = hostRecord(documentId);
+      record.grants = [
+        ...record.grants.filter((g) => g.address.toLowerCase() !== user),
+        { address: user, permission, grantedBy: grantedBy.toLowerCase() },
+      ];
+      fake.permissionWrites.push(`+${user}@${documentId}`);
+    },
+    async revokePermission(documentId, user) {
+      await Promise.resolve();
+      failWrite(documentId);
+      const record = hostRecord(documentId);
+      record.grants = record.grants.filter(
+        (g) => g.address.toLowerCase() !== user,
+      );
+      fake.permissionWrites.push(`-${user}@${documentId}`);
+    },
+  };
+
   const fake: FakeBillingDocuments = {
     indexReady: true,
     indexLag: false,
     refusedQueryWrites: 0,
     invoiceFault: null,
+    permissionWrites: [],
+    permissionReads: [],
+    failPermissionWrites: null,
 
     markQuery(request) {
       queryRequests.add(request);
@@ -550,6 +617,31 @@ export function createFakeBillingDocuments(
       return Promise.resolve(structuredClone(doc.state.global));
     },
 
+    setReaders(documentId, readers, granter) {
+      return writeReaders(permissionRows, documentId, readers, granter);
+    },
+
+    managedReaders(documentId, granter) {
+      return managedUsers(permissionRows, documentId, granter);
+    },
+
+    revokeReaders(documentId, users, granter) {
+      return revokeManaged(permissionRows, documentId, users, granter);
+    },
+
+    listLedger(ledgerDriveId) {
+      return Promise.resolve(
+        [...hosts.values()]
+          .filter((record) => parentsOf(record.id).includes(ledgerDriveId))
+          .map((record) => record.id),
+      );
+    },
+
+    async listAppDrives() {
+      await index();
+      return indexedAppDrives(relationalDb);
+    },
+
     async releaseHeldInvoiceJobs() {
       for (const job of held.splice(0)) await job();
     },
@@ -591,10 +683,13 @@ export function createFakeBillingDocuments(
       visit(documentId);
       if (chain.length === 0) return false;
       if (!chain.some((v) => v.protected)) return true;
-      return chain.some(
-        (v) =>
-          v.owner?.toLowerCase() === normalized ||
+      // The owner of the document itself, then a grant anywhere up the
+      // `child` edges (reactor-api #canAccess; 07e review L2).
+      return (
+        chain[0].owner?.toLowerCase() === normalized ||
+        chain.some((v) =>
           v.grants.some((g) => g.address.toLowerCase() === normalized),
+        )
       );
     },
 

@@ -182,6 +182,12 @@ export const SubmissionRecord = ph.object("SubmissionRecord", {
     /** Claim time of the chain's first version: the review queue's order (A4). */
     chainStartedAt: ph.DateTime({ required: true }),
     pending: ph.ref(PendingTransition),
+    /**
+     * The last decision that completed FAILED, kept so that an invoice job
+     * which applied after all is recorded as that decision, with its actor,
+     * by SETTLE_LATE_TRANSITION (07e review H1). Cleared by the next BEGIN.
+     */
+    failed: ph.ref(PendingTransition),
     events: ph.list(ph.ref(SubmissionEvent, { required: true }), {
       required: true,
     }),

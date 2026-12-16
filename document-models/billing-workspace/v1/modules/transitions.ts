@@ -3,13 +3,16 @@
  * API runs BEGIN_TRANSITION, then the invoice document's own action, then
  * COMPLETE_TRANSITION with the outcome. BEGIN runs in the same queue as
  * SAVE_DIRECTORY, so a member removed before it is refused, and `pending`
- * plus `expectStatus` let only one of two racing decisions through.
+ * plus `expectStatus` let only one of two racing decisions through. A FAILED
+ * COMPLETE keeps the decision in `failed`; when its invoice job applied after
+ * all, SETTLE_LATE_TRANSITION records it as that decision (07e review H1).
  */
 import type { SourceOf } from "document-model";
 import { ph } from "document-model";
 import {
   billingWorkspaceModel,
   type HistoryAction,
+  type SubmissionRecord,
   SubmissionStatus,
   TransitionAction,
   TransitionOutcome,
@@ -109,6 +112,13 @@ export const BeginTransitionInput = ph.input({
   },
 });
 
+const CompleteRejectionInput = ph.input("CompleteRejectionInput", {
+  fields: {
+    reason: ph.String({ required: true }),
+    final: ph.Boolean({ required: true }),
+  },
+});
+
 export const CompleteTransitionInput = ph.input({
   fields: {
     id: ph.OID({ required: true }),
@@ -118,20 +128,117 @@ export const CompleteTransitionInput = ph.input({
     /** Required for an APPLIED ACCEPT. */
     payAfter: ph.DateTime(),
     /** Required for an APPLIED REJECT. */
-    rejection: ph.ref(
-      ph.input("CompleteRejectionInput", {
-        fields: {
-          reason: ph.String({ required: true }),
-          final: ph.Boolean({ required: true }),
-        },
-      }),
-    ),
+    rejection: ph.ref(CompleteRejectionInput),
     /** History detail: pay-after, reason, processor or tx ref, closure reason. */
     detail: ph.String(),
     actor: ph.EthereumAddress({ required: true }),
     at: ph.DateTime({ required: true }),
   },
 });
+
+export const SettleLateTransitionInput = ph.input({
+  fields: {
+    id: ph.OID({ required: true }),
+    /** The transition that completed FAILED (`failed.transitionId`). */
+    transitionId: ph.OID({ required: true }),
+    /** Required for a late ACCEPT: the invoice's pay-after date. */
+    payAfter: ph.DateTime(),
+    /** Required for a late REJECT: the invoice's last rejection. */
+    rejection: ph.ref(CompleteRejectionInput),
+    detail: ph.String(),
+    /** Who repairs it; the event keeps the decision's own actor. */
+    actor: ph.EthereumAddress({ required: true }),
+    at: ph.DateTime({ required: true }),
+  },
+});
+
+type Decided = NonNullable<SourceOf<typeof SubmissionRecord>["pending"]>;
+/** The fields of a record (the reducer's draft) that a decision writes. */
+type SubmissionDraft = {
+  status: Status;
+  payAfter?: string | null;
+  rejection?: { reason: string; final: boolean; by: string; at: string } | null;
+  finalRejected: boolean;
+  pending?: Decided | null;
+  failed?: Decided | null;
+  updatedAt: string;
+  events: {
+    at: string;
+    actor: string;
+    action: SourceOf<typeof HistoryAction>;
+    detail?: string | null;
+    status: Status;
+  }[];
+};
+type ErrorType = Parameters<typeof fail>[0];
+
+/**
+ * What an APPLIED decision records, for COMPLETE_TRANSITION and for
+ * SETTLE_LATE_TRANSITION alike: the pay-after date of an ACCEPT, the
+ * rejection of a REJECT, the new status and the event with the decision's
+ * own actor, which the separation policy and "decided" read.
+ */
+function recordApplied(
+  found: SubmissionDraft,
+  decided: Decided,
+  input: {
+    payAfter?: string | null;
+    rejection?: { reason: string; final: boolean } | null;
+    detail?: string | null;
+    at: string;
+  },
+  InvalidInput: ErrorType,
+): void {
+  if (input.detail != null && input.detail.length > DETAIL_MAX) {
+    fail(
+      InvalidInput,
+      `Keep the detail to ${DETAIL_MAX} characters.`,
+      "detail",
+    );
+  }
+  const rule = TRANSITION_RULES[decided.action];
+  if (decided.action === "ACCEPT") {
+    if (input.payAfter == null) {
+      fail(InvalidInput, "An acceptance needs a pay-after date.", "payAfter");
+    }
+    found.payAfter = input.payAfter;
+  }
+  if (decided.action === "REJECT") {
+    const rejection = input.rejection;
+    if (rejection == null) {
+      return fail(InvalidInput, "A rejection needs a reason.", "rejection");
+    }
+    const reason = rejection.reason.trim();
+    if (reason === "") {
+      fail(InvalidInput, "A rejection needs a reason.", "rejection.reason");
+    }
+    if (reason.length > REASON_MAX) {
+      fail(
+        InvalidInput,
+        `Keep the rejection reason to ${REASON_MAX} characters.`,
+        "rejection.reason",
+      );
+    }
+    found.rejection = {
+      reason,
+      final: rejection.final,
+      by: decided.actor,
+      at: input.at,
+    };
+    found.finalRejected = rejection.final;
+  }
+  found.status = rule.to;
+  found.pending = null;
+  found.failed = null;
+  found.updatedAt = input.at;
+  found.events.push({
+    at: input.at,
+    actor: decided.actor,
+    action: rule.event,
+    detail: input.detail ?? null,
+    status: rule.to,
+  });
+}
 
 export const billingWorkspaceTransitions = billingWorkspaceModel.module(
   "transitions",
@@ -218,6 +325,8 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
             actor,
             at: input.at,
           };
+          // A new decision supersedes a failed one: its job can no longer be settled late.
+          found.failed = null;
         },
       }),
 
@@ -239,70 +348,52 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
               "No decision with this transition id is in flight.",
             );
           }
-          if (input.detail != null && input.detail.length > DETAIL_MAX) {
-            fail(
-              errors.InvalidInput,
-              `Keep the detail to ${DETAIL_MAX} characters.`,
-              "detail",
-            );
-          }
           if (input.outcome === "FAILED") {
+            if (input.detail != null && input.detail.length > DETAIL_MAX) {
+              fail(
+                errors.InvalidInput,
+                `Keep the detail to ${DETAIL_MAX} characters.`,
+                "detail",
+              );
+            }
             found.pending = null;
+            // Kept, so a job that applies after all is settled as this decision.
+            found.failed = { ...pending };
             return;
           }
-          const rule = TRANSITION_RULES[pending.action];
-          if (pending.action === "ACCEPT") {
-            if (input.payAfter == null) {
-              fail(
-                errors.InvalidInput,
-                "An acceptance needs a pay-after date.",
-                "payAfter",
-              );
-            }
-            found.payAfter = input.payAfter;
+          recordApplied(found, pending, input, errors.InvalidInput);
+        },
+      }),
+
+      settleLateTransition: global({
+        description:
+          "Repair: record a decision that completed FAILED but whose invoice job applied afterwards, exactly as an APPLIED COMPLETE would, with the decision's own actor.",
+        input: SettleLateTransitionInput,
+        errors: errorsOf("InvalidState", "NotFound", "InvalidInput"),
+        reduce(state, input, { errors }) {
+          assertLive(state.organization, errors.InvalidState);
+          const found = findRecord(state.submissions, input.id);
+          if (!found) {
+            return fail(errors.NotFound, "No submission with this id.");
           }
-          if (pending.action === "REJECT") {
-            const rejection = input.rejection;
-            if (rejection == null) {
-              return fail(
-                errors.InvalidInput,
-                "A rejection needs a reason.",
-                "rejection",
-              );
-            }
-            const reason = rejection.reason.trim();
-            if (reason === "") {
-              fail(
-                errors.InvalidInput,
-                "A rejection needs a reason.",
-                "rejection.reason",
-              );
-            }
-            if (reason.length > REASON_MAX) {
-              fail(
-                errors.InvalidInput,
-                `Keep the rejection reason to ${REASON_MAX} characters.`,
-                "rejection.reason",
-              );
-            }
-            found.rejection = {
-              reason,
-              final: rejection.final,
-              by: pending.actor,
-              at: input.at,
-            };
-            found.finalRejected = rejection.final;
+          const failed = found.failed;
+          if (failed?.transitionId !== input.transitionId) {
+            return fail(
+              errors.InvalidState,
+              "No failed decision with this transition id can be settled.",
+            );
           }
-          found.status = rule.to;
-          found.pending = null;
-          found.updatedAt = input.at;
-          found.events.push({
-            at: input.at,
-            actor: pending.actor,
-            action: rule.event,
-            detail: input.detail ?? null,
-            status: rule.to,
-          });
+          if (
+            found.phase !== "PUBLISHED" ||
+            found.pending !== null ||
+            !TRANSITION_RULES[failed.action].from.includes(found.status)
+          ) {
+            fail(
+              errors.InvalidState,
+              `This submission is ${found.status.toLowerCase()} and the late decision no longer applies to it.`,
+            );
+          }
+          recordApplied(found, failed, input, errors.InvalidInput);
         },
       }),
     }),

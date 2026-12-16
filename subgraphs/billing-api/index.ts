@@ -12,7 +12,10 @@ import {
 } from "@powerhousedao/reactor-api";
 import { ph } from "document-model";
 import { BillingIndex } from "../../processors/billing-index/index.js";
-import { loadBillingSigner } from "../../processors/billing-index/signer.js";
+import {
+  loadBillingSigner,
+  trustedBillingDids,
+} from "../../processors/billing-index/signer.js";
 import { createBillingApi, type BillingHost } from "./api.js";
 import {
   createSwitchboardDocuments,
@@ -21,11 +24,16 @@ import {
 
 type BillingApi = ReturnType<typeof createBillingApi>;
 
+/** How often the reader sweep runs after setup (07e); BILLING_READER_SWEEP_MS overrides. */
+const DEFAULT_SWEEP_MS = 5 * 60_000;
+
 export class BillingApiSubgraph extends Subgraph {
   static override readonly subgraphName = "billing-api";
 
   #api: BillingApi | undefined;
   readonly #contexts = new WeakMap<BillingRequest, Context>();
+  #sweepTimer: ReturnType<typeof setInterval> | undefined;
+  #sweeping: Promise<void> | undefined;
 
   /** The service, opened on first use (relationalDb is assigned by the host). */
   billing(): BillingApi {
@@ -47,10 +55,58 @@ export class BillingApiSubgraph extends Subgraph {
         loadSigner: () => loadBillingSigner(),
         // The host key's did as BillingIndex recorded it: K must differ (07c SL2).
         hostKeyDid: () => BillingIndex.hostKeyDid(this.relationalDb),
+        // READ rows an earlier billing key granted stay billing-api's (07e).
+        managedGranters: async () =>
+          (
+            await trustedBillingDids({
+              hostDid: await BillingIndex.hostKeyDid(this.relationalDb),
+            })
+          ).slice(1),
         onUnexpected: (error) => console.error("[billing-api]", error),
       });
     }
     return this.#api;
+  }
+
+  /**
+   * The reader sweep (design 07 D4, D7; 07e): once at setup, then on a timer.
+   * Setup may write host permission rows but no documents, so the sweep only
+   * grants and revokes READ and flags records for the next command to repair.
+   */
+  override async onSetup(): Promise<void> {
+    await super.onSetup();
+    this.#runSweep();
+    const every =
+      Number(process.env.BILLING_READER_SWEEP_MS) || DEFAULT_SWEEP_MS;
+    this.#sweepTimer = setInterval(() => this.#runSweep(), every);
+    this.#sweepTimer.unref();
+  }
+
+  override async onDisconnect(): Promise<void> {
+    clearInterval(this.#sweepTimer);
+    this.#sweepTimer = undefined;
+    await this.#sweeping;
+    await super.onDisconnect();
+  }
+
+  /** One sweep at a time; never throws (setup must not fail on it). */
+  #runSweep(): void {
+    if (this.#sweeping) return;
+    // Inside the chain, so a synchronous throw is caught too (07e review L6).
+    this.#sweeping = Promise.resolve()
+      .then(() => this.billing().sweep())
+      .then((report) => {
+        // Foreign rows, rows under an earlier key and deferred checks are
+        // operator health too, every sweep they persist (07e review L3, L4).
+        const { workspaces: _w, documents: _d, ...counts } = report;
+        if (Object.values(counts).some((count) => count > 0)) {
+          console.info("[billing-api] reader sweep", report);
+        }
+      })
+      .catch((error: unknown) => console.error("[billing-api]", error))
+      .finally(() => {
+        this.#sweeping = undefined;
+      });
   }
 
   /** Switchboard's permission checks, as the service's host seam. */

@@ -21,6 +21,7 @@ import {
   createSwitchboardDocuments,
   type SwitchboardDocumentsDeps,
 } from "../documents.js";
+import { AccessRemovalFailed } from "../readers.js";
 import { testBillingSigner } from "./billing-signer.js";
 
 const APP_DRIVE = "app-drive-1";
@@ -89,6 +90,13 @@ function adapter(
     /** Document grants (user → level) and operation grants (type → users). */
     grants?: Map<string, Map<string, string>>;
     operationGrants?: Map<string, Map<string, Set<string>>>;
+    /** DocumentPermission rows per document (07e). */
+    rows?: Map<
+      string,
+      { userAddress: string; permission: string; grantedBy: string }[]
+    >;
+    /** Target ids of each document's outgoing `child` edges, in pages. */
+    children?: Map<string, string[][]>;
   } = {},
 ) {
   const calls: string[] = [];
@@ -150,6 +158,10 @@ function adapter(
     NonNullable<ReturnType<SwitchboardDocumentsDeps["getPermissionService"]>>
   >("permissions", calls, {
     setDocumentProtection: () => Promise.resolve(),
+    getDocumentPermissions: (id: string) =>
+      Promise.resolve(options.rows?.get(id) ?? []),
+    grantPermission: () => Promise.resolve(),
+    revokePermission: () => Promise.resolve(),
     getDocumentProtection: (id: string) =>
       Promise.resolve({
         documentId: id,
@@ -181,6 +193,22 @@ function adapter(
           ? Promise.resolve(document)
           : Promise.reject(new Error("not found"));
       },
+      getOutgoingRelationshipEdges: (
+        id: string,
+        _type: string,
+        _view?: unknown,
+        paging?: { cursor: string },
+      ) => {
+        const pages = options.children?.get(id) ?? [[]];
+        const index = paging ? Number(paging.cursor) : 0;
+        return Promise.resolve({
+          results: pages[index].map((targetId) => ({ targetId })),
+          options: { cursor: String(index), limit: 2 },
+          ...(index + 1 < pages.length
+            ? { nextCursor: String(index + 1) }
+            : {}),
+        });
+      },
       getIncomingRelationships: (id: string) =>
         Promise.resolve({
           results: (options.parents?.get(id) ?? []).map((parent) => ({
@@ -197,7 +225,7 @@ function adapter(
     clientsOf: () => ({ read, write }),
     requireProtection: options.requireProtection ?? true,
   });
-  return { port, calls };
+  return { port, calls, permissions };
 }
 
 describe("Switchboard adapter: createLedger (07c review H1, M1, M5)", () => {
@@ -411,5 +439,175 @@ describe("Switchboard adapter: invoice documents (07d)", () => {
     await expect(port.readInvoice("ws-1", {})).rejects.toThrow(
       "not a powerhouse/invoice",
     );
+  });
+});
+
+describe("Switchboard adapter: readers (07e)", () => {
+  const K = "did:key:zBillingK";
+  const OLD = "did:key:zOldKey";
+  const granter = { marker: K, managed: [K, OLD] };
+  const row = (
+    userAddress: string,
+    grantedBy: string,
+    permission = "READ",
+  ) => ({
+    userAddress,
+    permission,
+    grantedBy: grantedBy.toLowerCase(),
+  });
+
+  it("revokes then grants only billing rows; another granter's row is never written", async () => {
+    const { port, calls } = adapter({
+      rows: new Map([
+        [
+          "inv-1",
+          [
+            row("0xa", K),
+            row("0xb", K),
+            row("0xc", OLD),
+            row("0xd", ADMIN, "WRITE"),
+            row("0xe", ADMIN),
+          ],
+        ],
+      ]),
+    });
+    const change = await port.setReaders(
+      "inv-1",
+      ["0xa", "0xc", "0xd", "0xf"],
+      granter,
+    );
+    expect(change).toEqual({
+      granted: ["0xc", "0xf"],
+      revoked: ["0xb"],
+      foreign: ["0xd", "0xe"],
+      legacy: ["0xc"],
+    });
+    // Each write re-reads the rows right before it (07e review M1).
+    expect(calls).toEqual([
+      "permissions.getDocumentPermissions(inv-1)",
+      "permissions.getDocumentPermissions(inv-1)",
+      "permissions.revokePermission(inv-1, 0xb)",
+      "permissions.getDocumentPermissions(inv-1)",
+      `permissions.grantPermission(inv-1, 0xc, READ, ${K})`,
+      "permissions.getDocumentPermissions(inv-1)",
+      `permissions.grantPermission(inv-1, 0xf, READ, ${K})`,
+    ]);
+  });
+
+  it("an operator's grant that lands between the read and the write is left alone (07e review M1)", async () => {
+    const before = [row("0xb", K)];
+    const after = [row("0xb", ADMIN, "WRITE"), row("0xf", ADMIN)];
+    let reads = 0;
+    // The first read plans; the operator's grants land before the writes.
+    const rows = new (class extends Map<string, ReturnType<typeof row>[]> {
+      override get() {
+        reads += 1;
+        return reads === 1 ? before : after;
+      }
+    })();
+    const { port, calls } = adapter({ rows });
+    expect(await port.setReaders("inv-1", ["0xf"], granter)).toEqual({
+      granted: [],
+      revoked: [],
+      foreign: ["0xb", "0xf"],
+      legacy: [],
+    });
+    expect(calls.filter((call) => !call.includes("getDocument"))).toEqual([]);
+  });
+
+  it("lists and revokes only billing-managed rows, and reports a failed revocation (07e review M2, M3)", async () => {
+    const rows = new Map([
+      ["orphan", [row("0xa", K), row("0xb", OLD), row("0xe", ADMIN)]],
+    ]);
+    const { port, calls } = adapter({ rows });
+    expect(await port.managedReaders("orphan", granter)).toEqual([
+      "0xa",
+      "0xb",
+    ]);
+    expect(
+      await port.revokeReaders("orphan", ["0xa", "0xe", "0xz"], granter),
+    ).toEqual({ granted: [], revoked: ["0xa"], foreign: ["0xe"], legacy: [] });
+    expect(calls.filter((call) => call.includes("revoke"))).toEqual([
+      "permissions.revokePermission(orphan, 0xa)",
+    ]);
+
+    const failing = adapter({ rows });
+    const service = failing.permissions;
+    service.revokePermission = () => Promise.reject(new Error("db down"));
+    await expect(
+      failing.port.setReaders("orphan", [], granter),
+    ).rejects.toBeInstanceOf(AccessRemovalFailed);
+    service.getDocumentPermissions = () => Promise.reject(new Error("db down"));
+    await expect(
+      failing.port.managedReaders("orphan", granter),
+    ).rejects.toBeInstanceOf(AccessRemovalFailed);
+  });
+
+  it("fails closed without a permission service, and writes nothing on the OPEN development path", async () => {
+    await expect(
+      adapter({ permissions: false }).port.setReaders(
+        "inv-1",
+        ["0xa"],
+        granter,
+      ),
+    ).rejects.toThrow();
+    const open = adapter({ permissions: false, requireProtection: false });
+    expect(await open.port.setReaders("inv-1", ["0xa"], granter)).toEqual({
+      granted: [],
+      revoked: [],
+      foreign: [],
+      legacy: [],
+    });
+    expect(await open.port.managedReaders("inv-1", granter)).toEqual([]);
+    expect(await open.port.revokeReaders("inv-1", ["0xa"], granter)).toEqual({
+      granted: [],
+      revoked: [],
+      foreign: [],
+      legacy: [],
+    });
+    expect(open.calls).toEqual([]);
+  });
+
+  it("lists a ledger's children across pages", async () => {
+    const { port } = adapter({
+      children: new Map([["ledger-1", [["ws-1", "inv-1"], ["inv-2"]]]]),
+    });
+    expect(await port.listLedger("ledger-1")).toEqual([
+      "ws-1",
+      "inv-1",
+      "inv-2",
+    ]);
+  });
+
+  it("lists the app drives a trusted key bootstrapped, from the index", async () => {
+    db = createTestRelationalDb();
+    const { port } = adapter();
+    expect(await port.listAppDrives()).toEqual([]);
+    const k = await testBillingSigner();
+    const namespace = BillingIndex.getNamespace("any");
+    const store = await db.createNamespace<DB>(namespace);
+    const index = new BillingIndex(namespace, {}, store, "any", [k.did]);
+    await index.initAndUpgrade();
+    const action = await signFor(
+      BillingWorkspace.actions.bootstrap({
+        appDriveId: APP_DRIVE,
+        ledgerDriveId: "ledger-1",
+        name: "Acme",
+        admin: { address: ADMIN, name: "Ada" },
+        actor: ADMIN,
+        at: "2026-12-15T10:00:00.000Z",
+      }),
+      "ws-1",
+      k.signer,
+    );
+    const entry = testOperation({
+      documentId: "ws-1",
+      documentType: "billing/workspace",
+      type: action.type,
+      input: action.input,
+    });
+    entry.operation.action = action;
+    await index.onOperations([entry]);
+    expect(await port.listAppDrives()).toEqual([APP_DRIVE]);
   });
 });

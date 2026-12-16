@@ -56,6 +56,12 @@ import {
   type SanitizedInvoice,
 } from "./validation.js";
 import {
+  AccessRemovalFailed,
+  chainOf,
+  readersOf,
+  type ReaderGranter,
+} from "./readers.js";
+import {
   canAct,
   canView,
   detail,
@@ -174,7 +180,7 @@ const TRANSITIONS: Readonly<
 function dryRunWorkspace(
   state: WorkspaceState,
   ...actions: WorkspaceAction[]
-): void {
+): WorkspaceState {
   let document = BillingWorkspace.utils.createDocument(
     BillingWorkspace.utils.createState({ global: structuredClone(state) }),
   );
@@ -182,6 +188,7 @@ function dryRunWorkspace(
     document = BillingWorkspace.reducer(document, action);
     dryRunFailure(document.operations.global.at(-1));
   }
+  return document.state.global;
 }
 
 function dryRunFailure(
@@ -275,6 +282,17 @@ const isDenial = (error: unknown) =>
 const STILL_PUBLISHING =
   "This submission is still being published. Try again shortly.";
 
+const RELEASED_BY_REPAIR =
+  "Released by repair: its invoice was not published and nobody retried.";
+
+/** A revocation that a state change needs could not be written first (07e review M3). */
+const ACCESS_NOT_REMOVED =
+  "Access to an invoice could not be updated, so nothing was changed. Try again shortly.";
+
+/** A revocation after the write failed: the change stands, the access removal is pending. */
+const ACCESS_REMOVAL_PENDING =
+  "The change was saved, but removing someone's access to an invoice did not finish. It is retried automatically; reload before changing more.";
+
 const sameRoles = (a: readonly Role[], b: readonly Role[]) =>
   a.length === b.length && a.every((role) => b.includes(role));
 
@@ -328,6 +346,33 @@ export type BillingApiOptions = {
    * that, the command answers UNAVAILABLE (07d review M2, M3).
    */
   staleAfterMs?: number;
+  /**
+   * How long a stale PUBLISHING claim whose document is ISSUED but does not
+   * match the claim may wait for a same-key retry before repair abandons it
+   * (default 24 h, the attachment reservation lifetime; 07d comment item 3).
+   */
+  attachmentReservationMs?: number;
+  /**
+   * Earlier billing keys' dids (BILLING_SIGNER_PREVIOUS_DIDS): READ rows they
+   * granted are billing-api's too, so a key rotation moves them to K (07e).
+   */
+  managedGranters?: () => Promise<readonly string[]>;
+  /**
+   * Records repaired before one command at most (default 5, oldest first);
+   * the rest wait for the next command (07e review M4).
+   */
+  repairsPerCommand?: number;
+  /**
+   * Host permission reads, and invoice reads for drift, one sweep makes at
+   * most (default 500). What is left over is checked first by the next
+   * sweep and counted in its report as `deferred` (07e review M4).
+   */
+  sweepBudget?: number;
+  /**
+   * How long a document whose READ rows this process found or made right is
+   * skipped by the sweep while its readers stay the same (default 1 h).
+   */
+  sweepRecheckMs?: number;
   onUnexpected?: (error: unknown) => void;
 };
 
@@ -996,25 +1041,28 @@ export function createBillingApi(
       const gap = activationGap(next.members);
       if (gap) fail("SETUP_INCOMPLETE", gap);
     }
-    const outcomes = await documents.dispatchWorkspace(
-      ref.workspaceId,
-      [
-        BillingWorkspace.actions.saveDirectory({
-          expectedRevision: next.revision,
-          name: next.name,
-          members: next.members.map((m) => ({
-            address: m.address,
-            name: m.name,
-            roles: [...m.roles],
-          })),
-          active: next.active,
-          actor: caller.address,
-          at: now().toISOString(),
-        }),
-      ],
-      request,
+    const repaired = await repairDue(caller, ref, state, request);
+    const save = BillingWorkspace.actions.saveDirectory({
+      expectedRevision: next.revision,
+      name: next.name,
+      members: next.members.map((m) => ({
+        address: m.address,
+        name: m.name,
+        roles: [...m.roles],
+      })),
+      active: next.active,
+      actor: caller.address,
+      at: now().toISOString(),
+    });
+    // Roles and membership decide every reader (design 07 D4): who loses
+    // access loses it before the directory changes (07e review M3), and only
+    // the records whose readers change are written (M4).
+    const changed = await narrowBefore(ref, repaired, [save], null);
+    assertActionsApplied(
+      await documents.dispatchWorkspace(ref.workspaceId, [save], request),
+      1,
     );
-    assertActionsApplied(outcomes, 1);
+    await syncAfter(ref, changed, request);
     return { workspace: await workspaceFor(caller, request) };
   }
 
@@ -1124,13 +1172,18 @@ export function createBillingApi(
   }
 
   /**
-   * Brings the record in line with its invoice before a decision (design 07
-   * D5, D7; 07d review M2, M3). A decision in flight is completed APPLIED
-   * once the invoice reached its status; FAILED only once its job is stale,
-   * because a job that failed to answer may still apply; before that the
-   * command answers UNAVAILABLE. Then a mirror that differs from the invoice
-   * (a job that applied after a FAILED) is repaired with SYNC_STATUS. The
-   * background repair of records nobody touches is 07e.
+   * Brings the record in line with its invoice (design 07 D5, D7; 07d review
+   * M2, M3). A decision in flight is completed APPLIED once the invoice
+   * reached its status; FAILED only once its job is stale, because a job
+   * that failed to answer may still apply. Then a mirror that differs from
+   * the invoice (a job that applied after a FAILED) is repaired with
+   * SYNC_STATUS.
+   *
+   * `command`: before a decision on this record; a decision still in flight
+   * or a mirror SYNC_STATUS refuses answers UNAVAILABLE. `repair`: the 07e
+   * background repair of a record nobody touches; it settles a decision only
+   * once it is stale, so it never races a command that is still running, and
+   * skips what it cannot repair.
    */
   async function reconcile(
     caller: Caller,
@@ -1139,6 +1192,7 @@ export function createBillingApi(
     record: SubmissionRecord,
     invoice: InvoiceState,
     request: BillingRequest,
+    mode: "command" | "repair" = "command",
   ): Promise<{ state: WorkspaceState; record: SubmissionRecord }> {
     let current = { state, record };
     const reread = async () => {
@@ -1147,23 +1201,42 @@ export function createBillingApi(
       if (!found) return notFound();
       current = { state: fresh, record: found };
     };
+    const chain = chainIds(state, record.id);
     const pending = record.pending;
     if (pending) {
       const target = TRANSITIONS[pending.action].to;
+      const stale = isStale(pending.at);
+      if (mode === "repair" && !stale) return current;
       if (invoice.status === target) {
+        const fields = settledFields(
+          pending.action,
+          invoice,
+          now().toISOString(),
+        );
+        await narrowBefore(
+          ref,
+          state,
+          [
+            completeAction(
+              record.id,
+              pending.transitionId,
+              { applied: true, fields },
+              caller.address,
+              now().toISOString(),
+            ),
+          ],
+          chain,
+        );
         await completeTransition(
           ref,
           record.id,
           pending.transitionId,
-          {
-            applied: true,
-            fields: settledFields(pending.action, invoice, now().toISOString()),
-          },
+          { applied: true, fields },
           target,
           caller,
           request,
         );
-      } else if (isStale(pending.at)) {
+      } else if (stale) {
         await completeTransition(
           ref,
           record.id,
@@ -1187,27 +1260,53 @@ export function createBillingApi(
       mirror.phase === "PUBLISHED" &&
       mirror.status !== invoice.status
     ) {
-      const sync = BillingWorkspace.actions.syncStatus({
-        id: record.id,
-        status: invoice.status,
-        actor: caller.address,
-        at: now().toISOString(),
-      });
+      // A job that applied after its decision completed FAILED is recorded
+      // as that decision, with its actor, pay-after and rejection (07e review
+      // H1, M5); any other drift is a plain status sync.
+      const late = mirror.failed;
+      const at = now().toISOString();
+      const repair =
+        late && TRANSITIONS[late.action].to === invoice.status
+          ? BillingWorkspace.actions.settleLateTransition({
+              id: record.id,
+              transitionId: late.transitionId,
+              ...settledFields(late.action, invoice, at),
+              actor: caller.address,
+              at,
+            })
+          : BillingWorkspace.actions.syncStatus({
+              id: record.id,
+              status: invoice.status,
+              actor: caller.address,
+              at,
+            });
+      let refused = false;
       try {
-        dryRunWorkspace(current.state, sync);
+        dryRunWorkspace(current.state, repair);
       } catch (error) {
-        // E.g. a REJECTED invoice whose rejection the record never got: 07e.
-        options.onUnexpected?.(error);
-        fail(
-          "UNAVAILABLE",
-          "This invoice needs repair before it can change. Ask the operator.",
-        );
+        // E.g. a REJECTED invoice whose decision the record no longer holds.
+        refused = true;
+        reportNeedsRepair(record.id, invoice.status, error);
       }
-      assertActionsApplied(
-        await documents.dispatchWorkspace(ref.workspaceId, [sync], request),
-        1,
-      );
-      await reread();
+      if (refused) {
+        if (mode === "command") {
+          fail(
+            "UNAVAILABLE",
+            "This invoice needs repair before it can change. Ask the operator.",
+          );
+        }
+      } else {
+        await narrowBefore(ref, current.state, [repair], chain);
+        assertActionsApplied(
+          await documents.dispatchWorkspace(ref.workspaceId, [repair], request),
+          1,
+        );
+        await reread();
+      }
+    }
+    // Something was written: the readers follow the new status (07e).
+    if (current.record !== record) {
+      await syncAfter(ref, chainIds(current.state, record.id), request);
     }
     return current;
   }
@@ -1229,8 +1328,15 @@ export function createBillingApi(
     const loaded = await loadWorkspace(caller, request);
     if (!loaded) return notFound();
     const { ref } = loaded;
-    const viewer = viewerOf(caller, loaded.state);
-    const found = findRecord(loaded.state.submissions, id);
+    // Only a caller who may act on this record triggers repair of others
+    // (07e review L1); repair never changes this record, so the check holds.
+    const named = findRecord(loaded.state.submissions, id);
+    if (!named || !canAct(viewerOf(caller, loaded.state), named)) {
+      return notFound();
+    }
+    const repaired = await repairDue(caller, ref, loaded.state, request, id);
+    const viewer = viewerOf(caller, repaired);
+    const found = findRecord(repaired.submissions, id);
     if (!found || !canAct(viewer, found) || !found.documentId) {
       return notFound();
     }
@@ -1248,7 +1354,7 @@ export function createBillingApi(
     const { state, record } = await reconcile(
       caller,
       ref,
-      loaded.state,
+      repaired,
       found,
       invoice,
       request,
@@ -1276,22 +1382,28 @@ export function createBillingApi(
     // first, so a refused decision leaves no operation behind and an applied
     // invoice action is never followed by a refused COMPLETE (07d review L8);
     // the dispatched BEGIN still decides races.
-    dryRunWorkspace(
-      state,
-      begin,
-      completeAction(
-        id,
-        transitionId,
-        { applied: true, fields: complete },
-        caller.address,
-        at,
-      ),
+    const applied = completeAction(
+      id,
+      transitionId,
+      { applied: true, fields: complete },
+      caller.address,
+      at,
     );
+    dryRunWorkspace(state, begin, applied);
     dryRunDecision(invoice, invoiceAction);
-    assertActionsApplied(
-      await documents.dispatchWorkspace(ref.workspaceId, [begin], request),
-      1,
-    );
+    // Who loses READ when the decision applies loses it before BEGIN (07e
+    // review M3); a FAILED or refused decision gets it back with the sync below.
+    await narrowBefore(ref, state, [begin, applied], chainIds(state, id));
+    try {
+      assertActionsApplied(
+        await documents.dispatchWorkspace(ref.workspaceId, [begin], request),
+        1,
+      );
+    } catch (error) {
+      // BEGIN lost a race: whoever won syncs its readers; restore ours too.
+      await syncChain(ref, id, request);
+      throw error;
+    }
 
     const outcome = await applyDecision(
       documentId,
@@ -1318,6 +1430,8 @@ export function createBillingApi(
       caller,
       request,
     );
+    // Status decides who reads it, in the same command (design 07 D4).
+    await syncAfter(ref, chainIds(state, id), request);
     if (outcome.kind === "refused") fail(outcome.code, outcome.message);
     return output(caller, request, id, {}, true);
   }
@@ -1480,6 +1594,7 @@ export function createBillingApi(
     );
     const id = submissionRecordId(caller.address, command.submissionKey);
     const { ref } = loaded;
+    await repairDue(caller, ref, loaded.state, request, id);
 
     return withLock(submitLocks, id, async () => {
       const fresh = await documents.readWorkspace(ref.workspaceId, request);
@@ -1492,6 +1607,7 @@ export function createBillingApi(
           );
         }
         if (previous.phase === "PUBLISHED") {
+          await syncChain(ref, id, request);
           return output(caller, request, id, { duplicate: true });
         }
       } else {
@@ -1565,6 +1681,8 @@ export function createBillingApi(
         );
       }
       await publish(caller, ref, claimed, invoice, chosen, request);
+      // The new version, and for a correction every earlier one (ADR 0007).
+      await syncChain(ref, id, request);
       return output(caller, request, id, { duplicate: false });
     });
   }
@@ -1749,6 +1867,580 @@ export function createBillingApi(
     }
   }
 
+  // -------------------------------------------------------------------------
+  // 07e: host readers and repair.
+
+  /** billing-api's rows: granted by K, and by earlier billing keys (rotation). */
+  async function granter(): Promise<ReaderGranter> {
+    const { did } = await billingSigner();
+    const managed = (await options.managedGranters?.()) ?? [];
+    return { marker: did, managed: [did, ...managed] };
+  }
+
+  /** Ids of every record in the correction chain of `id`. */
+  function chainIds(state: WorkspaceState, id: string): string[] {
+    const record = findRecord(state.submissions, id);
+    return record ? chainOf(state.submissions, record).map((r) => r.id) : [];
+  }
+
+  /** Record ids already reported as needing an operator, so each is logged once. */
+  const reportedRepairs = new Set<string>();
+
+  function reportNeedsRepair(id: string, status: string, cause: unknown) {
+    if (reportedRepairs.has(id)) return;
+    reportedRepairs.add(id);
+    options.onUnexpected?.(
+      new Error(
+        `Submission ${id} needs an operator: its invoice is ${status} and the registry refuses to record that (${cause instanceof Error ? cause.message : String(cause)}).`,
+      ),
+    );
+  }
+
+  type ReaderTotals = {
+    documents: number;
+    granted: number;
+    revoked: number;
+    foreign: number;
+    /** Rows an earlier billing key granted, moved or revoked (07e review L4). */
+    legacy: number;
+    errors: number;
+    /** Failures that may have left a READ row that should be gone (M3). */
+    removalErrors: number;
+  };
+
+  const noTotals = (): ReaderTotals => ({
+    documents: 0,
+    granted: 0,
+    revoked: 0,
+    foreign: 0,
+    legacy: 0,
+    errors: 0,
+    removalErrors: 0,
+  });
+
+  /**
+   * One sweep's work bound (07e review M4): host reads left, and what was
+   * left over for the next sweep.
+   */
+  type SweepPass = { budget: number; deferred: number };
+
+  /**
+   * Documents whose READ rows this process last found or made right, with
+   * the readers they had and when (and `orphan:`/`drift:` checks). The sweep
+   * skips them while nothing changed and the check is younger than
+   * `sweepRecheckMs`. Per process, like `driftFlags` and `reportedRepairs`:
+   * another replica or a restart checks again, which is safe because every
+   * check is idempotent; reports repeat once per process (07e review L7).
+   */
+  const verified = new Map<string, { key: string; at: number }>();
+
+  function checkedRecently(id: string, key: string): boolean {
+    const entry = verified.get(id);
+    return (
+      entry?.key === key &&
+      now().getTime() - entry.at < (options.sweepRecheckMs ?? 3_600_000)
+    );
+  }
+
+  /** Takes one unit of the sweep's budget; false (and counted) when none is left. */
+  function spend(pass: SweepPass | undefined): boolean {
+    if (!pass) return true;
+    if (pass.budget <= 0) {
+      pass.deferred += 1;
+      return false;
+    }
+    pass.budget -= 1;
+    return true;
+  }
+
+  /**
+   * Makes the host READ rows of the given records' invoice documents (all
+   * when `ids` is null) match `readersOf` on a fresh workspace read. Then it
+   * reads again and redoes the documents whose readers moved meanwhile, so a
+   * sync computed from an older state (another command, replica or the
+   * sweep) does not stand. Never throws: failures are counted, and
+   * `removalErrors` tells the caller a revocation may not have happened.
+   * With `pass` (the sweep), documents checked recently with the same
+   * readers are skipped and the rest spend the pass's budget.
+   */
+  async function syncReaders(
+    ref: WorkspaceRef,
+    ids: readonly string[] | null,
+    request: BillingRequest,
+    pass?: SweepPass,
+  ): Promise<ReaderTotals> {
+    const totals = noTotals();
+    let by: ReaderGranter;
+    let state: WorkspaceState;
+    try {
+      by = await granter();
+      state = await documents.readWorkspace(ref.workspaceId, request);
+    } catch (error) {
+      options.onUnexpected?.(error);
+      totals.errors += 1;
+      totals.removalErrors += 1;
+      return totals;
+    }
+    const inScope = (s: SubmissionRecord) =>
+      s.documentId != null && (ids === null || ids.includes(s.id));
+    /** The readers each record had when it was considered. */
+    const considered = new Map<string, string>();
+    const apply = async (records: readonly SubmissionRecord[]) => {
+      for (const record of records) {
+        const documentId = record.documentId!;
+        const readers = readersOf(state, record);
+        const key = readers.join(",");
+        considered.set(record.id, key);
+        if (pass && checkedRecently(documentId, key)) continue;
+        if (!spend(pass)) continue;
+        try {
+          const change = await documents.setReaders(documentId, readers, by);
+          totals.documents += 1;
+          totals.granted += change.granted.length;
+          totals.revoked += change.revoked.length;
+          totals.foreign += change.foreign.length;
+          totals.legacy += change.legacy.length;
+          verified.set(documentId, { key, at: now().getTime() });
+        } catch (error) {
+          verified.delete(documentId);
+          options.onUnexpected?.(error);
+          totals.errors += 1;
+          if (error instanceof AccessRemovalFailed) totals.removalErrors += 1;
+        }
+      }
+    };
+    await apply(state.submissions.filter(inScope));
+    try {
+      state = await documents.readWorkspace(ref.workspaceId, request);
+    } catch (error) {
+      options.onUnexpected?.(error);
+      totals.errors += 1;
+      totals.removalErrors += 1;
+      return totals;
+    }
+    await apply(
+      state.submissions.filter(
+        (s) =>
+          inScope(s) && considered.get(s.id) !== readersOf(state, s).join(","),
+      ),
+    );
+    return totals;
+  }
+
+  /**
+   * Revokes, before `actions` change the workspace, every READ that the state
+   * after them takes away (07e review M3): each changing record's rows
+   * become the readers both states admit, and grants wait for the sync after
+   * the write. Returns the ids whose readers change (all records when `ids`
+   * is null), so the sync after the write touches only those (M4). A failed
+   * revocation refuses the command before anything is written. Actions the
+   * reducer refuses on this state change nothing here; their dispatch is
+   * refused too.
+   */
+  async function narrowBefore(
+    ref: WorkspaceRef,
+    state: WorkspaceState,
+    actions: WorkspaceAction[],
+    ids: readonly string[] | null,
+  ): Promise<string[]> {
+    let next: WorkspaceState;
+    try {
+      next = dryRunWorkspace(state, ...actions);
+    } catch {
+      return [];
+    }
+    const changed: string[] = [];
+    let by: ReaderGranter | null = null;
+    for (const record of state.submissions) {
+      if (!record.documentId || (ids !== null && !ids.includes(record.id))) {
+        continue;
+      }
+      const before = readersOf(state, record);
+      const later = findRecord(next.submissions, record.id);
+      const after = later ? readersOf(next, later) : [];
+      if (before.join(",") === after.join(",")) continue;
+      changed.push(record.id);
+      const keep = before.filter((address) => after.includes(address));
+      if (keep.length === before.length) continue;
+      try {
+        by ??= await granter();
+        await documents.setReaders(record.documentId, keep, by);
+        verified.delete(record.documentId);
+      } catch (error) {
+        options.onUnexpected?.(error);
+        fail("UNAVAILABLE", ACCESS_NOT_REMOVED);
+      }
+    }
+    return changed;
+  }
+
+  /** The readers of `ids` after a write; a revocation that did not finish is not OK (M3). */
+  async function syncAfter(
+    ref: WorkspaceRef,
+    ids: readonly string[],
+    request: BillingRequest,
+  ): Promise<void> {
+    if (ids.length === 0) return;
+    const totals = await syncReaders(ref, ids, request);
+    if (totals.removalErrors > 0) fail("UNAVAILABLE", ACCESS_REMOVAL_PENDING);
+  }
+
+  /**
+   * The registry fields a published document must show to be the one this
+   * claim built (07d comment item 3): number, issuer, currency, total and
+   * exactly the claimed evidence. Repair has no submitted content to dry-run,
+   * so tags and party details beyond the issuer name are not compared.
+   */
+  function matchesClaim(record: SubmissionRecord, invoice: InvoiceState) {
+    const key = (kind: string, lineItemId: string | null, ref: string) =>
+      `${kind}|${lineItemId ?? ""}|${ref}`;
+    const shown = [
+      ...(invoice.baseInvoice
+        ? [key("baseInvoice", null, invoice.baseInvoice)]
+        : []),
+      ...(invoice.timeTrackingReport
+        ? [key("timeTrackingReport", null, invoice.timeTrackingReport)]
+        : []),
+      ...invoice.lineItems.flatMap((item) =>
+        item.receipts.map((receipt) => key("receipt", item.id, receipt)),
+      ),
+    ].sort();
+    const claimed = record.evidence
+      .map((e) => key(e.kind, e.lineItemId ?? null, e.ref))
+      .sort();
+    return (
+      invoice.status === "ISSUED" &&
+      invoice.invoiceNo === record.summary.invoiceNo &&
+      (invoice.issuer.name ?? null) === (record.summary.issuerName ?? null) &&
+      invoice.currency === record.summary.currency &&
+      invoice.totalPriceTaxIncl === record.summary.total &&
+      shown.join("\n") === claimed.join("\n")
+    );
+  }
+
+  /**
+   * A PUBLISHING claim nobody retried, once stale (07d comment item 3): no
+   * document, an untouched or half-built one → ABANDON; ISSUED and matching
+   * the claim → PUBLISH; ISSUED but not verifiable → ABANDON only after the
+   * attachment reservation lifetime. A same-key submit in this process holds
+   * the record's lock and is left alone; across replicas the reducers decide
+   * (PUBLISH and ABANDON each refuse the other's result).
+   */
+  async function repairPublishing(
+    caller: Caller,
+    ref: WorkspaceRef,
+    id: string,
+    request: BillingRequest,
+  ): Promise<void> {
+    if (submitLocks.has(id)) return;
+    await withLock(submitLocks, id, async () => {
+      const record = findRecord(
+        (await documents.readWorkspace(ref.workspaceId, request)).submissions,
+        id,
+      );
+      if (record?.phase !== "PUBLISHING" || !isStale(record.updatedAt)) return;
+      if (record.documentId == null) {
+        return abandon(caller, ref, id, request, RELEASED_BY_REPAIR);
+      }
+      const invoice = await documents.readInvoice(record.documentId, request);
+      if (invoice.status !== "ISSUED") {
+        return abandon(caller, ref, id, request, RELEASED_BY_REPAIR);
+      }
+      if (matchesClaim(record, invoice)) {
+        assertActionsApplied(
+          await documents.dispatchWorkspace(
+            ref.workspaceId,
+            [
+              BillingWorkspace.actions.publishSubmission({
+                id,
+                actor: caller.address,
+                at: now().toISOString(),
+              }),
+            ],
+            request,
+          ),
+          1,
+        );
+        return;
+      }
+      const reservationMs = options.attachmentReservationMs ?? 86_400_000;
+      if (now().getTime() - Date.parse(record.updatedAt) > reservationMs) {
+        return abandon(caller, ref, id, request, RELEASED_BY_REPAIR);
+      }
+    });
+  }
+
+  /** Records the sweep found drifting from their invoice, by workspace, for the next command. */
+  const driftFlags = new Map<string, Set<string>>();
+
+  /**
+   * The 07e repair before a command (07d comment items 1-3): records of the
+   * workspace with a stale decision in flight, a stale PUBLISHING claim, or
+   * a mirror the sweep found drifting are resolved from their invoice
+   * document, whichever record the command touches (but `except`, the
+   * record the command resolves itself). At most `repairsPerCommand`
+   * (default 5), oldest first; the rest wait for the next command (07e
+   * review M4). Runs only for a current member whose command already passed
+   * its role check (L1), and the repair's operations name that member as
+   * `actor`: the member whose command triggered it, while each event keeps
+   * the decision's own actor. Mutations only; never throws. Returns the
+   * workspace as it is afterwards.
+   */
+  async function repairDue(
+    caller: Caller,
+    ref: WorkspaceRef,
+    state: WorkspaceState,
+    request: BillingRequest,
+    except: string | null = null,
+  ): Promise<WorkspaceState> {
+    if (!caller.canWrite || !viewerOf(caller, state).member) return state;
+    const flagged = driftFlags.get(ref.workspaceId);
+    const since = (s: SubmissionRecord) =>
+      Date.parse(s.pending?.at ?? s.updatedAt);
+    // The command's own record is resolved by the command itself, as in 07d.
+    const due = state.submissions
+      .filter(
+        (s) =>
+          s.id !== except &&
+          ((s.pending != null && isStale(s.pending.at)) ||
+            (s.phase === "PUBLISHING" && isStale(s.updatedAt)) ||
+            flagged?.has(s.id)),
+      )
+      .sort((a, b) => since(a) - since(b))
+      .slice(0, Math.max(0, options.repairsPerCommand ?? 5));
+    if (due.length === 0) return state;
+    const published: string[] = [];
+    for (const record of due) {
+      flagged?.delete(record.id);
+      try {
+        if (record.phase === "PUBLISHING") {
+          await repairPublishing(caller, ref, record.id, request);
+          published.push(record.id);
+        } else if (record.phase === "PUBLISHED" && record.documentId) {
+          // Fresh, as an earlier repair or another replica may have moved it.
+          const current = await documents.readWorkspace(
+            ref.workspaceId,
+            request,
+          );
+          const latest = findRecord(current.submissions, record.id);
+          if (latest) {
+            const invoice = await documents.readInvoice(
+              record.documentId,
+              request,
+            );
+            // Syncs the chain's readers itself when it writes.
+            await reconcile(
+              caller,
+              ref,
+              current,
+              latest,
+              invoice,
+              request,
+              "repair",
+            );
+          }
+        }
+      } catch (error) {
+        options.onUnexpected?.(error);
+      }
+    }
+    if (flagged?.size === 0) driftFlags.delete(ref.workspaceId);
+    try {
+      const fresh = await documents.readWorkspace(ref.workspaceId, request);
+      // A claim repair published gains its readers (ABANDON leaves none).
+      const chains = new Set(published.flatMap((id) => chainIds(fresh, id)));
+      if (chains.size > 0) await syncReaders(ref, [...chains], request);
+      return fresh;
+    } catch (error) {
+      options.onUnexpected?.(error);
+      return state;
+    }
+  }
+
+  /** The readers of every version in `id`'s correction chain (07e), from a fresh read. */
+  async function syncChain(
+    ref: WorkspaceRef,
+    id: string,
+    request: BillingRequest,
+  ): Promise<void> {
+    try {
+      const state = await documents.readWorkspace(ref.workspaceId, request);
+      await syncReaders(ref, chainIds(state, id), request);
+    } catch (error) {
+      options.onUnexpected?.(error);
+    }
+  }
+
+  type SweepReport = Omit<ReaderTotals, "removalErrors"> & {
+    workspaces: number;
+    /** Records the next command on their workspace repairs (07d comment items 1-3). */
+    due: number;
+    /** Checks left for the next sweep by `sweepBudget` (07e review M4). */
+    deferred: number;
+  };
+
+  /**
+   * The background sweep (design 07 D4 "once in onSetup", D7; 07e). Runs
+   * outside any request, as the host: it reads documents and writes only
+   * host permission rows, because a subgraph has no document write client
+   * there (06-subgraphs/03 "Share code between resolvers and setup"; 07e fix
+   * pass M6). For each trusted workspace it makes every record's readers
+   * match, strips billing-api rows from ledger documents no record references
+   * (orphans) and from the ledger and workspace, and flags records whose last
+   * decision FAILED but whose invoice moved after all, for the next command
+   * on that workspace, which writes the repair. Bounded by `sweepBudget`;
+   * documents checked within `sweepRecheckMs` with the same readers are
+   * skipped (07e review M4).
+   */
+  async function sweep(): Promise<SweepReport> {
+    const request: BillingRequest = {};
+    const pass: SweepPass = {
+      budget: Math.max(0, options.sweepBudget ?? 500),
+      deferred: 0,
+    };
+    const report: SweepReport = {
+      workspaces: 0,
+      due: 0,
+      documents: 0,
+      granted: 0,
+      revoked: 0,
+      foreign: 0,
+      legacy: 0,
+      errors: 0,
+      deferred: 0,
+    };
+    const add = (totals: ReaderTotals) => {
+      report.documents += totals.documents;
+      report.granted += totals.granted;
+      report.revoked += totals.revoked;
+      report.foreign += totals.foreign;
+      report.legacy += totals.legacy;
+      report.errors += totals.errors;
+    };
+    let by: ReaderGranter;
+    let drives: string[];
+    try {
+      by = await granter();
+      drives = await documents.listAppDrives();
+    } catch (error) {
+      options.onUnexpected?.(error);
+      report.errors += 1;
+      return report;
+    }
+    const referencedBy = (state: WorkspaceState) =>
+      new Set(
+        state.submissions
+          .map((s) => s.documentId)
+          .filter((id): id is string => id != null),
+      );
+    for (const appDriveId of drives) {
+      try {
+        const lookup = await documents.findWorkspace(appDriveId);
+        if (lookup.kind !== "found") continue;
+        const ref = lookup.workspace;
+        report.workspaces += 1;
+        add(await syncReaders(ref, null, request, pass));
+
+        // Orphans (07e review M2): the workspace is read after the ledger
+        // list, and again after the rows, before anything is revoked. A grant
+        // on a document comes only after its record's ATTACH, so a document
+        // that held a billing row when its rows were read and is still
+        // unreferenced on the later read is no record's document; only the
+        // users seen on that first read are revoked, each if still managed.
+        const listed = [
+          ref.ledgerDriveId,
+          ref.workspaceId,
+          ...(await documents.listLedger(ref.ledgerDriveId)),
+        ];
+        let state = await documents.readWorkspace(ref.workspaceId, request);
+        const referenced = referencedBy(state);
+        const candidates: { id: string; users: string[] }[] = [];
+        for (const id of listed) {
+          if (referenced.has(id) || checkedRecently(`orphan:${id}`, "")) {
+            continue;
+          }
+          if (!spend(pass)) continue;
+          try {
+            const users = await documents.managedReaders(id, by);
+            if (users.length > 0) candidates.push({ id, users });
+            else verified.set(`orphan:${id}`, { key: "", at: now().getTime() });
+          } catch (error) {
+            options.onUnexpected?.(error);
+            report.errors += 1;
+          }
+        }
+        if (candidates.length > 0) {
+          state = await documents.readWorkspace(ref.workspaceId, request);
+          const still = referencedBy(state);
+          for (const { id, users } of candidates) {
+            if (still.has(id)) continue;
+            try {
+              const change = await documents.revokeReaders(id, users, by);
+              report.documents += 1;
+              report.revoked += change.revoked.length;
+              report.foreign += change.foreign.length;
+              verified.set(`orphan:${id}`, { key: "", at: now().getTime() });
+            } catch (error) {
+              options.onUnexpected?.(error);
+              report.errors += 1;
+            }
+          }
+        }
+
+        // Drift: only a decision that completed FAILED can see its invoice
+        // job apply afterwards (07e review H1), so only those are read.
+        const flags = driftFlags.get(ref.workspaceId) ?? new Set<string>();
+        for (const record of state.submissions) {
+          if (
+            (record.pending != null && isStale(record.pending.at)) ||
+            (record.phase === "PUBLISHING" && isStale(record.updatedAt))
+          ) {
+            report.due += 1;
+            continue;
+          }
+          const late = record.failed;
+          if (
+            !late ||
+            record.phase !== "PUBLISHED" ||
+            record.pending != null ||
+            record.documentId == null
+          ) {
+            flags.delete(record.id);
+            continue;
+          }
+          const key = `${late.transitionId}|${record.status}`;
+          if (checkedRecently(`drift:${record.id}`, key)) continue;
+          if (!spend(pass)) continue;
+          try {
+            const invoice = await documents.readInvoice(
+              record.documentId,
+              request,
+            );
+            if (invoice.status !== record.status) {
+              flags.add(record.id);
+            } else {
+              flags.delete(record.id);
+              verified.set(`drift:${record.id}`, {
+                key,
+                at: now().getTime(),
+              });
+            }
+          } catch (error) {
+            options.onUnexpected?.(error);
+            report.errors += 1;
+          }
+        }
+        report.due += flags.size;
+        if (flags.size > 0) driftFlags.set(ref.workspaceId, flags);
+        else driftFlags.delete(ref.workspaceId);
+      } catch (error) {
+        options.onUnexpected?.(error);
+        report.errors += 1;
+      }
+    }
+    report.deferred = pass.deferred;
+    return report;
+  }
   return {
     workspace: (
       args: { driveId: string },
@@ -1772,6 +2464,7 @@ export function createBillingApi(
         const caller = await authorize(args.driveId, request, host, true);
         return run(caller, parseCommand(args.command), request);
       }, options.onUnexpected).then((result) => JSON.stringify(result)),
+    sweep,
     now,
   };
 }

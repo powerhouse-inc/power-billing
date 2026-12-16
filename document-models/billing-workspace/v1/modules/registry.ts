@@ -2,7 +2,8 @@
  * Registry: the submission records behind every published invoice. A submit
  * is two-phase (D7): CLAIM reserves the id, the number, the replacement and the
  * cap; ATTACH links the invoice document; PUBLISH puts it into review, or
- * ABANDON releases the reservations. SYNC_STATUS repairs the status mirror.
+ * ABANDON releases the reservations. SYNC_STATUS repairs the status mirror,
+ * except for a late decision, which SETTLE_LATE_TRANSITION records.
  */
 import { ph } from "document-model";
 import {
@@ -24,6 +25,7 @@ import {
   SUBMISSION_KEY_MAX,
   SUMMARY_FIELD_MAX,
 } from "./rules.js";
+import { TRANSITION_RULES } from "./transitions.js";
 
 const actorAndTime = {
   actor: ph.EthereumAddress({ required: true }),
@@ -343,6 +345,7 @@ export const billingWorkspaceRegistry = billingWorkspaceModel.module(
             round: replaced ? replaced.round + 1 : 1,
             chainStartedAt: replaced ? replaced.chainStartedAt : input.at,
             pending: null,
+            failed: null,
             events: [],
             abandonReason: null,
             submittedAt: input.at,
@@ -477,8 +480,20 @@ export const billingWorkspaceRegistry = billingWorkspaceModel.module(
               "status",
             );
           }
+          const late = found.failed;
+          if (
+            late != null &&
+            TRANSITION_RULES[late.action].to === input.status &&
+            TRANSITION_RULES[late.action].from.includes(found.status)
+          ) {
+            fail(
+              errors.InvalidState,
+              "A decision whose job applied after it failed is recorded by SETTLE_LATE_TRANSITION, not by a status sync.",
+            );
+          }
           if (found.status === input.status) return;
           found.status = input.status;
+          found.failed = null;
           found.updatedAt = input.at;
         },
       }),

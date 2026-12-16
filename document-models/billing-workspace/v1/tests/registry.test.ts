@@ -84,6 +84,7 @@ describe("Billing Workspace registry: CLAIM_SUBMISSION", () => {
       round: 1,
       chainStartedAt: at(10),
       pending: null,
+      failed: null,
       events: [],
       abandonReason: null,
       submittedAt: at(10),
