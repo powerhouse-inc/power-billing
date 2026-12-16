@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   BILLING_SIGNER_ENV,
   BillingSignerError,
+  billingKeyRotation,
   createBillingSignerLoader,
   loadBillingSigner,
   trustedBillingDids,
@@ -35,6 +36,7 @@ const VARS = [
   BILLING_SIGNER_ENV,
   "BILLING_SIGNER_KEYPAIR",
   "BILLING_SIGNER_PREVIOUS_DIDS",
+  "BILLING_SIGNER_REINSTATE",
   "PH_RENOWN_PRIVATE_KEY",
 ] as const;
 const saved = Object.fromEntries(VARS.map((name) => [name, process.env[name]]));
@@ -179,6 +181,37 @@ describe("billing signer loader", () => {
       "did:key:zOld1",
       "did:key:zOld2",
     ]);
+  });
+
+  it("reads each previous key's cutoff, and a reinstatement, from the operator's configuration (ADR 0019)", async () => {
+    const key = await newKey();
+    useEnv({
+      [BILLING_SIGNER_ENV]: JSON.stringify(key.keyPair),
+      BILLING_SIGNER_PREVIOUS_DIDS: ` did:key:zOld1@120, did:key:zOld2 ,did:key:zOld3@-4,did:key:zOld4@1.5,did:key:zOld1@90,did:key:zOld5@99999999999999999999`,
+      BILLING_SIGNER_REINSTATE: " did:key:zBack@900 ",
+    });
+    const loader = createBillingSignerLoader(tempDir());
+    // The dids only, for billing-api's comparison.
+    expect(await loader.trustedDids()).toEqual([
+      key.did,
+      "did:key:zOld1",
+      "did:key:zOld2",
+      "did:key:zOld3",
+      "did:key:zOld4",
+      "did:key:zOld5",
+    ]);
+    // A did listed twice keeps the lower cutoff; a malformed one has none,
+    // so that key anchors nothing.
+    expect(loader.keyRotation()).toEqual({
+      cutoffs: { "did:key:zOld1": 90 },
+      reinstate: { did: "did:key:zBack", from: 900 },
+    });
+    for (const reinstate of ["did:key:zBack", "zBack@3", "did:key:zBack@x"]) {
+      process.env.BILLING_SIGNER_REINSTATE = reinstate;
+      expect(billingKeyRotation().reinstate).toBeUndefined();
+    }
+    useEnv({});
+    expect(billingKeyRotation()).toEqual({ cutoffs: {} });
   });
 
   it("refuses a key file its group or others can read (07c SL4)", async () => {

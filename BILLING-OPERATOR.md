@@ -94,13 +94,47 @@ Local testing may use one identity for both host operator and Billing administra
 
 ## Create and store the billing key
 
-`billing-api` signs each organization's `BOOTSTRAP` and `RETIRE_WORKSPACE` operations with a dedicated P-256 `did:key` key pair, the **billing key** (ADR 0011). The `BillingIndex` processor counts only `BOOTSTRAP` and `RETIRE_WORKSPACE` operations with a valid v2 signature from the billing key or from a did listed in `BILLING_SIGNER_PREVIOUS_DIDS`. Before trusting a candidate workspace, `billing-api` checks the document itself:
+`billing-api` signs each organization's `BOOTSTRAP`, `RETIRE_WORKSPACE` and `REANCHOR_WORKSPACE` operations with a dedicated P-256 `did:key` key pair, the **billing key** (ADR 0011, ADR 0019). The `BillingIndex` processor counts only operations with a valid v2 signature from the billing key or from a did listed in `BILLING_SIGNER_PREVIOUS_DIDS`. A listed earlier key counts only for what it anchored at or before the cutoff you record for it, so it never sets up a new organization (see [Rotate the billing key](#rotate-the-billing-key)). Before trusting a candidate workspace, `billing-api` checks the document itself:
 
 - Document type is `billing/workspace`, `organization` is set, `appDriveId` matches the requested drive, `ledgerDriveId` matches the index row, and `retired` is false.
 - Both the Billing workspace and the ledger drive are protected (`protected === true`), have no owner (`ownerAddress === null`), and have zero document or operation grants.
 - The Billing workspace's only incoming relationship is a `child` edge from that ledger drive, and the ledger drive has no incoming relationship. Billing inspects incoming relationships of every type; any other type, or a list too long for one page, fails the check.
 
-When multiple candidates pass, the earliest reactor-assigned `ordinal` wins, then the document id.
+Billing serves only the document recorded for the drive in `billing_workspace_bindings`. A successful setup claims the drive before replying, even during processor lag. A racing setup that loses retires its own document. The binding survives retirement, deletion, key changes and index rebuilds. It never authorizes a document on its own. If the bound document fails verification, Billing stops. An earlier ordinal, a repaired relationship or a re-anchor cannot switch the drive to a different document.
+
+### Upgrade or recover workspace bindings
+
+Use this procedure **before reopening any existing deployment after upgrading to 31e**, and after a crash between setup and binding. Earlier versions did not record which document they served. Even a single remaining candidate needs independent confirmation. Never bootstrap an existing drive, clear its binding, select the first row or re-anchor to resolve a conflict.
+
+1. Block client traffic, setup and sync on every replica. Stop the replicas and take matching backups of both databases, attachments and key configuration. Preserve the rotation record. If the read-model store was lost, restore a verified matching backup first. Configuration alone loses reinstatement windows, dropped keys and bindings. Without the record, keep traffic off until the records can be recovered independently. Never remove a reinstatement setting just to make the key load.
+2. With only operator access, run one upgraded replica with the intended keys and [rebuild the index](#rebuild-the-billing-index) from zero. The old tables could omit repeated signatures and unsigned attempts. Check processor status and catch-up against the stopped reactor history. Stop the replica again before changing any binding. Check **every** known app drive against your independent inventory, including drives missing from these read-model queries.
+
+   ```sql
+   select app_drive_id, workspace_document_id
+   from hzhdbquwts.billing_workspace_bindings order by app_drive_id;
+
+   select workspace_document_id, ordinal, app_drive_id, ledger_drive_id,
+          signer_did, configures
+   from hzhdbquwts.billing_candidates
+   order by workspace_document_id, ordinal;
+
+   select workspace_document_id, ordinal, app_drive_id, ledger_drive_id, signer_did
+   from hzhdbquwts.billing_reanchors order by workspace_document_id, ordinal;
+
+   select did, cutoff_ordinal from hzhdbquwts.billing_index_signer_cutoff;
+   select did, from_ordinal, until_ordinal from hzhdbquwts.billing_index_signer_reinstated;
+   ```
+
+3. Match the original app drive, workspace and ledger ids to a trusted pre-incident backup or contemporaneous setup records. Verify the original directory, ledger contents, permissions and relationships. For an interrupted first setup verify the operator's creation and successful dispatch records. Names, timestamps, current state, a signature, and the re-anchor prompt alone cannot establish identity. If the old release switched from W2 to W1 after W1's refused setup, verify W2 from **before** the switch, even if W1 has since been re-anchored. Investigate access, grants and writes on both documents. Preserve evidence and reconcile exposure before reopening.
+4. For each original workspace check its **first** `configures = true` row across all drives. False means the input could not configure an empty v1 document. Null means the rebuild is incomplete. An empty signer is unverified. Confirm the original row's signer, ordinal and drive pair against the rotation history and the reactor operations. Require a legitimate in-window signature and current trust through that setup or an independently verified later re-anchor for the same pair. A reinstatement window excludes its start and includes its end. Investigate repeated attempts and any retirement, deletion or unauthorized change before proceeding. If the only issue is a dropped key, restore its listing at the recorded safe cutoff and repeat verification. Never raise a cutoff to make the row count.
+5. For a **missing** binding only, with all replicas stopped, insert the independently verified pair into the read-model database using bound parameters (`$1` app drive id, `$2` workspace id). Require exactly one returned row. A conflict is a stop condition. Never overwrite an existing binding.
+
+   ```sql
+   insert into hzhdbquwts.billing_workspace_bindings (app_drive_id, workspace_document_id)
+   values ($1, $2) returning app_drive_id, workspace_document_id;
+   ```
+
+6. Start the upgraded replicas together under operator-only access. Verify the binding, original organization, ledger, administrator and access on each drive, then re-enable traffic. If evidence is insufficient, records conflict or the original is retired, deleted or corrupted, keep that drive offline. Restore matching known-good backups in isolation, account for subsequent legitimate changes and repeat verification. If recovery is impossible, preserve the incident records and provision a **new app drive** for any separately approved replacement organization. Never repurpose the old drive or transplant a rival's data.
 
 ### Create the billing key
 
@@ -116,11 +150,12 @@ The script writes `BILLING_SIGNER_PRIVATE_KEY` to `.env` (by writing a new mode-
 
 Provide the key to the Switchboard process through one of these variables:
 
-| Variable                       | Meaning                                                                                                                                                              |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BILLING_SIGNER_PRIVATE_KEY`   | JSON key pair from your secret store. Wins over the key file.                                                                                                        |
-| `BILLING_SIGNER_KEYPAIR`       | Path to a key file, relative to the working directory. Default `.billing/signer-keypair.json`. On Unix it must be mode `600`, and the path must stay outside `.ph/`. |
-| `BILLING_SIGNER_PREVIOUS_DIDS` | Comma-separated dids of earlier billing keys. Leave empty unless you rotated keys.                                                                                   |
+| Variable                       | Meaning                                                                                                                                                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `BILLING_SIGNER_PRIVATE_KEY`   | JSON key pair from your secret store. Wins over the key file.                                                                                                                                                            |
+| `BILLING_SIGNER_KEYPAIR`       | Path to a key file, relative to the working directory. Default `.billing/signer-keypair.json`. On Unix it must be mode `600`, and the path must stay outside `.ph/`.                                                     |
+| `BILLING_SIGNER_PREVIOUS_DIDS` | Comma-separated earlier billing keys, each `did@<cutoff>`. Leave empty unless you rotated keys. A key counts only for what it anchored at or before its cutoff; a missing cutoff adds no trust beyond the stored record. |
+| `BILLING_SIGNER_REINSTATE`     | `did@<from>`. Only to make a rotated-out key current again (see [Reinstate a rotated-out key](#reinstate-a-rotated-out-key)). Leave unset otherwise.                                                                     |
 
 At load time, Switchboard checks that the key signs and verifies a probe action and that its did differs from the Switchboard host key did recorded by `BillingIndex`. Loader failures report a code (`SIGNER_MISSING`, `SIGNER_INVALID`, `SIGNER_IS_HOST_KEY`, `SIGNER_PATH_UNSAFE`, or `SIGNER_FILE_MODE`) and never print key material. If Switchboard reports no host key (`module.host?.key` is undefined), `BillingIndex` does not load the billing key, trusts no keys, and logs `SIGNER_MISSING (HOST_KEY_UNKNOWN)`.
 
@@ -134,16 +169,45 @@ Set the billing key (or restore the host key) and restart Switchboard. `BillingI
 
 Back up the billing key pair in your secret store and record its did alongside the backup. Losing the billing key takes every organization on the Switchboard down (`UNAVAILABLE`) and stops new bootstraps. `BillingIndex` loads the current billing key before reading `BILLING_SIGNER_PREVIOUS_DIDS`, so without a usable current key it trusts no keys and `billing-api` answers `UNAVAILABLE` for every organization.
 
-Existing organizations come back only after you generate and install a new billing key, add the lost key's did to `BILLING_SIGNER_PREVIOUS_DIDS`, and restart Switchboard.
+Existing organizations come back only after you generate and install a new billing key, add the lost key to `BILLING_SIGNER_PREVIOUS_DIDS` with its cutoff (`did@<cutoff>`, read as in [Rotate the billing key](#rotate-the-billing-key)), and restart Switchboard. Then [re-anchor every organization](#re-anchor-an-organization) so you can drop the lost did. If the lost key may have reached someone else, follow [Respond to a billing key leak](#respond-to-a-billing-key-leak) instead.
 
 ### Rotate the billing key
 
-1. Record the current key's did. If `.env` holds the key, `node scripts/billing-signer-key.mjs` prints its did without changing the file.
-2. Generate a new key pair and set it in `BILLING_SIGNER_PRIVATE_KEY` (or your key file). If you use `node scripts/billing-signer-key.mjs` with `.env`, clear `BILLING_SIGNER_PRIVATE_KEY` (empty its value or remove the line) before rerunning the script, because it refuses to overwrite an existing value.
-3. Add the old did to `BILLING_SIGNER_PREVIOUS_DIDS`.
-4. Restart Switchboard. New organizations bootstrap with the new key, and the reader sweep moves billing-managed `READ` rows from the old did to the new did.
+The old key keeps vouching only for what it anchored at or before its **cutoff**: the last ordinal of the reactor's operation index when the old key stopped signing. You read that number and record it; `BillingIndex` never computes, raises or deletes a cutoff (ADR 0019).
 
-**Restart every replica together.** If several Switchboard replicas share the read-model store, stop them all, give each the same `BILLING_SIGNER_PRIVATE_KEY` (or key file) and the same `BILLING_SIGNER_PREVIOUS_DIDS`, then start them. Do not roll the change one replica at a time. `BillingIndex` keeps one trusted-signer table in the shared store, written by whichever replica started last. A replica whose own trusted set differs from that table refuses every organization with `UNAVAILABLE` ("Billing needs its signing key on this Switchboard. Ask the operator.") until all replicas run the same key configuration.
+**Read-model SQL.** `BillingIndex` keeps its tables in the read-model database, in the schema `hzhdbquwts`. Switchboard names a processor's schema by hashing its namespace, `BillingIndex` (`hashNamespace` in `@powerhousedao/shared/processors`). Every `BillingIndex` query in this runbook uses that schema. The reactor's own tables, such as `operation_index_operations`, are in the reactor store.
+
+**Precondition:** every Switchboard replica uses one reactor store, and no operation is still on its way from another reactor. Ordinals are per store: an operation that arrives by sync after you read the cutoff gets a higher ordinal, even if the old key signed it earlier. If replicas keep separate reactor stores, drain sync between them before step 3. Only then can a cutoff be too low; see [Correct a cutoff that is too low](#correct-a-cutoff-that-is-too-low-separate-reactor-stores-only).
+
+1. Record the current key's did. If `.env` holds the key, `node scripts/billing-signer-key.mjs` prints its did without changing the file.
+2. Generate a new key pair. Do not install it yet. If you use `node scripts/billing-signer-key.mjs` with `.env`, keep the old value somewhere safe, then clear `BILLING_SIGNER_PRIVATE_KEY` (empty its value or remove the line) before rerunning the script, because it refuses to overwrite an existing value.
+3. **Stop every Switchboard replica,** so nothing signs with the old key any more. Then read the cutoff from the reactor store (`PH_REACTOR_DATABASE_URL`, or `PH_SWITCHBOARD_DATABASE_URL`; the reactor's own schema, `public` by default):
+
+   ```sql
+   select coalesce(max(ordinal), 0) as cutoff from operation_index_operations;
+   ```
+
+   `operation_index_operations.ordinal` is the number the reactor assigns as it stores each operation; `BillingIndex` sees the same number for every operation it indexes. It comes from the operation store, so it does not depend on how far `BillingIndex` has processed: an organization set up before the cutoff counts even if the index reaches it later.
+
+   In the same session, record the database's time as the **stop time**, and keep it with the cutoff. You need it only to [correct a cutoff](#correct-a-cutoff-that-is-too-low-separate-reactor-stores-only):
+
+   ```sql
+   select now() as stopped_at;
+   ```
+
+4. Install the new key in `BILLING_SIGNER_PRIVATE_KEY` (or your key file) and add the old key to `BILLING_SIGNER_PREVIOUS_DIDS` as `<old did>@<cutoff>`, for example `did:key:z6Mk…@48213`. Keep any earlier entries with their own cutoffs.
+5. Start every replica. New organizations bootstrap with the new key, and the reader sweep moves billing-managed `READ` rows from the old did to the new did. The old key never sets up a new organization: `BillingIndex` ignores any `BOOTSTRAP` or re-anchor it signs with an ordinal above its cutoff.
+6. [Re-anchor every organization](#re-anchor-an-organization) to the new key.
+7. Check that every organization still opens in Billing. If one an earlier key set up is unavailable, find its `BOOTSTRAP` ordinal (the SQL in [Respond to a billing key leak](#respond-to-a-billing-key-leak), step 3).
+   - With one reactor store and the cutoff read as in step 3, a `BOOTSTRAP` by the old key above its cutoff was stored after every replica stopped. So the old key's holder signed it after the rotation. Treat it as a forgery and follow [Respond to a billing key leak](#respond-to-a-billing-key-leak). **Never raise the cutoff for it.**
+   - A raise is global: the key then anchors everything it signed up to the new cutoff, on every app drive.
+   - The organization's name, admin and dates prove nothing, because the signer chose them. That includes `bootstrappedAt`. Do not raise a cutoff because someone asks you to.
+   - Only with separate reactor stores can such a `BOOTSTRAP` be genuine. Then follow [Correct a cutoff that is too low](#correct-a-cutoff-that-is-too-low-separate-reactor-stores-only).
+8. Remove the old key from `BILLING_SIGNER_PREVIOUS_DIDS` once both checks below pass, and restart every replica.
+
+**Restart every replica together.** If several Switchboard replicas share the read-model store, stop them all, give each the same `BILLING_SIGNER_PRIVATE_KEY` (or key file) and the same `BILLING_SIGNER_PREVIOUS_DIDS`, then start them. Do not roll the change one replica at a time. `BillingIndex` keeps one trusted-signer table and the current key in the shared store, written by the last replica that started with a valid configuration. A replica whose own trusted set or current key differs refuses every organization with `UNAVAILABLE` ("Billing needs its signing key on this Switchboard. Ask the operator.") until all replicas run the same key configuration. A replica that starts with a key already recorded as rotated out logs `[billing-index] SIGNER_ROTATED_OUT: <did>`, trusts nothing and changes nothing in the shared store: fix its configuration.
+
+A missing or invalid cutoff logs `SIGNER_CUTOFF_MISSING`. A dropped key logs `SIGNER_DROPPED` when first recorded. Both prevent accidental reuse as current. A null cutoff gives no initial trust, but **does not freeze the number at zero**. PostgreSQL `least` skips null, so the first later valid `did@N` supplies the initial cutoff. Audit all its rows through N against the original stop record before supplying it. Use `did@0` to lock out the initial interval permanently. A numeric cutoff can only fall. Omitting the number later leaves stored numeric trust intact and closes any open reinstatement at its start. Removing the did from the list disables its anchors.
 
 Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
 
@@ -164,29 +228,180 @@ Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
 
   Compare `grantedBy` with the old did in lowercase. If rows remain, keep the did listed, let more sweeps run, and recheck.
 
-- **Workspace trust.** Keep the old did listed for as long as any organization bootstrapped with that key stays in use. Removing it hides those organizations (Billing answers `unconfigured`), because Billing cannot yet re-anchor an existing Billing workspace on a new key.
+- **Workspace trust.** Keep the old did listed until you have re-anchored every organization that key set up. Removing it hides any organization you have not re-anchored (Billing answers `UNAVAILABLE`). An organization that is never re-anchored keeps working while the old did stays listed with its cutoff. To bring a hidden one back, list the did again with the same cutoff, restart, and re-anchor it.
+
+#### Correct a cutoff that is too low (separate reactor stores only)
+
+With one reactor store, never raise a cutoff (step 7). With separate stores, an operation the old key signed before the rotation can reach the store you read the cutoff from only later, by sync, with a higher ordinal. Raise a cutoff only for such an operation, and only like this:
+
+1. Stop every replica.
+2. Find the operation in every reactor store. In each store, read the time that store's database wrote it, never Billing's `bootstrappedAt` or the signed `at`:
+
+   ```sql
+   select ordinal, "opId", "writeTimestampUtcMs"
+   from operation_index_operations
+   where "documentId" = '<workspace id>'
+     and action->>'type' = 'BOOTSTRAP'
+   order by ordinal;
+   ```
+
+   Go on only if, in the store that wrote it first, `writeTimestampUtcMs` is before the stop time you recorded at the rotation (step 3). Otherwise it was signed after the rotation: treat it as a forgery. The database clocks must agree; if you are not sure, do not raise.
+
+3. A raise is global. The key can then anchor eligible rows up to the new cutoff on every app drive. Audit refused attempts too. So list every such row between the old and the new cutoff first:
+
+   ```sql
+   select 'bootstrap' as kind, workspace_document_id, app_drive_id, ordinal
+   from hzhdbquwts.billing_candidates
+   where signer_did = '<old did>' and ordinal > <old cutoff> and ordinal <= <new cutoff>
+   union all
+   select 're-anchor', workspace_document_id, app_drive_id, ordinal
+   from hzhdbquwts.billing_reanchors
+   where signer_did = '<old did>' and ordinal > <old cutoff> and ordinal <= <new cutoff>
+   order by ordinal;
+   ```
+
+   Run the check in step 2 for every row. If any row fails it, or is not an organization you know, do not raise.
+
+4. Raise the cutoff by hand in the read-model store, and set the same `<old did>@<new cutoff>` in `BILLING_SIGNER_PREVIOUS_DIDS` on every replica:
+
+   ```sql
+   update hzhdbquwts.billing_index_signer_cutoff
+   set cutoff_ordinal = <new cutoff>
+   where did = '<old did>' and cutoff_ordinal = <old cutoff>;
+   ```
+
+5. Start every replica together, then [re-anchor](#re-anchor-an-organization) the organization.
+
+#### Upgrade a deployment that already lists earlier keys
+
+Before this version, a did in `BILLING_SIGNER_PREVIOUS_DIDS` was trusted without limit (ADR 0011). After the upgrade, an entry without `@<cutoff>` counts for nothing, so record one for each listed did before you restart:
+
+1. Read the cutoff you would have recorded at the original rotation, if you have it. Otherwise read the operation index head now (step 3 above).
+2. List every workspace that did anchored, and compare the rows with the organizations you know. Any row you cannot match is a possible forgery: it counts if its `ordinal` is at or below the cutoff you record.
+
+   ```sql
+   select 'bootstrap' as kind, workspace_document_id, app_drive_id, ordinal
+   from hzhdbquwts.billing_candidates where signer_did = '<old did>'
+   union all
+   select 're-anchor', workspace_document_id, app_drive_id, ordinal
+   from hzhdbquwts.billing_reanchors where signer_did = '<old did>'
+   order by ordinal;
+   ```
+
+3. Choose a cutoff below the first row you cannot match, delete any hostile workspace document as a host operator, and record `<old did>@<cutoff>`. Then restart every replica together.
+
+#### Re-anchor an organization
+
+As a host operator listed in `ADMINS`, call this mutation on `/graphql/billing-api` (or `/graphql`) for an organization's app drive. Run it first without `workspaceId`:
+
+```graphql
+mutation Reanchor($driveId: String!, $workspaceId: String) {
+  billingReanchorWorkspace(
+    driveId: $driveId
+    input: { name: "Acme", workspaceId: $workspaceId }
+  ) {
+    workspace {
+      phase
+    }
+  }
+}
+```
+
+It writes nothing and answers `INVALID_INPUT` on `workspaceId`. It shows the bound id and recorded attempts, including refusals. Verify the original workspace and ledger independently using [the binding procedure](#upgrade-or-recover-workspace-bindings). Check the configuring operation and its trust window. Stop on any unexplained row or mismatch. Only then repeat with the verified `workspaceId`.
+
+Only a listed host operator can re-anchor a verified, bound workspace. The organization name guards against typos. A workspace already anchored to the current key needs no change. An unbound eligible organization or an unverifiable binding returns `UNAVAILABLE`. Resolve the binding first. A drive with no organization returns `INVALID_STATE`.
+
+Re-anchor only drives whose organization you know. Never re-anchor a drive just because someone asks you to, and never for a drive that Billing shows as unconfigured.
+
+Check the result in the read-model database before you drop the old did. For each organization that needed a re-anchor, confirm the new did signed a row after the configuring operation for the same workspace, app drive and ledger, within its trusted window. A refused attempt can also appear here. Verify the operation and current trust before dropping the old did.
+
+```sql
+select workspace_document_id, app_drive_id, ledger_drive_id, ordinal
+from hzhdbquwts.billing_reanchors
+where signer_did = '<new did>'
+order by ordinal;
+```
+
+A workspace the new key bootstrapped needs no re-anchor and has no row here.
+
+**Never bootstrap a drive that had an organization.** If Billing shows **Bootstrap** for a drive whose organization was set up with an earlier key, do not bootstrap it: that key's cutoff is missing, or the key is no longer listed. List the key again with its recorded cutoff, restart, and re-anchor. If its `BOOTSTRAP` is above that cutoff, follow step 7 of [Rotate the billing key](#rotate-the-billing-key): with one reactor store, it is a forgery.
+
+#### Reinstate a rotated-out key
+
+A reinstatement needs the saved rotation record. A fresh store will refuse it. Restore the matching backup before starting. Prefer rotating to a fresh key. Reinstate an earlier key only if it was never leaked, for example after rolling back to a backup that only has the old key.
+
+1. Stop every replica and read the operation index head as in step 3 above. That number is `<from>`.
+2. Set the old key as `BILLING_SIGNER_PRIVATE_KEY`, add the key you are leaving to `BILLING_SIGNER_PREVIOUS_DIDS` with its cutoff (the same `<from>`), and set `BILLING_SIGNER_REINSTATE=<old did>@<from>`.
+3. Start every replica. The old key anchors again only what it signs after `<from>`. Its earlier cutoff stays, so nothing it signed between that cutoff and `<from>` ever counts, also after you rotate it out again.
+
+`BillingIndex` refuses the reinstatement, logs `SIGNER_ROTATED_OUT` and trusts nothing if `BILLING_SIGNER_REINSTATE` names another key, if `<from>` is below an ordinal that key was already trusted up to, or if the index already holds a row that key signed above `<from>`. Keep `BILLING_SIGNER_REINSTATE` set while the key is current. When you rotate it out again, record its new cutoff as usual and re-anchor its organizations to the new key.
+
+#### Recover after a replica started with the wrong key
+
+`BillingIndex` cannot tell a wrong key from a new one. If one replica starts with a key the index has never recorded, for example a wrong key file or a regenerated secret, that key becomes current. The real current key is recorded as dropped (`SIGNER_DROPPED: <did>` in that replica's log) and anchors nothing. Every replica with the real key then refuses (`SIGNER_ROTATED_OUT`). Billing answers `UNAVAILABLE`, and the wrong replica cannot verify the bound workspaces. Do not bootstrap any of them. If you meant to rotate to that key, you only forgot to list the old one: list it with its cutoff as in step 4 of [Rotate the billing key](#rotate-the-billing-key) and restart every replica; the index takes a cutoff for a key recorded without one. Otherwise, recover the real key:
+
+1. Stop every replica, and fix the wrong replica's key configuration.
+2. Read the operation index head as in step 3 of [Rotate the billing key](#rotate-the-billing-key). That number is `<head>`.
+3. Check that the real key has no cutoff, which is what the wrong start recorded:
+
+   ```sql
+   select did, cutoff_ordinal from hzhdbquwts.billing_index_signer_cutoff;
+   select did, from_ordinal, until_ordinal from hzhdbquwts.billing_index_signer_reinstated;
+   ```
+
+   Go on only if the real key's `cutoff_ordinal` is empty (null) and it has no reinstatement rows. Otherwise ask for help: this recovery does not fit.
+
+4. Give the real key back what it anchored as the current key, by hand:
+
+   ```sql
+   update hzhdbquwts.billing_index_signer_cutoff
+   set cutoff_ordinal = <head>
+   where did = '<real did>' and cutoff_ordinal is null;
+   ```
+
+   This is not a raise: the real key was current up to `<head>`, so it already anchored everything up to it.
+
+5. Start every replica together with the real key, the same `BILLING_SIGNER_PREVIOUS_DIDS` as before, and `BILLING_SIGNER_REINSTATE=<real did>@<head>`. Keep `BILLING_SIGNER_REINSTATE` set while this key is current. The wrong key is recorded as dropped and anchors nothing.
+6. Check that every organization opens again.
 
 ### Respond to a billing key leak
 
 1. Rotate the billing key at once and destroy every copy of the leaked key.
 2. Assess exposure while the leaked did stays in `BILLING_SIGNER_PREVIOUS_DIDS`:
-   - A holder of the leaked key **cannot** take over an organization that already has a Billing workspace. The earliest workspace wins by the reactor-assigned `ordinal`, not by any timestamp in the signed input, so a forgery always sorts later. They also cannot retire, edit, or read the real workspace, because that requires write access on an ownerless protected document and v2 signatures bind the document id.
-   - A holder of the leaked key **can** sign a `BOOTSTRAP` for an app drive that has no workspace yet. `billing-api` still refuses the candidate unless it is a protected, ownerless `billing/workspace` with zero grants whose only parent is a protected, ownerless, ungranted ledger drive with no parent. Treat any unexpected candidate as hostile.
-3. Inspect candidates signed by the leaked did in the read-model database (schema `BillingIndex`):
+   - Before 31e a refused setup or a candidate whose host checks later passed could displace an existing organization. Check historical access even on drives that open normally today. The shared binding now prevents a signed rival from replacing a served workspace. A billing key alone grants no host access to the original protected documents.
+   - Once rotated out, the leaked key **cannot** set up a new organization either: `BillingIndex` ignores every `BOOTSTRAP` and re-anchor it signs with an ordinal above its cutoff (ADR 0019).
+   - Before its cutoff a leaked key could sign attempts and re-anchors. Treat any unexpected candidate as hostile. A valid unbound candidate can block first setup. After independent confirmation that the drive never had an organization, archive the evidence, remove only confirmed hostile documents as a host operator and verify the index has caught up before starting setup.
+   - The audit includes refused attempts. A re-anchor can count only after the actual configuring row. Check every row against the binding and the recorded windows.
+3. List every indexed anchor attempt the leaked did signed in the read-model database (schema `hzhdbquwts`), with the signer of the `BOOTSTRAP` each re-anchor vouches for. Rows with an `ordinal` above the did's recorded cutoff (`select cutoff_ordinal from hzhdbquwts.billing_index_signer_cutoff where did = '<leaked did>'`) count for nothing:
 
    ```sql
-   select workspace_document_id, app_drive_id, ordinal
-   from "BillingIndex".billing_candidates
-   where signer_did = '<leaked did>'
+   select 'bootstrap' as kind, c.workspace_document_id, c.app_drive_id,
+          c.ordinal, c.signer_did as bootstrap_signer
+   from hzhdbquwts.billing_candidates c
+   where c.signer_did = '<leaked did>'
+   union all
+   select 're-anchor', r.workspace_document_id, r.app_drive_id,
+          r.ordinal, b.signer_did
+   from hzhdbquwts.billing_reanchors r
+   left join hzhdbquwts.billing_candidates b
+     on b.workspace_document_id = r.workspace_document_id
+    and b.app_drive_id = r.app_drive_id
+    and b.ledger_drive_id = r.ledger_drive_id
+    and b.ordinal < r.ordinal
+   where r.signer_did = '<leaked did>'
    order by ordinal;
    ```
 
+   A re-anchor row without a `bootstrap_signer` vouches for nothing.
+
 4. Compare the rows with the organizations you bootstrapped. Delete any hostile workspace document as a host operator. Its rows leave `BillingIndex` when the deletion operation arrives.
-5. Remove the leaked did from `BILLING_SIGNER_PREVIOUS_DIDS` once no organization you run depends on it.
+5. **If the key leaked at an unknown earlier time,** lower its cutoff in `BILLING_SIGNER_PREVIOUS_DIDS` to the last ordinal you know was safe (below the first row you cannot match), and restart every replica together. Do this before you re-anchor: a re-anchor keeps a workspace for good, also a forgery you did not spot. `BillingIndex` lowers the recorded cutoff; it never raises it again. An organization of yours that the leaked key set up above the new cutoff then becomes unavailable. Do not bootstrap its drive again, and do not raise the cutoff for it.
+6. [Re-anchor every organization](#re-anchor-an-organization) you run to the new key. Confirm each workspace id against the organizations you know.
+7. Remove the leaked did from `BILLING_SIGNER_PREVIOUS_DIDS` and restart every replica. From then on the leaked key counts for nothing.
 
 ### Rebuild the billing index
 
-`BillingIndex` is a derived read model and can be rebuilt from the reactor store:
+Rebuild only the operation-derived rows through inspection. Preserve the rest of the read-model database.
 
 1. Temporarily set both `INSPECTION_ENABLED=true` and `INSPECTION_ADMIN_ENABLED=true` and restart Switchboard. `reactor-api` mounts the `inspection-admin` subgraph only when `INSPECTION_ENABLED` is also `true`.
 2. As a host operator listed in `ADMINS`, query `inspection` on `/graphql/inspection` (or `/graphql`) to find a `BillingIndex` processor id:
@@ -214,6 +429,8 @@ Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
      inspectionRerunProcessor(processorId: $id, clear: true, fromOrdinal: 0)
    }
    ```
+
+   `clear: true` retains workspace bindings, trust and rotation records. Never drop the store to rebuild. A missing bound row during replay can present as an index catching up. If it persists after catch-up, check the original id, key listing, cutoff and windows, then follow [binding recovery](#upgrade-or-recover-workspace-bindings).
 
 4. Query `inspection { processors { processorId status lastOrdinal lastError } }` to confirm catch-up. If any other `BillingIndex` processor sharing the `BillingIndex` namespace entered an error state, call `inspectionRetryProcessor(processorId: $id)` on `/graphql/inspection-admin`.
 5. Set both `INSPECTION_ENABLED=false` and `INSPECTION_ADMIN_ENABLED=false` (or unset `INSPECTION_ADMIN_ENABLED`) and restart Switchboard.
@@ -295,15 +512,15 @@ Administrators see a read-only **Changes** list (**directory history**) built by
 
 ## Store and back up data
 
-| Data                                                                                                             | Store            | Default (PGlite)                                      | Postgres or object store                                                          |
-| ---------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Documents, operations, and document permissions (app drive, ledger drive, Billing workspace, published invoices) | Reactor store    | `.ph/reactor-storage`                                 | `PH_REACTOR_DATABASE_URL`                                                         |
-| Derived read models, `BillingIndex` tables (schema `BillingIndex`), and attachment metadata                      | Read-model store | `.ph/read-storage`                                    | `DATABASE_URL`                                                                    |
-| Attachment bytes (selected invoice evidence)                                                                     | Attachments      | `.ph/attachments/` (beside a PGlite read-model store) | S3 (`PH_ATTACHMENT_STORAGE=s3`). Required when `DATABASE_URL` points to Postgres. |
-| Switchboard host identity and keys                                                                               | `.ph/`           | `PH_USER_DATA_DIR` moves the `.ph` root               | Dedicated service identity (`PH_RENOWN_PRIVATE_KEY` or persistent `.ph/`)         |
+| Data                                                                                                                                | Store            | Default (PGlite)                                      | Postgres or object store                                                          |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Documents, operations, and document permissions (app drive, ledger drive, Billing workspace, published invoices)                    | Reactor store    | `.ph/reactor-storage`                                 | `PH_REACTOR_DATABASE_URL`                                                         |
+| Derived read models, `BillingIndex` tables (schema `hzhdbquwts`, the hash of the namespace `BillingIndex`), and attachment metadata | Read-model store | `.ph/read-storage`                                    | `DATABASE_URL`                                                                    |
+| Attachment bytes (selected invoice evidence)                                                                                        | Attachments      | `.ph/attachments/` (beside a PGlite read-model store) | S3 (`PH_ATTACHMENT_STORAGE=s3`). Required when `DATABASE_URL` points to Postgres. |
+| Switchboard host identity and keys                                                                                                  | `.ph/`           | `PH_USER_DATA_DIR` moves the `.ph` root               | Dedicated service identity (`PH_RENOWN_PRIVATE_KEY` or persistent `.ph/`)         |
 
 - **Back up the reactor store.** All primary Billing state lives in documents inside the reactor store, along with Switchboard's document permission and protection tables.
-- **Read-model resets do not lose billing state.** Clearing the read-model store (for example deleting `.ph/read-storage` or dropping read-model tables and rebuilding `BillingIndex`) does not lose the directory, policies, or published invoices. `BillingIndex` rebuilds from the reactor store, and `billing-api` reconciles app-drive and invoice `READ` grants on setup and during the reader sweep.
+- **Back up both databases together.** The reactor holds the documents. The read-model store holds irreplaceable workspace bindings, rotation records and attachment metadata. Restore them together. A processor replay rebuilds only derived rows.
 - **Do not run `ph run switchboard reset` on a PGlite host with real data.** That command deletes both local PGlite folders, including `.ph/reactor-storage`. It refuses Postgres stores.
 - **Set both Postgres URLs together.** `DATABASE_URL` moves only the read-model store, leaving documents in `.ph/reactor-storage`. Set `PH_REACTOR_DATABASE_URL` alongside `DATABASE_URL`, or set `PH_SWITCHBOARD_DATABASE_URL` for both.
 
@@ -489,24 +706,23 @@ To recover a stuck submission as a host operator listed in `ADMINS`:
 
 ### Workspace failed its safety check (`WORKSPACE_UNSAFE`)
 
-`billing-api` refuses an organization when the host records prove that its Billing workspace was tampered with or that its ledger drive is gone. Members see `UNAVAILABLE` ("Billing stopped: this drive's billing workspace failed its safety check (…). This will not fix itself."), nobody can bootstrap the drive again, and Switchboard logs:
+`billing-api` refuses an organization when the binding needs verification or the bound document fails its safety checks. Members see `UNAVAILABLE` ("Billing stopped: this drive's billing workspace failed its safety check (…). This will not fix itself."), nobody can bootstrap the drive again, and Switchboard logs:
 
 ```text
 WORKSPACE_UNSAFE: workspace <workspaceId> of drive <appDriveId>: <detail>.
 ```
 
-The sweep skips that organization and counts it under `errors`. Unlike "the billing workspace index is catching up", this state does not clear by waiting. Only a host operator with access to the protected, ownerless documents can create it, so treat it as an incident.
+The sweep skips the organization. If the bound document stays missing, inspect its id and the rotation record even when the message says the index is catching up. For a missing binding after upgrade or interrupted setup, follow [binding recovery](#upgrade-or-recover-workspace-bindings). For unexpected changes, isolate the drive and preserve the evidence before repair.
 
-| `<detail>`                                                 | What the host records show                                                                                                          | What to do                                                                                                                                                                                                                                                        |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `an unexpected relationship links the workspace or ledger` | A relationship other than the ledger's single `child` link points at the workspace, or any relationship points at the ledger drive. | Find out who added it. Any relationship from a drive puts its target in that drive's sync collection. As a host operator, remove every relationship except the ledger's `child` link to the workspace. Billing serves the organization again on the next request. |
-| `a header names another document`                          | The document read under the indexed id reports a different id.                                                                      | Treat the candidate as hostile, as in [Respond to a billing key leak](#respond-to-a-billing-key-leak). Restore the reactor store from backup, or delete the hostile workspace document. Its rows leave `BillingIndex` when the deletion operation arrives.        |
-| `the ledger is not a drive`                                | The indexed ledger id names a document that is not a `powerhouse/document-drive`.                                                   | As above: the candidate does not match what Billing created. Restore from backup or delete the workspace document.                                                                                                                                                |
-| `the ledger drive no longer exists`                        | The ledger drive was deleted or purged. `BillingIndex` follows only `billing/workspace` documents, so its row stays.                | Restore the ledger drive from a reactor-store backup. If it cannot be restored, its published invoices are gone. Delete the workspace document so the drive can be bootstrapped again, then re-create the organization's directory.                               |
+| Failure                                                                                                  | Operator response                                                                                                                                                                                                                          |
+| -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Unreadable document, permission service failure or persistent index lag                                  | Restore host reads and permissions, check processor errors and catch-up, verify the signing windows, and rebuild derived rows if needed. If the original is still absent follow binding recovery.                                          |
+| Owner, protection, grants, unexpected parents, non-child links or extra pages                            | Audit who gained access and what could have synced. Restore verified ownerless protection, zero grants and only the single ledger child edge to the workspace. Check both documents and every page. Verify integrity before serving again. |
+| Header, type, app drive or ledger mismatch, missing organization, deletion or retirement in either store | Check the original ids and operation history. Restore a consistent verified backup as in binding recovery. Never delete or replace the binding to get past a failed check.                                                                 |
 
 ## Spot orphan documents
 
-A crash during bootstrap or submission can leave an unreferenced ledger drive, Billing workspace, or invoice document in the ledger drive. Orphans are harmless: `billing-api` marks every ledger drive, workspace, and invoice `protected` with no owner before creating it, and the reader sweep strips any billing-managed `READ` rows from unreferenced documents in the ledger drive. Orphan invoice documents are not deleted.
+A crash during bootstrap or submission can leave an unreferenced ledger drive, Billing workspace, or invoice document in the ledger drive. For a configured workspace without a binding follow [binding recovery](#upgrade-or-recover-workspace-bindings). For other orphans, `billing-api` marks every ledger drive, workspace, and invoice `protected` with no owner before creating it, and the reader sweep strips any billing-managed `READ` rows from unreferenced documents in the ledger drive. Orphan invoice documents are not deleted.
 
 To list documents in an organization's ledger drive as a host operator on `/graphql/r`:
 

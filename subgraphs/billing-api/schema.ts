@@ -1052,6 +1052,16 @@ export const BillingApiCancelPolicyOffInput = ph.input(
   },
 );
 
+export const BillingApiReanchorWorkspaceInput = ph.input(
+  "BillingApiReanchorWorkspaceInput",
+  {
+    fields: {
+      name: ph.String({ required: true }),
+      workspaceId: ph.String(),
+    },
+  },
+);
+
 /**
  * Each command's input type, keyed by `Command["type"]`. The mutation for
  * command `t` is `billing` + `T` (see `billingCommandField` in protocol.ts).
@@ -1074,6 +1084,7 @@ export const BillingApiCommandInputs: {
   readonly requestPolicyOff: typeof BillingApiRequestPolicyOffInput;
   readonly confirmPolicyOff: typeof BillingApiConfirmPolicyOffInput;
   readonly cancelPolicyOff: typeof BillingApiCancelPolicyOffInput;
+  readonly reanchorWorkspace: typeof BillingApiReanchorWorkspaceInput;
 } = {
   bootstrap: BillingApiBootstrapInput,
   saveDirectory: BillingApiSaveDirectoryInput,
@@ -1092,4 +1103,5 @@ export const BillingApiCommandInputs: {
   requestPolicyOff: BillingApiRequestPolicyOffInput,
   confirmPolicyOff: BillingApiConfirmPolicyOffInput,
   cancelPolicyOff: BillingApiCancelPolicyOffInput,
+  reanchorWorkspace: BillingApiReanchorWorkspaceInput,
 };

@@ -5,7 +5,7 @@ import type {
 } from "@powerhousedao/reactor-browser";
 import type { PHDocumentHeader } from "document-model";
 import { shareRepairDispatch } from "./dispatch.js";
-import { BillingIndex } from "./processor.js";
+import { BillingIndex, type KeyRotation } from "./processor.js";
 
 /** The dids the index trusts, given the host key's did. Throws without K. */
 export type LoadTrustedDids = (
@@ -18,9 +18,18 @@ const loadTrustedFromProcess: LoadTrustedDids = async (hostDid) => {
   return trustedBillingDids({ hostDid });
 };
 
-/** The factory builder over a trusted-did loader (tests pass their own). */
+/** The operator's key rotation record (ADR 0019). */
+export type LoadKeyRotation = () => Promise<KeyRotation>;
+
+const loadRotationFromProcess: LoadKeyRotation = async () => {
+  const { billingKeyRotation } = await import("./signer.js");
+  return billingKeyRotation();
+};
+
+/** The factory builder over the key loaders (tests pass their own). */
 export function createBillingIndexFactoryBuilder(
   loadTrustedDids: LoadTrustedDids,
+  loadKeyRotation: LoadKeyRotation = loadRotationFromProcess,
 ): ProcessorFactoryBuilder {
   return (module: IProcessorHostModule) => {
     // ADR 0018: billing-api's background repair writes through this.
@@ -46,6 +55,14 @@ export function createBillingIndexFactoryBuilder(
             );
             return [] as string[];
           });
+
+    // Without it no earlier key anchors anything (fails closed).
+    const rotation: Promise<KeyRotation> = loadKeyRotation().catch(() => {
+      console.warn(
+        "[billing-index] SIGNER_CUTOFF_MISSING: the key rotation configuration could not be read, so no earlier billing key anchors anything.",
+      );
+      return {};
+    });
 
     return async (driveHeader: PHDocumentHeader) => {
       // One namespace shared by every drive (see BillingIndex.getNamespace).
@@ -73,6 +90,7 @@ export function createBillingIndexFactoryBuilder(
         driveHeader.id,
         await trusted,
         hostDid,
+        await rotation,
       );
 
       // Runs the migration and records the trusted dids and the host did. Nothing in the
@@ -93,4 +111,7 @@ export function createBillingIndexFactoryBuilder(
 }
 
 export const billingIndexFactoryBuilder: ProcessorFactoryBuilder =
-  createBillingIndexFactoryBuilder(loadTrustedFromProcess);
+  createBillingIndexFactoryBuilder(
+    loadTrustedFromProcess,
+    loadRotationFromProcess,
+  );

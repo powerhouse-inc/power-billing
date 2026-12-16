@@ -8,8 +8,8 @@
  *
  * Trust (design 07 A12): BillingIndex lists the workspaces the billing
  * signing key K bootstrapped for an app drive. They are candidates only.
- * `selectWorkspace` accepts the earliest one, by the ordinal the reactor
- * gave its BOOTSTRAP, that passes the check on the document itself; both
+ * `selectWorkspace` accepts only the drive’s bound workspace after
+ * checking the document itself. Both
  * adapters call it, so tests exercise the production rule.
  */
 import type {
@@ -31,6 +31,7 @@ import {
 } from "./readers.js";
 import {
   BillingIndex,
+  type RecordedBootstrap,
   type WorkspaceCandidate,
   type WorkspaceCandidates,
 } from "../../processors/billing-index/index.js";
@@ -46,14 +47,9 @@ export type WorkspaceRef = {
 };
 
 /**
- * `none` lists the candidates the document check refused, so a cached entry
- * among them is dropped. `INDEX_CATCHING_UP`: a candidate is retired in its
- * document but not yet in the index, or could not be read; answering `none`
- * then would invite a second bootstrap. `WORKSPACE_UNSAFE` (review 16 H1/H2):
- * the earliest candidate's host records prove tampering or absence (an extra
- * relationship, a header that names another document, a ledger that is not a
- * drive or no longer exists). That does not pass with time: an operator must
- * repair it, so it is not reported as catching up.
+ * Only an unbound drive can be unconfigured. A missing bound target
+ * during replay is unavailable except to the process holding the recent
+ * setup receipt. Failed safety checks need operator investigation.
  */
 export type WorkspaceLookup =
   | { kind: "found"; workspace: WorkspaceRef }
@@ -61,6 +57,7 @@ export type WorkspaceLookup =
   | {
       kind: "unavailable";
       reason: "SIGNER_MISSING" | "INDEX_NOT_READY" | "INDEX_CATCHING_UP";
+      missingBindingTarget?: string;
     }
   | {
       kind: "unavailable";
@@ -140,14 +137,27 @@ export type InvoiceJobStatus = "queued" | "stored" | "failed";
 /**
  * Port over the Billing Workspace documents and their ledger drives.
  * Writes run as the host signer after `api.ts` has verified the caller;
- * `api.ts` pre-signs BOOTSTRAP and RETIRE_WORKSPACE with K.
+ * `api.ts` pre-signs BOOTSTRAP, RETIRE_WORKSPACE and REANCHOR_WORKSPACE with K.
  */
 export interface BillingDocuments {
-  /** The trusted workspace of a canonical app drive id (design 07 A12). */
+  /**
+   * The trusted workspace of a canonical app drive id (design 07 A12).
+   * `expectedSigners`: the trusted dids, current billing key first. No
+   * lookup bypasses an earlier key's cutoff (ADR 0019).
+   */
   findWorkspace(
     appDriveId: string,
     expectedSigners?: readonly string[],
   ): Promise<WorkspaceLookup>;
+  /** Atomically bind a successful new setup. Returns the winning id. */
+  bindWorkspace(appDriveId: string, workspaceId: string): Promise<string>;
+  /** Whether `did` anchors the workspace, by BOOTSTRAP or re-anchor (ADR 0019). */
+  anchoredBy(workspaceId: string, did: string): Promise<boolean>;
+  /**
+   * Who signed the workspace's BOOTSTRAP, at which ordinal, earliest first:
+   * the operator checks them before confirming a re-anchor (ADR 0019).
+   */
+  bootstrapsOf(workspaceId: string): Promise<RecordedBootstrap[]>;
   /** Check even a locally bootstrapped workspace while the index catches up. */
   inspectWorkspace(ref: WorkspaceRef): Promise<CandidateEvidence>;
 
@@ -323,30 +333,15 @@ export interface BillingDocuments {
 }
 
 /**
- * App drives with a candidate signed by a key the index trusts now. Only a
- * list to sweep: each drive's workspace is still chosen by `findWorkspace`.
+ * App drives with a BOOTSTRAP or a re-anchor signed by a key the index
+ * trusts now. A re-anchored organization stays listed after its earlier key
+ * is dropped (security review 31b, M-B). Only a list to sweep: each drive's
+ * workspace is still chosen by `findWorkspace`, and the sweep changes
+ * nothing on a drive without one. Only a trusted key's signature adds a
+ * drive.
  */
-export async function indexedAppDrives(db: IRelationalDb): Promise<string[]> {
-  const query = BillingIndex.query(BillingIndex.getNamespace(""), db);
-  let signers: string[];
-  try {
-    signers = (
-      await query.selectFrom("billing_index_signer").select("did").execute()
-    ).map((row) => row.did);
-  } catch {
-    // Not migrated yet: nothing to sweep.
-    return [];
-  }
-  if (signers.length === 0) return [];
-  const rows = await query
-    .selectFrom("billing_candidates")
-    .select("app_drive_id")
-    .distinct()
-    .where("signer_did", "in", signers)
-    .orderBy("app_drive_id")
-    .execute();
-  return rows.map((row) => row.app_drive_id);
-}
+export const indexedAppDrives = (db: IRelationalDb) =>
+  BillingIndex.indexedAppDrives(db);
 
 // ---------------------------------------------------------------------------
 // The candidate rule (design 07 A12 rule 4), shared by both adapters.
@@ -358,7 +353,7 @@ export type HostProtection = {
 
 /** What the host says about a candidate and its ledger. */
 export type CandidateEvidence =
-  /** `unsafe`: a permanent proof of tampering or absence, not a read failure. */
+  /** `unsafe`: evidence of an unsafe record or relationship. */
   | { readable: false; unsafe?: string }
   | {
       readable: true;
@@ -447,57 +442,49 @@ export function judgeCandidate(
   return { accept: true };
 }
 
-/**
- * The trusted workspace among the index's candidates: the first accepted one
- * in the index's order, which is the reactor-assigned ordinal of each
- * BOOTSTRAP, then document id. Never the signed `at` (07c SM1). Pure: a
- * duplicate is ignored here and retired only by a mutation (07c SM2).
- */
+/** ADR 0019. Never fall through to another workspace, even while rebuilding.
+ * An unbound organization needs an operator to establish its original id. */
 export async function selectWorkspace(
   appDriveId: string,
   lookup: WorkspaceCandidates,
   inspect: (candidate: WorkspaceCandidate) => Promise<CandidateEvidence>,
 ): Promise<WorkspaceLookup> {
   if (!lookup.available) return { kind: "unavailable", reason: lookup.reason };
-
+  const bound = lookup.boundWorkspaceId;
   const rejected: string[] = [];
-  let catchingUp = false;
-  const ordered = [...lookup.candidates].sort(
-    (a, b) =>
-      a.ordinal - b.ordinal ||
-      (a.workspaceDocumentId < b.workspaceDocumentId ? -1 : 1),
-  );
-  for (const candidate of ordered) {
+  for (const candidate of lookup.candidates) {
+    const workspaceId = candidate.workspaceDocumentId;
+    if (bound && bound !== workspaceId) continue;
     const evidence: CandidateEvidence = candidate.retired
       ? { readable: false }
       : await inspect(candidate).catch(() => ({ readable: false }) as const);
-    // A read failure is not proof that the earlier workspace is invalid.
-    // Proof of tampering or absence stops selection too, but says so.
-    if (!candidate.retired && !evidence.readable) {
-      return evidence.unsafe
-        ? {
-            kind: "unavailable",
-            reason: "WORKSPACE_UNSAFE",
-            workspaceId: candidate.workspaceDocumentId,
-            detail: evidence.unsafe,
-          }
-        : { kind: "unavailable", reason: "INDEX_CATCHING_UP" };
-    }
     const verdict = judgeCandidate(appDriveId, candidate, evidence);
-    if (verdict.accept) {
+    if (verdict.accept && bound) {
       return {
         kind: "found",
-        workspace: {
-          workspaceId: candidate.workspaceDocumentId,
-          ledgerDriveId: candidate.ledgerDriveId,
-        },
+        workspace: { workspaceId, ledgerDriveId: candidate.ledgerDriveId },
       };
-    } else {
-      rejected.push(candidate.workspaceDocumentId);
-      catchingUp ||= verdict.catchingUp;
     }
+    if (!verdict.accept && verdict.catchingUp)
+      return { kind: "unavailable", reason: "INDEX_CATCHING_UP" };
+    if (bound || verdict.accept || (!evidence.readable && evidence.unsafe)) {
+      return {
+        kind: "unavailable",
+        reason: "WORKSPACE_UNSAFE",
+        workspaceId,
+        detail: verdict.accept
+          ? "the original workspace id needs operator verification"
+          : verdict.reason,
+      };
+    }
+    rejected.push(workspaceId);
   }
-  if (catchingUp) return { kind: "unavailable", reason: "INDEX_CATCHING_UP" };
+  if (bound)
+    return {
+      kind: "unavailable",
+      reason: "INDEX_CATCHING_UP",
+      missingBindingTarget: bound,
+    };
   return { kind: "none", rejected };
 }
 
@@ -757,6 +744,22 @@ export function createSwitchboardDocuments(
       );
     },
 
+    bindWorkspace(appDriveId, workspaceId) {
+      return BillingIndex.bindWorkspace(
+        deps.relationalDb,
+        appDriveId,
+        workspaceId,
+      );
+    },
+
+    anchoredBy(workspaceId, did) {
+      return BillingIndex.anchoredBy(deps.relationalDb, workspaceId, did);
+    },
+
+    bootstrapsOf(workspaceId) {
+      return BillingIndex.bootstrapsOf(deps.relationalDb, workspaceId);
+    },
+
     async inspectWorkspace({ workspaceId: id, ledgerDriveId: ledgerId }) {
       const permissions = permissionsOrThrow();
       const read = deps.hostRead();
@@ -782,6 +785,9 @@ export function createSwitchboardDocuments(
         orAbsent(parentsOf(read, ledgerId)),
         grantCounts(permissions, [id, ledgerId]),
       ]);
+      if (document.state.document.isDeleted) {
+        return { readable: false, unsafe: "the workspace was deleted" };
+      }
       // The index only follows billing/workspace documents, so a deleted
       // ledger never leaves the candidate list: permanent, not a lag.
       if (ledger === ABSENT || ledger.state.document.isDeleted) {

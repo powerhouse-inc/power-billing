@@ -1,6 +1,6 @@
 # 0011. A dedicated billing key anchors each organization's workspace
 
-Status: accepted
+Status: accepted; amended by [0019](0019-rotated-billing-keys-and-re-anchoring.md)
 Date: 2026-12-15
 
 ## Context

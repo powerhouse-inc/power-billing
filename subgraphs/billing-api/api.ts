@@ -35,6 +35,7 @@ import {
   type BillingDocuments,
   type BillingRequest,
   type WorkspaceAction,
+  type WorkspaceLookup,
   type WorkspaceRef,
   type WorkspaceState,
 } from "./documents.js";
@@ -743,9 +744,10 @@ export function createBillingApi(
   }
 
   /**
-   * `action` signed with K for `documentId` (design 07 A12). Only BOOTSTRAP
-   * and RETIRE_WORKSPACE, and only for a workspace this process created or
-   * the lookup accepted; never for an id taken from input.
+   * `action` signed with K for `documentId` (design 07 A12). Only BOOTSTRAP,
+   * RETIRE_WORKSPACE and REANCHOR_WORKSPACE (ADR 0019), and only for a
+   * workspace this process created or the lookup accepted; never for an id
+   * taken from input.
    */
   async function signWithK<A extends WorkspaceAction>(
     action: A,
@@ -771,14 +773,14 @@ export function createBillingApi(
    */
   async function retireDuplicate(
     duplicate: WorkspaceRef,
-    winner: WorkspaceRef,
+    winnerId: string,
     actor: string,
     request: BillingRequest,
   ): Promise<boolean> {
     try {
       const action = await signWithK(
         BillingWorkspace.actions.retireWorkspace({
-          reason: `Duplicate bootstrap; superseded by ${winner.workspaceId}.`,
+          reason: `Duplicate bootstrap; superseded by ${winnerId}.`,
           actor,
           at: now().toISOString(),
         }),
@@ -821,7 +823,7 @@ export function createBillingApi(
     switch (lookup.kind) {
       case "found": {
         const winner = lookup.workspace;
-        // Another replica's earlier workspace won over ours (07c review M3).
+        // Another replica won the binding race (07c review M3).
         // The duplicate is ignored here; only a mutation retires it, and the
         // entry moves to the winner once it has (07c SM2).
         if (
@@ -830,7 +832,12 @@ export function createBillingApi(
           createdHere.has(cached.ref.workspaceId) &&
           !(
             caller.canWrite &&
-            (await retireDuplicate(cached.ref, winner, caller.address, request))
+            (await retireDuplicate(
+              cached.ref,
+              winner.workspaceId,
+              caller.address,
+              request,
+            ))
           )
         ) {
           return { ref: winner, fromCache: false };
@@ -839,38 +846,45 @@ export function createBillingApi(
         return { ref: winner, fromCache: false };
       }
       case "none":
-        // Once the index has refused the entry, or the lag window is over
-        // and the index still doesn't list it, drop it.
-        if (
-          cached &&
-          lagging &&
-          !lookup.rejected.includes(cached.ref.workspaceId)
-        ) {
-          return { ref: cached.ref, fromCache: true };
-        }
         knownWorkspaces.delete(appDriveId);
         return null;
       case "unavailable": {
-        if (lookup.reason === "SIGNER_MISSING") {
-          fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
+        if (
+          cached &&
+          lagging &&
+          (lookup.reason === "INDEX_NOT_READY" ||
+            (lookup.reason === "INDEX_CATCHING_UP" &&
+              lookup.missingBindingTarget === cached.ref.workspaceId))
+        ) {
+          return { ref: cached.ref, fromCache: true };
         }
-        if (lookup.reason === "WORKSPACE_UNSAFE") {
-          options.onUnexpected?.(
-            new Error(
-              `WORKSPACE_UNSAFE: workspace ${lookup.workspaceId} of drive ${appDriveId}: ${lookup.detail}.`,
-            ),
-          );
-          fail("UNAVAILABLE", workspaceUnsafe(lookup.detail));
-        }
-        if (lookup.reason === "INDEX_CATCHING_UP") {
-          fail(
-            "UNAVAILABLE",
-            "The billing workspace index is catching up. Try again shortly.",
-          );
-        }
-        if (cached && lagging) return { ref: cached.ref, fromCache: true };
+        failUnlessNotReady(lookup, appDriveId);
         fail("UNAVAILABLE", INDEX_NOT_READY);
       }
+    }
+  }
+
+  /** Fails for every unavailable lookup but INDEX_NOT_READY, which callers decide. */
+  function failUnlessNotReady(
+    lookup: Extract<WorkspaceLookup, { kind: "unavailable" }>,
+    appDriveId: string,
+  ): void {
+    if (lookup.reason === "SIGNER_MISSING") {
+      fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
+    }
+    if (lookup.reason === "WORKSPACE_UNSAFE") {
+      options.onUnexpected?.(
+        new Error(
+          `WORKSPACE_UNSAFE: workspace ${lookup.workspaceId} of drive ${appDriveId}: ${lookup.detail}.`,
+        ),
+      );
+      fail("UNAVAILABLE", workspaceUnsafe(lookup.detail));
+    }
+    if (lookup.reason === "INDEX_CATCHING_UP") {
+      fail(
+        "UNAVAILABLE",
+        "The billing workspace index is catching up. Try again shortly.",
+      );
     }
   }
 
@@ -911,7 +925,7 @@ export function createBillingApi(
       ) {
         knownWorkspaces.delete(appDriveId);
       }
-      return null;
+      fail("UNAVAILABLE", "Billing cannot verify the bound workspace.");
     }
     if (fromCache) {
       const evidence = await documents.inspectWorkspace(ref);
@@ -980,6 +994,8 @@ export function createBillingApi(
     switch (command.type) {
       case "bootstrap":
         return bootstrap(caller, command, request);
+      case "reanchorWorkspace":
+        return reanchorWorkspace(caller, command, request);
       case "saveDirectory":
         return withDriveLock(caller.driveId, () =>
           saveDirectory(caller, command.directory, request),
@@ -1175,7 +1191,7 @@ export function createBillingApi(
       });
       // Refuse bad input before anything exists (07c review L2).
       dryRunBootstrap(bootstrapInput(caller.driveId));
-      const { managed } = await granter();
+      await granter();
 
       const existing = await loadWorkspace(caller, request);
       if (existing) {
@@ -1203,45 +1219,35 @@ export function createBillingApi(
         request,
       );
       assertActionsApplied(outcomes, 1);
-      // Cached before the post-check, so a failure there can't lead a retry
-      // into a second workspace during processor lag (07c review M2).
+      // Never publish a process-local winner. The shared unique insert
+      // arbitrates even when neither BOOTSTRAP has reached the processor.
+      const winnerId = await documents.bindWorkspace(
+        caller.driveId,
+        created.workspaceId,
+      );
+      createdHere.add(created.workspaceId);
+      if (winnerId !== created.workspaceId) {
+        // A failed retirement is retried on a mutation, never served via cache.
+        if (
+          !(await retireDuplicate(created, winnerId, caller.address, request))
+        ) {
+          knownWorkspaces.set(caller.driveId, { ref: created, graceUntil: 0 });
+        }
+        fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
+      }
       knownWorkspaces.set(caller.driveId, {
         ref: created,
         graceUntil: now().getTime() + lagWindowMs,
       });
-      createdHere.add(created.workspaceId);
-
-      // A concurrent bootstrap on another replica: the earliest workspace
-      // wins and ours retires (design D2).
-      let indexed;
-      try {
-        indexed = await documents.findWorkspace(caller.driveId, managed);
-      } catch (error) {
-        options.onUnexpected?.(error);
-      }
-      if (
-        indexed?.kind === "found" &&
-        indexed.workspace.workspaceId !== created.workspaceId
-      ) {
-        // On failure the entry stays, so the next mutation retries (SM2).
-        if (
-          await retireDuplicate(
-            created,
-            indexed.workspace,
-            caller.address,
-            request,
-          )
-        ) {
-          knownWorkspaces.set(caller.driveId, {
-            ref: indexed.workspace,
-            graceUntil: 0,
-          });
-        }
-        fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
-      }
-      // Resolve the trusted winner even during index lag. Never grant from
-      // the proposed administrator or a losing bootstrap.
-      const loaded = await loadWorkspace(caller, request);
+      // Retry a failed read once after committing the binding. Never
+      // retry a negative verdict or the setup mutation itself.
+      const loaded = await loadWorkspace(caller, request).catch(
+        (error: unknown) => {
+          if (error instanceof BillingFailure) throw error;
+          options.onUnexpected?.(error);
+          return loadWorkspace(caller, request);
+        },
+      );
       if (!loaded) {
         fail("UNAVAILABLE", "Billing cannot verify the new workspace yet.");
       }
@@ -1249,8 +1255,8 @@ export function createBillingApi(
         fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
       }
       // 23b L2: while the index lags, `loaded` is this process's own entry,
-      // which cannot tell a losing bootstrap from the winner. Grant only
-      // once the index has chosen this workspace; otherwise the reader
+      // which has not passed the index checks yet. Grant only
+      // once the index confirms this workspace. Otherwise the reader
       // sweep grants the administrator from the winner.
       if (!loaded.fromCache) {
         await syncAfter(loaded.ref, [], request, caller.driveId);
@@ -1260,6 +1266,85 @@ export function createBillingApi(
           caller.driveId,
           loaded.state,
           viewerOf(caller, loaded.state),
+          caller.hostAdmin,
+        ),
+      };
+    });
+  }
+
+  /**
+   * ADR 0019: anchors the drive's organization to the current billing key K
+   * with a K-signed REANCHOR_WORKSPACE, so an earlier key can be dropped.
+   * Listed host operators only. Only the workspace the normal lookup trusts:
+   * no lookup bypasses an earlier key's cutoff, so an organization a key set
+   * up after its cutoff is never adopted (security review 31, M1). The
+   * operator confirms that workspace's id, after seeing who signed its
+   * BOOTSTRAP and at which ordinal; the name is a typo guard only (L4).
+   */
+  async function reanchorWorkspace(
+    caller: Caller,
+    command: Extract<Command, { type: "reanchorWorkspace" }>,
+    request: BillingRequest,
+  ): Promise<CommandOutput> {
+    if (!caller.hostAdmin) {
+      fail(
+        "FORBIDDEN",
+        "Only a listed Switchboard operator can re-anchor an organization.",
+      );
+    }
+    return withDriveLock(caller.driveId, async () => {
+      const { marker, managed } = await granter();
+      const lookup = await documents.findWorkspace(caller.driveId, managed);
+      if (lookup.kind === "unavailable") {
+        failUnlessNotReady(lookup, caller.driveId);
+        fail("UNAVAILABLE", INDEX_NOT_READY);
+      }
+      if (lookup.kind === "none") {
+        fail("INVALID_STATE", "Billing is not set up for this drive yet.");
+      }
+      const ref = lookup.workspace;
+      if (command.workspaceId !== ref.workspaceId) {
+        const signed = (await documents.bootstrapsOf(ref.workspaceId))
+          .map(
+            (row) =>
+              `${row.signerDid || "unverified"} at ordinal ${row.ordinal}`,
+          )
+          .join("; ");
+        fail(
+          "INVALID_INPUT",
+          `This drive is bound to workspace ${ref.workspaceId}. Recorded BOOTSTRAP attempts (including refusals): ${signed || "none"}. Verify the original workspace id independently before confirming. A signer and ordinal alone prove no setup.`,
+          "workspaceId",
+        );
+      }
+      const state = await documents.readWorkspace(ref.workspaceId, request);
+      // The lookup checked the document: live, this drive's, this ledger's.
+      if (state.organization?.name !== command.name) {
+        fail(
+          "INVALID_INPUT",
+          "Enter the organization's name exactly as Billing shows it.",
+          "name",
+        );
+      }
+      if (!(await documents.anchoredBy(ref.workspaceId, marker))) {
+        const action = await signWithK(
+          BillingWorkspace.actions.reanchorWorkspace({
+            appDriveId: caller.driveId,
+            ledgerDriveId: ref.ledgerDriveId,
+            actor: caller.address,
+            at: now().toISOString(),
+          }),
+          ref.workspaceId,
+        );
+        assertActionsApplied(
+          await documents.dispatchWorkspace(ref.workspaceId, [action], request),
+          1,
+        );
+      }
+      return {
+        workspace: workspaceView(
+          caller.driveId,
+          state,
+          viewerOf(caller, state),
           caller.hostAdmin,
         ),
       };

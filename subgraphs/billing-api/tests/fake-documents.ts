@@ -29,6 +29,7 @@ import { BillingWorkspace } from "../../../document-models/billing-workspace/ind
 import { Invoice } from "../../../document-models/invoice/index.js";
 import {
   BillingIndex,
+  type KeyRotation,
   type WorkspaceCandidates,
 } from "../../../processors/billing-index/index.js";
 import type { DB } from "../../../processors/billing-index/schema.js";
@@ -181,8 +182,13 @@ export type FakeBillingDocuments = BillingDocuments & {
   documentName(documentId: string): string | null;
   /** An invoice document's state, read directly. */
   invoiceState(documentId: string): InvoiceState | null;
-  /** The dids the index trusts; null means no billing key (SIGNER_MISSING). */
-  setTrustedDids(dids: string[] | null): Promise<void>;
+  /**
+   * The dids the index trusts, current key first; null means no billing key
+   * (SIGNER_MISSING). `rotation`: the operator's cutoffs (ADR 0019).
+   */
+  setTrustedDids(dids: string[] | null, rotation?: KeyRotation): Promise<void>;
+  /** The operation index's last ordinal, as an operator reads it. */
+  headOrdinal(): number;
   /** Feeds held-back operations to the index. */
   flushIndex(): Promise<void>;
   /** The index's raw answer for an app drive. */
@@ -304,11 +310,20 @@ export function createFakeBillingDocuments(
   // The real processor, in the test database. Rebuilt when the trusted dids change.
   let processor: Promise<BillingIndex> | undefined;
   let trusted: Promise<string[]> | undefined;
+  let rotation: KeyRotation = {};
   const trustedDids = () =>
     (trusted ??= testBillingSigner().then(({ did }) => [did]));
   async function buildIndex(dids: string[]): Promise<BillingIndex> {
     const store = await relationalDb.createNamespace<DB>(NAMESPACE);
-    const index = new BillingIndex(NAMESPACE, {}, store, "fake-drive", dids);
+    const index = new BillingIndex(
+      NAMESPACE,
+      {},
+      store,
+      "fake-drive",
+      dids,
+      undefined,
+      rotation,
+    );
     await index.initAndUpgrade();
     return index;
   }
@@ -474,7 +489,10 @@ export function createFakeBillingDocuments(
     return outcomes;
   }
 
-  async function findWorkspace(appDriveId: string) {
+  async function findWorkspace(
+    appDriveId: string,
+    _expectedSigners?: readonly string[],
+  ) {
     if (!fake.indexReady) {
       return {
         kind: "unavailable",
@@ -597,10 +615,15 @@ export function createFakeBillingDocuments(
       queryRequests.add(request);
     },
 
-    async setTrustedDids(dids) {
+    async setTrustedDids(dids, nextRotation = {}) {
+      rotation = nextRotation;
       trusted = Promise.resolve(dids ?? []);
       processor = trusted.then(buildIndex);
       await processor;
+    },
+
+    headOrdinal() {
+      return ordinal;
     },
 
     async flushIndex() {
@@ -614,6 +637,16 @@ export function createFakeBillingDocuments(
     },
 
     findWorkspace,
+    bindWorkspace: (drive, id) =>
+      BillingIndex.bindWorkspace(relationalDb, drive, id),
+    async anchoredBy(workspaceId, did) {
+      await index();
+      return BillingIndex.anchoredBy(relationalDb, workspaceId, did);
+    },
+    async bootstrapsOf(workspaceId) {
+      await index();
+      return BillingIndex.bootstrapsOf(relationalDb, workspaceId);
+    },
     inspectWorkspace({ workspaceId: id, ledgerDriveId }) {
       const record = hosts.get(id);
       const ledger = hosts.get(ledgerDriveId);
@@ -1023,6 +1056,7 @@ export function createFakeBillingDocuments(
           ledger_drive_id: row.ledgerDriveId,
           bootstrapped_at: row.bootstrappedAt,
           signer_did: did,
+          configures: true,
           ordinal: row.ordinal ?? ++ordinal,
         })
         .execute();

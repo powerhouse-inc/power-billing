@@ -542,6 +542,7 @@ const TYPES = [
   "requestPolicyOff",
   "confirmPolicyOff",
   "cancelPolicyOff",
+  "reanchorWorkspace",
 ] as const satisfies readonly Command["type"][];
 
 function flag(value: unknown, field: string): boolean {
@@ -735,5 +736,14 @@ export function parseCommand(value: unknown): Command {
     case "confirmPolicyOff":
     case "cancelPolicyOff":
       return { type, requestId: id(input.requestId, "requestId") };
+    case "reanchorWorkspace":
+      return {
+        type,
+        name: text(input.name, "name", { max: LIMITS.name }),
+        workspaceId:
+          input.workspaceId === undefined || input.workspaceId === null
+            ? null
+            : id(input.workspaceId, "workspaceId", 255),
+      };
   }
 }

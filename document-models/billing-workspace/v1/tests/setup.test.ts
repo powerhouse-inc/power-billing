@@ -180,3 +180,59 @@ describe("Billing Workspace setup: retire", () => {
     expectRefused(apply(retired, bootstrap()), "ALREADY_CONFIGURED");
   });
 });
+
+describe("Billing Workspace setup: reanchorWorkspace (ADR 0019)", () => {
+  const reanchor = (
+    overrides: { appDriveId?: string; ledgerDriveId?: string } = {},
+    minutes = 2,
+  ) =>
+    actions.reanchorWorkspace({
+      appDriveId: overrides.appDriveId ?? APP_DRIVE,
+      ledgerDriveId: overrides.ledgerDriveId ?? LEDGER_DRIVE,
+      actor: OPERATOR,
+      at: at(minutes),
+    });
+
+  it("applies to a live workspace naming its own app drive and ledger, and changes no state", () => {
+    const before = bootstrapped();
+    const document = apply(before, reanchor());
+    expectApplied(document);
+    expect(document.state.global).toStrictEqual(before.state.global);
+  });
+
+  it("applies again: a repeat changes nothing", () => {
+    const once = apply(bootstrapped(), reanchor());
+    const twice = apply(once, reanchor({}, 3));
+    expectApplied(twice);
+    expect(twice.state.global).toStrictEqual(once.state.global);
+  });
+
+  it("refuses a workspace that was never bootstrapped", () => {
+    expectRefused(apply(utils.createDocument(), reanchor()), "INVALID_STATE");
+  });
+
+  it("refuses a retired workspace", () => {
+    const retired = apply(
+      bootstrapped(),
+      actions.retireWorkspace({
+        reason: "duplicate",
+        actor: OPERATOR,
+        at: at(1),
+      }),
+    );
+    expectRefused(apply(retired, reanchor()), "INVALID_STATE");
+  });
+
+  it("refuses another app drive or ledger, so the signed input always names this workspace's own", () => {
+    expectRefused(
+      apply(bootstrapped(), reanchor({ appDriveId: "other-app-drive" })),
+      "INVALID_INPUT",
+      "appDriveId",
+    );
+    expectRefused(
+      apply(bootstrapped(), reanchor({ ledgerDriveId: "other-ledger" })),
+      "INVALID_INPUT",
+      "ledgerDriveId",
+    );
+  });
+});

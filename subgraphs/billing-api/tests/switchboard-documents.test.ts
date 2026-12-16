@@ -391,6 +391,7 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
     });
     entry.operation.action = action;
     await index.onOperations([entry]);
+    await BillingIndex.bindWorkspace(db, APP_DRIVE, "ws-1");
     const workspace = BillingWorkspace.reducer(
       BillingWorkspace.utils.createDocument(),
       action,
@@ -424,6 +425,12 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
       kind: "found",
       workspace: { workspaceId: "ws-1", ledgerDriveId: "ledger-1" },
     });
+    // ADR 0019: the re-anchor check reads the same index.
+    expect(await port.anchoredBy("ws-1", k.did)).toBe(true);
+    expect(await port.anchoredBy("ws-1", "did:key:previous")).toBe(false);
+    const bootstraps = await port.bootstrapsOf("ws-1");
+    expect(bootstraps.map((row) => row.signerDid)).toEqual([k.did]);
+    expect(Number.isSafeInteger(bootstraps[0].ordinal)).toBe(true);
     expect(calls).toEqual(
       expect.arrayContaining([
         "host.get(ws-1)",
@@ -444,9 +451,9 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
       parents,
       grants: new Map([["ws-1", new Map([[ADMIN, "READ"]])]]),
     });
-    expect(await granted.port.findWorkspace(APP_DRIVE)).toEqual({
-      kind: "none",
-      rejected: ["ws-1"],
+    expect(await granted.port.findWorkspace(APP_DRIVE)).toMatchObject({
+      kind: "unavailable",
+      reason: "WORKSPACE_UNSAFE",
     });
     const operation = adapter({
       documents,
@@ -455,9 +462,9 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
         ["ledger-1", new Map([["ADD_FILE", new Set([ADMIN])]])],
       ]),
     });
-    expect(await operation.port.findWorkspace(APP_DRIVE)).toEqual({
-      kind: "none",
-      rejected: ["ws-1"],
+    expect(await operation.port.findWorkspace(APP_DRIVE)).toMatchObject({
+      kind: "unavailable",
+      reason: "WORKSPACE_UNSAFE",
     });
   });
 
@@ -468,9 +475,9 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
       parents: new Map([["ws-1", ["ledger-1"]]]),
       protection: new Map([["ws-1", { protected: true, ownerAddress: ADMIN }]]),
     });
-    expect(await owned.port.findWorkspace(APP_DRIVE)).toEqual({
-      kind: "none",
-      rejected: ["ws-1"],
+    expect(await owned.port.findWorkspace(APP_DRIVE)).toMatchObject({
+      kind: "unavailable",
+      reason: "WORKSPACE_UNSAFE",
     });
     const nested = adapter({
       documents,
@@ -479,9 +486,9 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
         ["ledger-1", ["member-drive"]],
       ]),
     });
-    expect(await nested.port.findWorkspace(APP_DRIVE)).toEqual({
-      kind: "none",
-      rejected: ["ws-1"],
+    expect(await nested.port.findWorkspace(APP_DRIVE)).toMatchObject({
+      kind: "unavailable",
+      reason: "WORKSPACE_UNSAFE",
     });
   });
 
@@ -514,6 +521,19 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
       });
     }
     const variants: [string, (documents: Map<string, PHDocument>) => void][] = [
+      [
+        "the workspace was deleted",
+        (d) => {
+          const ws = d.get("ws-1")!;
+          d.set("ws-1", {
+            ...ws,
+            state: {
+              ...ws.state,
+              document: { ...ws.state.document, isDeleted: true },
+            },
+          });
+        },
+      ],
       ["the ledger drive no longer exists", (d) => d.delete("ledger-1")],
       [
         "the ledger drive no longer exists",

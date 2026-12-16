@@ -20,4 +20,5 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0016. A contributor keeps one private profile in the private workspace](0016-my-profile-in-the-private-workspace.md)
 - [0017. Payment operators keep read access to the invoices they paid](0017-payment-operators-keep-what-they-paid.md)
 - [0018. The background sweep repairs interrupted steps in idle organizations](0018-repairing-idle-organizations.md)
+- [0019. A rotated billing key keeps old organizations but never starts new ones](0019-rotated-billing-keys-and-re-anchoring.md)
 - [0020. Files in private drafts stay private until the contributor submits them](0020-files-in-private-drafts.md)

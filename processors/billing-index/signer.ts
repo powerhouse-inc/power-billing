@@ -1,8 +1,9 @@
 /**
  * The billing signing key K (design 07 A12): a Renown did:key keypair that
  * only billing-api signs with, separate from the Switchboard host key.
- * billing-api signs BOOTSTRAP and RETIRE_WORKSPACE with it; BillingIndex
- * trusts only operations signed by it.
+ * billing-api signs BOOTSTRAP, RETIRE_WORKSPACE and REANCHOR_WORKSPACE with
+ * it; BillingIndex trusts only operations signed by it, and by earlier keys
+ * up to their cutoff (ADR 0019).
  *
  * Server only. Never import this file from Connect, editors or a browser
  * bundle: it reads the key from the environment or the file system.
@@ -25,13 +26,25 @@ import {
 } from "document-model";
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
+import type { KeyRotation } from "./processor.js";
 
 /** JSON key pair; it wins over the key file. */
 export const BILLING_SIGNER_ENV = "BILLING_SIGNER_PRIVATE_KEY";
 /** Key file path, relative to the working directory. */
 export const BILLING_SIGNER_PATH_ENV = "BILLING_SIGNER_KEYPAIR";
-/** Comma-separated dids of earlier billing keys, still trusted by the index. */
+/**
+ * Comma-separated earlier billing keys, each `did@<cutoff>`: the last
+ * operation-index ordinal stored before that key stopped being current, as
+ * the operator read it at rotation time (ADR 0019). The index trusts a key
+ * only for what it anchored at or before its cutoff; a key listed without a
+ * valid cutoff anchors nothing.
+ */
 export const BILLING_SIGNER_PREVIOUS_ENV = "BILLING_SIGNER_PREVIOUS_DIDS";
+/**
+ * `did@<from>`: makes a rotated-out key current again, trusting what it
+ * signs after ordinal `from` only (ADR 0019). Its earlier cutoff stays.
+ */
+export const BILLING_SIGNER_REINSTATE_ENV = "BILLING_SIGNER_REINSTATE";
 export const DEFAULT_BILLING_SIGNER_PATH = ".billing/signer-keypair.json";
 const HOST_KEY_ENV = "PH_RENOWN_PRIVATE_KEY";
 const APP_NAME = "billing-api";
@@ -67,7 +80,36 @@ export type BillingSignerLoader = {
   load(options?: LoadOptions): Promise<BillingSigner>;
   /** K's did followed by BILLING_SIGNER_PREVIOUS_DIDS, without the host did. */
   trustedDids(options?: LoadOptions): Promise<string[]>;
+  /** The operator's cutoffs and reinstatement (ADR 0019); needs no key. */
+  keyRotation(): KeyRotation;
 };
+
+const DID_KEY = /^did:key:[A-Za-z0-9]{1,500}$/;
+const ORDINAL = /^\d{1,16}$/;
+
+/**
+ * One configured key: `did` or `did@<ordinal>`. `ordinal` is undefined when
+ * the suffix is missing or is not a whole number from 0 up to 2^53 - 1; null
+ * when the entry is not a did:key at all.
+ */
+function parseKeyEntry(
+  entry: string,
+): { did: string; ordinal: number | undefined } | null {
+  const text = entry.trim();
+  const at = text.indexOf("@");
+  const did = at === -1 ? text : text.slice(0, at);
+  if (!DID_KEY.test(did)) return null;
+  if (at === -1) return { did, ordinal: undefined };
+  const suffix = text.slice(at + 1);
+  const ordinal = Number(suffix);
+  return {
+    did,
+    ordinal:
+      ORDINAL.test(suffix) && Number.isSafeInteger(ordinal)
+        ? ordinal
+        : undefined,
+  };
+}
 
 /**
  * A loader over `process.env` and a working directory; memoizes K once
@@ -155,21 +197,50 @@ export function createBillingSignerLoader(
     return signer;
   }
 
+  /** BILLING_SIGNER_PREVIOUS_DIDS, entry by entry; entries that are no did:key dropped. */
+  function previousKeys() {
+    return (env[BILLING_SIGNER_PREVIOUS_ENV] ?? "")
+      .split(",")
+      .map(parseKeyEntry)
+      .filter((entry) => entry !== null);
+  }
+
   async function trustedDids(options: LoadOptions = {}): Promise<string[]> {
     const { did } = await load(options);
-    const previous = (env[BILLING_SIGNER_PREVIOUS_ENV] ?? "")
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter(
-        (entry) =>
-          entry.startsWith("did:key:") &&
-          entry !== did &&
-          entry !== options.hostDid,
-      );
+    const previous = previousKeys()
+      .map((entry) => entry.did)
+      .filter((entry) => entry !== did && entry !== options.hostDid);
     return [did, ...new Set(previous)];
   }
 
-  return { load, trustedDids };
+  function keyRotation(): KeyRotation {
+    // A did listed twice keeps the lower cutoff; listed once without a
+    // valid one, it has none, so it anchors nothing (fails closed).
+    const cutoffs = new Map<string, number | undefined>();
+    for (const { did, ordinal } of previousKeys()) {
+      const known = cutoffs.has(did) ? cutoffs.get(did) : ordinal;
+      cutoffs.set(
+        did,
+        known === undefined || ordinal === undefined
+          ? undefined
+          : Math.min(known, ordinal),
+      );
+    }
+    const rotation: KeyRotation = {
+      cutoffs: Object.fromEntries(
+        [...cutoffs].filter(
+          (entry): entry is [string, number] => entry[1] !== undefined,
+        ),
+      ),
+    };
+    const reinstate = parseKeyEntry(env[BILLING_SIGNER_REINSTATE_ENV] ?? "");
+    if (reinstate?.ordinal !== undefined) {
+      rotation.reinstate = { did: reinstate.did, from: reinstate.ordinal };
+    }
+    return rotation;
+  }
+
+  return { load, trustedDids, keyRotation };
 }
 
 function missing(): never {
@@ -228,4 +299,13 @@ export function loadBillingSigner(
 /** The dids BillingIndex trusts: K, then BILLING_SIGNER_PREVIOUS_DIDS. */
 export function trustedBillingDids(options?: LoadOptions): Promise<string[]> {
   return defaultLoader().trustedDids(options);
+}
+
+/**
+ * The operator's key rotation record for this process (ADR 0019): each
+ * earlier key's cutoff from BILLING_SIGNER_PREVIOUS_DIDS, and
+ * BILLING_SIGNER_REINSTATE. Read afresh on each call; needs no key.
+ */
+export function billingKeyRotation(): KeyRotation {
+  return defaultLoader().keyRotation();
 }
