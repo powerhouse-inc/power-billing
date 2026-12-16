@@ -20,6 +20,14 @@ describe("billing drive icon", () => {
     expect(BILLING_ICON_SVG).toBe(onDisk);
   });
 
+  it("is the same icon the design system ships", () => {
+    const read = (path: string) =>
+      readFileSync(new URL(path, import.meta.url), "utf8");
+    expect(read("../../../design-system/app-icon.svg")).toBe(
+      read("../../../hosts/connect/branding/billing-icon.svg"),
+    );
+  });
+
   it("equals the data URI the Switchboard host gives its drive", () => {
     const declared = host.reactor.drives[0];
     expect(BILLING_DRIVE_ICON).toBe(declared.icon);
