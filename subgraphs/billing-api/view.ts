@@ -126,6 +126,23 @@ export function readablePrevious(
   return previous && canView(viewer, records, previous) ? previous : null;
 }
 
+/**
+ * The version that replaced `s`, when it is published and this viewer may
+ * read it: the same check as `readablePrevious`, the other way along the
+ * chain (07k review H1). A reviewer who returned `s` loses the link once
+ * another reviewer decided the correction.
+ */
+export function readableReplacement(
+  viewer: Viewer,
+  records: readonly SubmissionRecord[],
+  s: SubmissionRecord,
+): SubmissionRecord | null {
+  const replacement = findRecord(records, s.replacedBy);
+  return replacement && canView(viewer, records, replacement)
+    ? replacement
+    : null;
+}
+
 /** True when the approver-payer separation (ADR 0002) bars this viewer from paying. */
 const approvedByViewer = (viewer: Viewer, s: SubmissionRecord) =>
   viewer.separateApproverAndPayer === true &&
@@ -228,9 +245,10 @@ export function summary(
   ws: WorkspaceState,
   s: SubmissionRecord,
 ): SubmissionSummary {
-  const replacement = findRecord(ws.submissions, s.replacedBy);
-  // What comes from the version this corrects is shown only to its readers;
-  // to anyone else a correction looks like it replaces nothing.
+  // Each end of a correction chain is shown only to that version's readers;
+  // to anyone else a version looks like it replaces, or was replaced by,
+  // nothing. canView admits only published records.
+  const replacement = readableReplacement(viewer, ws.submissions, s);
   const previous = readablePrevious(viewer, ws.submissions, s);
   const returned = previous?.rejection ?? null;
   return {
@@ -254,7 +272,7 @@ export function summary(
       : null,
     replaces: previous?.id ?? null,
     // A correction still being published is not shown yet.
-    replacedBy: replacement && published(replacement) ? replacement.id : null,
+    replacedBy: replacement?.id ?? null,
     can: actions(viewer, s),
     problemActions: problemActions(viewer, s),
     round: s.round,

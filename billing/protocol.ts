@@ -2,12 +2,27 @@
  * Billing API wire contract, shared by the Connect Drive App (client) and the
  * `billing-api` subgraph (server). Stable: additive changes only.
  *
- * Transport: two GraphQL root fields on the organization Switchboard. Both
- * return a JSON string (encode inputs with `JSON.stringify`, decode results
- * with `JSON.parse`). Every result is a `BillingResult<T>`.
+ * Transport (ticket 13): typed GraphQL on the organization Switchboard's
+ * `billing-api` subgraph. The TypeScript types below are the source of truth;
+ * the subgraph declares the same types with `ph` builders
+ * (subgraphs/billing-api/schema.ts, all named `BillingApi*`), and a test keeps
+ * the two from drifting.
  *
- *   query    billingWorkspace(driveId: String!): String!              -> BillingResult<Workspace>
- *   mutation billingCommand(driveId: String!, command: String!): String! -> BillingResult<CommandOutput>
+ *   query    billingWorkspace(driveId: String!): BillingApiWorkspace!                 -> Workspace
+ *   mutation billing<Command>(driveId: String!, input: BillingApi<Command>Input!):
+ *              BillingApiCommandOutput!                                                -> CommandOutput
+ *
+ * One mutation per command: `billingSubmit`, `billingSaveDirectory`, ... (see
+ * `billingCommandField`); its input is the command without `type`. Use
+ * `BILLING_WORKSPACE_QUERY`, `billingCommandRequest` and
+ * `readBillingResponse`, which select every field and turn the GraphQL
+ * response back into a `BillingResult<T>`.
+ *
+ * A failure is a GraphQL error with `extensions.code` set to a
+ * `BillingErrorCode` (and `extensions.field` for INVALID_INPUT). FORBIDDEN and
+ * UNAUTHENTICATED are Switchboard's `ForbiddenError` and
+ * `AuthenticationRequiredError`, whose messages start with a fixed
+ * "Forbidden: ..." prefix that `readBillingResponse` removes.
  *
  * The server never trusts identity or role data from the client: the caller is
  * the authenticated Renown address on the request; roles come from the
@@ -24,15 +39,347 @@ import type {
 export const BILLING_PROTOCOL_VERSION = 1 as const;
 
 // ---------------------------------------------------------------------------
-// GraphQL documents
+// GraphQL documents (every field of every type; tests/schema.test.ts checks)
 // ---------------------------------------------------------------------------
 
-export const BILLING_WORKSPACE_QUERY = /* GraphQL */ `
-  query BillingWorkspace($driveId: String!) {
-    billingWorkspace(driveId: $driveId)
+const SUMMARY_FIELDS = `
+  id
+  contributor { address name }
+  invoiceNo
+  issuerName
+  currency
+  total
+  status
+  submittedAt
+  updatedAt
+  payAfter
+  rejection { reason final }
+  replaces
+  replacedBy
+  can
+  problemActions
+  round
+  changeNote
+  chainStartedAt
+  returned { reason byYou }
+  closureReason
+`;
+
+const POSTAL_ADDRESS_FIELDS = `streetAddress extendedAddress city postalCode country stateProvince`;
+const BANK_FIELDS = `name address { ${POSTAL_ADDRESS_FIELDS} } ABA BIC SWIFT accountNum accountType beneficiary memo`;
+const LEGAL_ENTITY_FIELDS = `
+  id { taxId corpRegId }
+  name
+  address { ${POSTAL_ADDRESS_FIELDS} }
+  contactInfo { tel email }
+  country
+  paymentRouting {
+    bank { ${BANK_FIELDS} intermediaryBank { ${BANK_FIELDS} } }
+    wallet { rpc chainName chainId address }
+  }
+`;
+const TAG_FIELDS = `dimension value label`;
+const LINE_ITEM_FIELDS = `
+  id description taxPercent quantity currency
+  unitPriceTaxExcl unitPriceTaxIncl totalPriceTaxExcl totalPriceTaxIncl
+  lineItemTag { ${TAG_FIELDS} }
+  receipts
+`;
+const EVIDENCE_FIELDS = `ref kind lineItemId label`;
+const FIELD_CHANGE_FIELDS = `field before after`;
+
+const DETAIL_FIELDS = `
+  ${SUMMARY_FIELDS}
+  documentId
+  previous { submissionId documentId }
+  changes {
+    fields { ${FIELD_CHANGE_FIELDS} }
+    lineItems {
+      added { ${LINE_ITEM_FIELDS} }
+      removed { ${LINE_ITEM_FIELDS} }
+      changed { id description fields { ${FIELD_CHANGE_FIELDS} } }
+    }
+    total { before after currency }
+    evidence { added { ${EVIDENCE_FIELDS} } removed { ${EVIDENCE_FIELDS} } }
+  }
+  invoice {
+    invoiceNo dateIssued dateDue dateDelivered
+    issuer { ${LEGAL_ENTITY_FIELDS} }
+    payer { ${LEGAL_ENTITY_FIELDS} }
+    currency
+    lineItems { ${LINE_ITEM_FIELDS} }
+    invoiceTags { ${TAG_FIELDS} }
+    baseInvoice timeTrackingReport totalPriceTaxExcl totalPriceTaxIncl
+  }
+  evidence { ${EVIDENCE_FIELDS} }
+  payments { id processorRef paymentDate txnRef confirmed issue amount }
+  history { at actor actorName action detail status kind final }
+`;
+
+const MEMBER_FIELDS = `address name roles`;
+const HISTORY_PAGE_FIELDS = `
+  entries {
+    id at actor actorName
+    changes {
+      ... on BillingApiOrganizationCreated { kind name }
+      ... on BillingApiOrganizationRenamed { kind before after }
+      ... on BillingApiActivated { kind }
+      ... on BillingApiMemberAdded { kind member { ${MEMBER_FIELDS} } }
+      ... on BillingApiMemberRemoved { kind member { ${MEMBER_FIELDS} } }
+      ... on BillingApiMemberRenamed { kind address before after }
+      ... on BillingApiRolesChanged { kind address name added removed }
+      ... on BillingApiPolicyChanged { kind policy enabled }
+    }
+  }
+  nextBefore
+`;
+
+const WORKSPACE_FRAGMENTS = /* GraphQL */ `
+  fragment BillingApiSummaryFields on BillingApiSubmissionSummary {
+    ${SUMMARY_FIELDS}
+  }
+  fragment BillingApiWorkspaceFields on BillingApiWorkspace {
+    protocol
+    driveId
+    phase
+    me { address name roles canBootstrap former }
+    organization { name active }
+    directory { name members { ${MEMBER_FIELDS} } active revision }
+    mine { ...BillingApiSummaryFields }
+    review { ...BillingApiSummaryFields }
+    payments { ...BillingApiSummaryFields }
+    closedPayments { ...BillingApiSummaryFields }
+    decided { ...BillingApiSummaryFields }
+    serverTime
+    policies { separateApproverAndPayer adminRoleChangesNeedAnotherAdmin }
+    can
   }
 `;
 
+export const BILLING_WORKSPACE_QUERY = /* GraphQL */ `
+  query BillingWorkspace($driveId: String!) {
+    billingWorkspace(driveId: $driveId) {
+      ...BillingApiWorkspaceFields
+    }
+  }
+  ${WORKSPACE_FRAGMENTS}
+`;
+
+const COMMAND_OUTPUT_FRAGMENT = /* GraphQL */ `
+  fragment BillingApiCommandOutputFields on BillingApiCommandOutput {
+    workspace { ...BillingApiWorkspaceFields }
+    submission { ${DETAIL_FIELDS} }
+    duplicate
+    directoryHistory { ${HISTORY_PAGE_FIELDS} }
+  }
+  ${WORKSPACE_FRAGMENTS}
+`;
+
+const capitalize = (value: string) =>
+  value.charAt(0).toUpperCase() + value.slice(1);
+
+/** The mutation that runs command `type`: `billing` + `Type`, e.g. `billingSubmit`. */
+export function billingCommandField(type: CommandType): string {
+  return `billing${capitalize(type)}`;
+}
+
+/** The GraphQL input type of command `type`, e.g. `BillingApiSubmitInput`. */
+export function billingCommandInputType(type: CommandType): string {
+  return `BillingApi${capitalize(type)}Input`;
+}
+
+/** The mutation document for command `type`. */
+export function billingCommandMutation(type: CommandType): string {
+  const field = billingCommandField(type);
+  return /* GraphQL */ `
+  mutation ${capitalize(field)}($driveId: String!, $input: ${billingCommandInputType(type)}!) {
+    ${field}(driveId: $driveId, input: $input) { ...BillingApiCommandOutputFields }
+  }
+  ${COMMAND_OUTPUT_FRAGMENT}
+`;
+}
+
+/** Every command type, for clients and tests that walk them all. */
+export const COMMAND_TYPES = Object.keys({
+  bootstrap: true,
+  saveDirectory: true,
+  submit: true,
+  getSubmission: true,
+  accept: true,
+  reject: true,
+  schedulePayment: true,
+  recordPayment: true,
+  reportPaymentIssue: true,
+  confirmReceipt: true,
+  payAgain: true,
+  closePayment: true,
+  setPolicies: true,
+  directoryHistory: true,
+} satisfies Record<CommandType, true>) as CommandType[];
+
+export type BillingRequestBody = {
+  query: string;
+  variables: Record<string, unknown>;
+};
+
+/** The request body for `billingWorkspace`; read the answer with `readBillingResponse(body, "billingWorkspace")`. */
+export function billingWorkspaceRequest(driveId: string): BillingRequestBody {
+  return { query: BILLING_WORKSPACE_QUERY, variables: { driveId } };
+}
+
+/**
+ * The fields of each command's GraphQL input type, nested: `true` for a
+ * scalar, enum or list of them, an object for an input object (or a list of
+ * them). GraphQL refuses a field its input type does not declare, so a
+ * request carries only these; tests/schema.test.ts checks them against the
+ * schema.
+ */
+export type InputShape = { readonly [field: string]: InputShape | true };
+
+const POSTAL_ADDRESS_INPUT = {
+  streetAddress: true,
+  extendedAddress: true,
+  city: true,
+  postalCode: true,
+  country: true,
+  stateProvince: true,
+} as const;
+const BANK_INPUT = {
+  name: true,
+  address: POSTAL_ADDRESS_INPUT,
+  ABA: true,
+  BIC: true,
+  SWIFT: true,
+  accountNum: true,
+  accountType: true,
+  beneficiary: true,
+  memo: true,
+} as const;
+const LEGAL_ENTITY_INPUT = {
+  id: { taxId: true, corpRegId: true },
+  name: true,
+  address: POSTAL_ADDRESS_INPUT,
+  contactInfo: { tel: true, email: true },
+  country: true,
+  paymentRouting: {
+    bank: { ...BANK_INPUT, intermediaryBank: BANK_INPUT },
+    wallet: { rpc: true, chainName: true, chainId: true, address: true },
+  },
+} as const;
+const TAG_INPUT = { dimension: true, value: true, label: true } as const;
+
+export const COMMAND_INPUT_SHAPES: Record<CommandType, InputShape> = {
+  bootstrap: { name: true, admin: { name: true, address: true } },
+  saveDirectory: {
+    directory: {
+      name: true,
+      members: { address: true, name: true, roles: true },
+      active: true,
+      revision: true,
+    },
+  },
+  submit: {
+    submissionKey: true,
+    invoice: {
+      invoiceNo: true,
+      dateIssued: true,
+      dateDue: true,
+      dateDelivered: true,
+      issuer: LEGAL_ENTITY_INPUT,
+      payer: LEGAL_ENTITY_INPUT,
+      currency: true,
+      lineItems: {
+        id: true,
+        description: true,
+        taxPercent: true,
+        quantity: true,
+        currency: true,
+        unitPriceTaxExcl: true,
+        unitPriceTaxIncl: true,
+        totalPriceTaxExcl: true,
+        totalPriceTaxIncl: true,
+        lineItemTag: TAG_INPUT,
+        receipts: true,
+      },
+      invoiceTags: TAG_INPUT,
+      baseInvoice: true,
+      timeTrackingReport: true,
+    },
+    evidence: { ref: true, kind: true, lineItemId: true, label: true },
+    replaces: true,
+    changeNote: true,
+  },
+  getSubmission: { submissionId: true },
+  accept: { submissionId: true, payAfter: true },
+  reject: { submissionId: true, reason: true, final: true },
+  schedulePayment: {
+    submissionId: true,
+    processorRef: true,
+    paymentDate: true,
+  },
+  recordPayment: {
+    submissionId: true,
+    paymentId: true,
+    txRef: true,
+    timestamp: true,
+  },
+  reportPaymentIssue: { submissionId: true, paymentId: true, issue: true },
+  confirmReceipt: { submissionId: true, paymentId: true, amount: true },
+  payAgain: { submissionId: true },
+  closePayment: { submissionId: true, reason: true },
+  setPolicies: {
+    revision: true,
+    policies: {
+      separateApproverAndPayer: true,
+      adminRoleChangesNeedAnotherAdmin: true,
+    },
+  },
+  directoryHistory: { before: true, limit: true },
+};
+
+/** `value` with only the fields `shape` declares (lists item by item). */
+export function projectInput(
+  value: unknown,
+  shape: InputShape | true,
+): unknown {
+  if (shape === true || typeof value !== "object" || value === null) {
+    return value;
+  }
+  if (Array.isArray(value))
+    return value.map((item) => projectInput(item, shape));
+  const out: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(shape)) {
+    const entry = (value as Record<string, unknown>)[key];
+    if (entry !== undefined) out[key] = projectInput(entry, field);
+  }
+  return out;
+}
+
+/**
+ * The request body for a command, and the response field to read it from
+ * with `readBillingResponse`. The input carries only the fields its GraphQL
+ * input type declares (`COMMAND_INPUT_SHAPES`); the server drops the rest
+ * of an invoice anyway.
+ */
+export function billingCommandRequest(
+  driveId: string,
+  command: Command,
+): BillingRequestBody & { field: string } {
+  const { type } = command;
+  return {
+    query: billingCommandMutation(type),
+    variables: {
+      driveId,
+      input: projectInput(command, COMMAND_INPUT_SHAPES[type]),
+    },
+    field: billingCommandField(type),
+  };
+}
+
+/**
+ * @deprecated Ticket 13 replaced the JSON-string `billingCommand` field with
+ * one typed mutation per command; use `billingCommandRequest`.
+ */
 export const BILLING_COMMAND_MUTATION = /* GraphQL */ `
   mutation BillingCommand($driveId: String!, $command: String!) {
     billingCommand(driveId: $driveId, command: $command)
@@ -463,7 +810,7 @@ export type SubmissionAction =
   | "confirmReceipt";
 
 // ---------------------------------------------------------------------------
-// Commands (billingCommand)
+// Commands (one billing<Command> mutation each)
 // ---------------------------------------------------------------------------
 
 export type Command =
@@ -641,6 +988,144 @@ export type BillingResult<T> =
   | { ok: true; data: T }
   | { ok: false; error: BillingError };
 
+/** Every `BillingErrorCode`, as sent in a GraphQL error's `extensions.code`. */
+export const BILLING_ERROR_CODES = Object.keys({
+  UNAUTHENTICATED: true,
+  FORBIDDEN: true,
+  NOT_FOUND: true,
+  INVALID_INPUT: true,
+  INVALID_STATE: true,
+  STALE_REVISION: true,
+  LAST_ADMIN: true,
+  SELF_ADMIN_CHANGE: true,
+  SETUP_INCOMPLETE: true,
+  NOT_ACTIVE: true,
+  ALREADY_CONFIGURED: true,
+  SELF_ACTION: true,
+  IDEMPOTENCY_CONFLICT: true,
+  DUPLICATE_INVOICE: true,
+  PAY_AFTER_NOT_REACHED: true,
+  UNAVAILABLE: true,
+  LIMIT_REACHED: true,
+  EVIDENCE_PENDING: true,
+} satisfies Record<BillingErrorCode, true>) as BillingErrorCode[];
+
+export function isBillingErrorCode(value: unknown): value is BillingErrorCode {
+  return (
+    typeof value === "string" &&
+    (BILLING_ERROR_CODES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * The fixed start of Switchboard's `ForbiddenError` and
+ * `AuthenticationRequiredError` messages (DRIVE_AUTH_ERROR_MESSAGES in
+ * @powerhousedao/reactor), followed by the billing message.
+ */
+const HOST_ERROR_PREFIXES = [
+  "Forbidden: insufficient permissions ",
+  "Forbidden: authentication required ",
+];
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/**
+ * One GraphQL error as a `BillingError`. An error without a billing code (a
+ * host or GraphQL validation failure) is `UNAVAILABLE`.
+ */
+export function billingErrorOf(error: unknown): BillingError {
+  const entry = isObject(error) ? error : {};
+  const extensions = isObject(entry.extensions) ? entry.extensions : {};
+  const raw = typeof entry.message === "string" ? entry.message.trim() : "";
+  if (!isBillingErrorCode(extensions.code)) {
+    return {
+      code: "UNAVAILABLE",
+      message: raw
+        ? `Billing API error: ${raw}`
+        : "The Billing API could not complete the request.",
+    };
+  }
+  const prefix = HOST_ERROR_PREFIXES.find((p) => raw.startsWith(p));
+  const message = (prefix ? raw.slice(prefix.length).trim() : raw) || raw;
+  return typeof extensions.field === "string"
+    ? { code: extensions.code, message, field: extensions.field }
+    : { code: extensions.code, message };
+}
+
+/**
+ * The fields the protocol declares optional but never null (`final?:
+ * boolean`). GraphQL sends null for an absent field; `readBillingResponse`
+ * leaves them out again. tests/schema.test.ts checks the list.
+ */
+export const ABSENT_WHEN_NULL = [
+  "former",
+  "closedPayments",
+  "decided",
+  "can",
+  "problemActions",
+  "round",
+  "chainStartedAt",
+  "kind",
+  "final",
+  "lineItemId",
+  "invoiceTags",
+  "submission",
+  "duplicate",
+  "directoryHistory",
+] as const;
+
+const absentWhenNull: ReadonlySet<string> = new Set(ABSENT_WHEN_NULL);
+
+function withoutAbsent(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutAbsent);
+  if (!isObject(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === null && absentWhenNull.has(key)) continue;
+    out[key] = withoutAbsent(entry);
+  }
+  return out;
+}
+
+/**
+ * A GraphQL response body (`{ data, errors }`) as a `BillingResult`: the
+ * first error, or the object under `field` (`billingWorkspace`, or the
+ * command's `billingCommandField`).
+ */
+export function readBillingResponse<T>(
+  body: unknown,
+  field: string,
+): BillingResult<T> {
+  if (!isObject(body)) {
+    return {
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "Unexpected response format from the Billing API.",
+      },
+    };
+  }
+  if (Array.isArray(body.errors) && body.errors.length > 0) {
+    return { ok: false, error: billingErrorOf(body.errors[0]) };
+  }
+  const value = isObject(body.data) ? body.data[field] : undefined;
+  if (!isObject(value)) {
+    return {
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "The Billing API returned no data.",
+      },
+    };
+  }
+  return { ok: true, data: withoutAbsent(value) as T };
+}
+
+/**
+ * @deprecated The JSON-string transport ended with ticket 13; use
+ * `readBillingResponse`.
+ */
 export function decodeBillingResult<T>(json: string): BillingResult<T> {
   try {
     const value: unknown = JSON.parse(json);
@@ -663,6 +1148,10 @@ export function decodeBillingResult<T>(json: string): BillingResult<T> {
   };
 }
 
+/**
+ * @deprecated The JSON-string transport ended with ticket 13; use
+ * `billingCommandRequest`.
+ */
 export function encodeBillingCommand(command: Command): string {
   return JSON.stringify(command);
 }

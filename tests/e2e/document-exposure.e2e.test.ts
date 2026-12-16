@@ -31,10 +31,9 @@ import { editStatus } from "@powerhousedao/invoice/document-models/invoice";
 import { DriveCollectionId } from "@powerhousedao/reactor";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-  BILLING_COMMAND_MUTATION,
   BILLING_WORKSPACE_QUERY,
-  decodeBillingResult,
-  encodeBillingCommand,
+  billingCommandRequest,
+  readBillingResponse,
   type BillingResult,
   type Command,
   type CommandOutput,
@@ -165,15 +164,14 @@ describe.skipIf(!enabled)(
     async function billingWorkspace(
       who: Who,
     ): Promise<BillingResult<Workspace>> {
-      const { status, body } = await gql<{ billingWorkspace?: string }>(
+      const { status, body } = await gql(
         billingEndpoint,
         S.tokens[who],
         BILLING_WORKSPACE_QUERY,
         { driveId: exposureDriveId },
       );
       expect(status, `${who} billingWorkspace HTTP`).toBe(200);
-      expect(body.errors, `${who} billingWorkspace errors`).toBeUndefined();
-      return decodeBillingResult<Workspace>(body.data?.billingWorkspace ?? "");
+      return readBillingResponse<Workspace>(body, "billingWorkspace");
     }
 
     async function ws(who: Who): Promise<Workspace> {
@@ -190,17 +188,18 @@ describe.skipIf(!enabled)(
       who: Who,
       cmd: Command,
     ): Promise<BillingResult<CommandOutput>> {
-      const { status, body } = await gql<{ billingCommand?: string }>(
+      const { query, variables, field } = billingCommandRequest(
+        exposureDriveId,
+        cmd,
+      );
+      const { status, body } = await gql(
         billingEndpoint,
         S.tokens[who],
-        BILLING_COMMAND_MUTATION,
-        { driveId: exposureDriveId, command: encodeBillingCommand(cmd) },
+        query,
+        variables,
       );
       expect(status, `${who} ${cmd.type} HTTP`).toBe(200);
-      expect(body.errors, `${who} ${cmd.type} errors`).toBeUndefined();
-      return decodeBillingResult<CommandOutput>(
-        body.data?.billingCommand ?? "",
-      );
+      return readBillingResponse<CommandOutput>(body, field);
     }
 
     async function ok(who: Who, cmd: Command): Promise<CommandOutput> {
@@ -414,6 +413,10 @@ describe.skipIf(!enabled)(
             currency: "USD",
             taxPercent: 0,
             unitPriceTaxExcl: 500,
+            unitPriceTaxIncl: 500,
+            totalPriceTaxExcl: 1,
+            lineItemTag: [],
+            receipts: [],
             totalPriceTaxIncl: 1,
           },
         ],

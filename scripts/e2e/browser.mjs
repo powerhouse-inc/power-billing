@@ -170,17 +170,16 @@ async function addDrive(page) {
 // ---------------------------------------------------------------------------
 
 const API = `${S.origin}/graphql/billing-api`;
+const { billingCommandRequest, billingWorkspaceRequest, readBillingResponse } =
+  await import(pathToFileURL(path.join(ROOT, "billing/protocol.ts")).href);
 async function api(who, command) {
-  const body = command
-    ? {
-        query:
-          "mutation($d:String!,$c:String!){billingCommand(driveId:$d,command:$c)}",
-        variables: { d: S.driveId, c: JSON.stringify(command) },
-      }
-    : {
-        query: "query($d:String!){billingWorkspace(driveId:$d)}",
-        variables: { d: S.driveId },
-      };
+  let body;
+  let field = "billingWorkspace";
+  if (command) {
+    ({ field, ...body } = billingCommandRequest(S.driveId, command));
+  } else {
+    body = billingWorkspaceRequest(S.driveId);
+  }
   const res = await fetch(API, {
     method: "POST",
     headers: {
@@ -189,8 +188,7 @@ async function api(who, command) {
     },
     body: JSON.stringify(body),
   });
-  const json = await res.json();
-  return JSON.parse(Object.values(json.data)[0]);
+  return readBillingResponse(await res.json(), field);
 }
 const log = (msg) => console.log(`[browser] ${msg}`);
 

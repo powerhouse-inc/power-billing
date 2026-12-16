@@ -1,39 +1,23 @@
 /**
- * Domain failures of the billing API. They are returned to the client as a
- * `BillingResult` with `ok: false`; anything else that throws is reported as
- * `UNAVAILABLE` without its message, so internals never leak.
+ * Domain failures of the billing API. A resolver throws them to the client
+ * as GraphQL errors whose `extensions.code` is the protocol's
+ * `BillingErrorCode` (06-subgraphs/02-define-the-schema.md, "Report
+ * errors"): FORBIDDEN and UNAUTHENTICATED as Switchboard's `ForbiddenError`
+ * and `AuthenticationRequiredError`, INVALID_INPUT with `extensions.field`.
+ * Anything else that throws is reported as `UNAVAILABLE` without its
+ * message, so internals never leak.
  */
-import type {
-  BillingError,
-  BillingErrorCode,
-  BillingResult,
+import {
+  AuthenticationRequiredError,
+  ForbiddenError,
+} from "@powerhousedao/reactor-api";
+import { GraphQLError } from "graphql";
+import {
+  isBillingErrorCode,
+  type BillingError,
+  type BillingErrorCode,
 } from "../../billing/protocol.js";
 import type { ActionOutcome } from "./documents.js";
-
-const BILLING_ERROR_CODES: ReadonlySet<string> = new Set<BillingErrorCode>([
-  "UNAUTHENTICATED",
-  "FORBIDDEN",
-  "NOT_FOUND",
-  "INVALID_INPUT",
-  "INVALID_STATE",
-  "STALE_REVISION",
-  "LAST_ADMIN",
-  "SELF_ADMIN_CHANGE",
-  "SETUP_INCOMPLETE",
-  "NOT_ACTIVE",
-  "ALREADY_CONFIGURED",
-  "SELF_ACTION",
-  "IDEMPOTENCY_CONFLICT",
-  "DUPLICATE_INVOICE",
-  "PAY_AFTER_NOT_REACHED",
-  "UNAVAILABLE",
-  "LIMIT_REACHED",
-  "EVIDENCE_PENDING",
-]);
-
-function isBillingErrorCode(value: string): value is BillingErrorCode {
-  return BILLING_ERROR_CODES.has(value);
-}
 
 const WORKSPACE_ERROR_PATTERN = /^([A-Z_]+)(?: \[([^\]]+)\])?: ([\s\S]*)$/;
 
@@ -96,6 +80,20 @@ export class BillingFailure extends Error {
     this.field = field;
   }
 
+  /** The error a resolver throws. */
+  toGraphQLError(): GraphQLError {
+    if (this.code === "FORBIDDEN") return new ForbiddenError(this.message);
+    if (this.code === "UNAUTHENTICATED") {
+      return new AuthenticationRequiredError(this.message);
+    }
+    return new GraphQLError(this.message, {
+      extensions:
+        this.field === undefined
+          ? { code: this.code }
+          : { code: this.code, field: this.field },
+    });
+  }
+
   toError(): BillingError {
     return this.field === undefined
       ? { code: this.code, message: this.message }
@@ -125,24 +123,22 @@ export function notFound(): never {
   );
 }
 
-export function toResult<T>(
+/**
+ * Runs a resolver's work; a `BillingFailure` becomes its GraphQL error, and
+ * anything else `UNAVAILABLE` after `onUnexpected` sees it.
+ */
+export async function asGraphQL<T>(
   run: () => Promise<T>,
   onUnexpected?: (error: unknown) => void,
-): Promise<BillingResult<T>> {
-  return run().then(
-    (data): BillingResult<T> => ({ ok: true, data }),
-    (error: unknown): BillingResult<T> => {
-      if (error instanceof BillingFailure) {
-        return { ok: false, error: error.toError() };
-      }
-      onUnexpected?.(error);
-      return {
-        ok: false,
-        error: {
-          code: "UNAVAILABLE",
-          message: "The billing service could not complete the request.",
-        },
-      };
-    },
-  );
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof BillingFailure) throw error.toGraphQLError();
+    onUnexpected?.(error);
+    throw new GraphQLError(
+      "The billing service could not complete the request.",
+      { extensions: { code: "UNAVAILABLE" satisfies BillingErrorCode } },
+    );
+  }
 }

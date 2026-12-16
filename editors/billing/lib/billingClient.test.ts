@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  BILLING_COMMAND_MUTATION,
   BILLING_PROTOCOL_VERSION,
   BILLING_WORKSPACE_QUERY,
-  encodeBillingCommand,
+  billingCommandMutation,
 } from "../../../billing/protocol.js";
 import type { Command, Workspace } from "../../../billing/protocol.js";
 import {
@@ -220,10 +219,11 @@ describe("BillingApiClient", () => {
       Promise.resolve(
         jsonResponse({
           data: {
-            billingWorkspace: JSON.stringify({
-              ok: true,
-              data: SAMPLE_WORKSPACE,
-            }),
+            // GraphQL sends null for a field the server left out.
+            billingWorkspace: {
+              ...SAMPLE_WORKSPACE,
+              me: { ...SAMPLE_WORKSPACE.me, former: null },
+            },
           },
         }),
       ),
@@ -253,7 +253,7 @@ describe("BillingApiClient", () => {
     expect(parsedBody.variables).toEqual({ driveId: "drive-org-1" });
   });
 
-  it("encodes commands with encodeBillingCommand and preserves structured domain errors", async () => {
+  it("sends each command to its own mutation and reads its domain error from extensions.code", async () => {
     const cmd: Command = {
       type: "accept",
       submissionId: "sub-99",
@@ -263,15 +263,14 @@ describe("BillingApiClient", () => {
     const fetchImpl = vi.fn<FetchLike>(() =>
       Promise.resolve(
         jsonResponse({
-          data: {
-            billingCommand: JSON.stringify({
-              ok: false,
-              error: {
-                code: "SELF_ACTION",
-                message: "You cannot accept your own invoice.",
-              },
-            }),
-          },
+          data: null,
+          errors: [
+            {
+              message: "You cannot accept your own invoice.",
+              path: ["billingAccept"],
+              extensions: { code: "SELF_ACTION" },
+            },
+          ],
         }),
       ),
     );
@@ -292,10 +291,143 @@ describe("BillingApiClient", () => {
     });
 
     const parsedBody = parseJsonBody(fetchImpl.mock.calls[0][1].body);
-    expect(parsedBody.query).toBe(BILLING_COMMAND_MUTATION);
+    expect(parsedBody.query).toBe(billingCommandMutation("accept"));
     expect(parsedBody.variables).toEqual({
       driveId: "drive-org-1",
-      command: encodeBillingCommand(cmd),
+      input: { submissionId: "sub-99", payAfter: "2026-12-20T00:00:00.000Z" },
+    });
+  });
+
+  it("reads a command's output under its mutation, and sends only declared input fields", async () => {
+    const fetchImpl = vi.fn<FetchLike>(() =>
+      Promise.resolve(
+        jsonResponse({
+          data: {
+            billingSubmit: {
+              workspace: SAMPLE_WORKSPACE,
+              submission: null,
+              duplicate: false,
+              directoryHistory: null,
+            },
+          },
+        }),
+      ),
+    );
+    const client = new BillingApiClient({
+      endpoint: "https://org.example/graphql/billing-api",
+      getToken: () => Promise.resolve("tok"),
+      fetchImpl,
+    });
+    const evidence = {
+      ref: "attachment://v1:" + "a".repeat(64),
+      kind: "baseInvoice" as const,
+      label: "Invoice.pdf",
+      // The app's evidence picker keeps its own flags on the object.
+      defaultSelected: true,
+    };
+    const result = await client.executeCommand("drive-org-1", {
+      type: "submit",
+      submissionKey: "sub-key",
+      invoice: {
+        invoiceNo: "INV-1",
+        issuer: { name: "Alice" },
+        payer: { name: "Acme" },
+        currency: "USD",
+        lineItems: [],
+        notes: "private",
+      } as unknown as Extract<Command, { type: "submit" }>["invoice"],
+      evidence: [evidence],
+      replaces: null,
+    });
+    // Absent fields read back as absent: submission and directoryHistory.
+    expect(result).toEqual({
+      ok: true,
+      data: { workspace: SAMPLE_WORKSPACE, duplicate: false },
+    });
+    const sent = parseJsonBody(fetchImpl.mock.calls[0][1].body);
+    expect(sent.query).toBe(billingCommandMutation("submit"));
+    expect(sent.variables).toEqual({
+      driveId: "drive-org-1",
+      input: {
+        submissionKey: "sub-key",
+        invoice: {
+          invoiceNo: "INV-1",
+          issuer: { name: "Alice" },
+          payer: { name: "Acme" },
+          currency: "USD",
+          lineItems: [],
+        },
+        evidence: [
+          { ref: evidence.ref, kind: "baseInvoice", label: "Invoice.pdf" },
+        ],
+        replaces: null,
+      },
+    });
+  });
+
+  it("keeps FORBIDDEN's billing message and INVALID_INPUT's field", async () => {
+    const answer = (error: unknown) =>
+      new BillingApiClient({
+        endpoint: "https://org.example/graphql/billing-api",
+        getToken: () => Promise.resolve("tok"),
+        fetchImpl: () =>
+          Promise.resolve(jsonResponse({ data: null, errors: [error] })),
+      }).executeCommand("drive-1", { type: "payAgain", submissionId: "s" });
+
+    expect(
+      await answer({
+        message:
+          "Forbidden: insufficient permissions Only an administrator can change access.",
+        extensions: { code: "FORBIDDEN" },
+      }),
+    ).toEqual({
+      ok: false,
+      error: {
+        code: "FORBIDDEN",
+        message: "Only an administrator can change access.",
+      },
+    });
+    expect(
+      await answer({
+        message: "Describe what the correction changed in one line.",
+        extensions: { code: "INVALID_INPUT", field: "changeNote" },
+      }),
+    ).toEqual({
+      ok: false,
+      error: {
+        code: "INVALID_INPUT",
+        message: "Describe what the correction changed in one line.",
+        field: "changeNote",
+      },
+    });
+  });
+
+  it("reads a GraphQL validation failure sent with HTTP 400 as UNAVAILABLE", async () => {
+    const client = new BillingApiClient({
+      endpoint: "https://org.example/graphql/billing-api",
+      getToken: () => Promise.resolve("tok"),
+      fetchImpl: () =>
+        Promise.resolve(
+          jsonResponse(
+            {
+              errors: [
+                {
+                  message: 'Variable "$input" got invalid value',
+                  extensions: { code: "BAD_USER_INPUT" },
+                },
+              ],
+            },
+            400,
+          ),
+        ),
+    });
+    const result = await client.fetchWorkspace("drive-1");
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: 'Billing API error: Variable "$input" got invalid value',
+      },
     });
   });
 
@@ -337,7 +469,7 @@ describe("BillingApiClient", () => {
     const res403 = await http403Client.fetchWorkspace("drive-1");
     expect(res403.ok).toBe(false);
     // L2: transport HTTP 403 (proxy/WAF) maps to UNAVAILABLE so cached data is preserved;
-    // domain FORBIDDEN comes back inside HTTP 200 BillingResult JSON.
+    // domain FORBIDDEN comes back as a GraphQL error with extensions.code.
     if (!res403.ok) expect(res403.error.code).toBe("UNAVAILABLE");
 
     const networkFailClient = new BillingApiClient({

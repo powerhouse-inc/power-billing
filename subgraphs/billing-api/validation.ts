@@ -580,16 +580,24 @@ function changeNote(value: unknown): string | null {
   return note;
 }
 
-/** Parsed command; payload validation of `submit` happens in the service. */
-export function parseCommand(json: string): Command {
-  if (typeof json !== "string" || json.length > LIMITS.commandBytes) {
-    invalid("command", "Command is missing or too large.");
-  }
-  let value: unknown;
+/** Its size as JSON, or Infinity when it is not JSON. */
+function jsonSize(value: unknown): number {
   try {
-    value = JSON.parse(json);
+    // JSON.stringify answers undefined (typed string) for undefined; reading
+    // its length then throws, which is the Infinity below.
+    return JSON.stringify(value).length;
   } catch {
-    invalid("command", "Command must be JSON.");
+    return Infinity;
+  }
+}
+
+/**
+ * Parsed command (`{ type, ...input }` of a `billing<Command>` mutation);
+ * payload validation of `submit` happens in the service.
+ */
+export function parseCommand(value: unknown): Command {
+  if (jsonSize(value) > LIMITS.commandBytes) {
+    invalid("command", "Command is missing or too large.");
   }
   const input = record(value, "command");
   if (!(TYPES as readonly unknown[]).includes(input.type)) {

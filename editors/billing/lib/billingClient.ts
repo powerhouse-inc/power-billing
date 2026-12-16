@@ -1,8 +1,8 @@
 import {
-  BILLING_COMMAND_MUTATION,
-  BILLING_WORKSPACE_QUERY,
-  decodeBillingResult,
-  encodeBillingCommand,
+  billingCommandRequest,
+  billingWorkspaceRequest,
+  readBillingResponse,
+  type BillingRequestBody,
 } from "../../../billing/protocol.js";
 import type {
   BillingError,
@@ -253,24 +253,6 @@ export interface BillingClientOptions {
   timeoutMs?: number;
 }
 
-interface GraphQLEnvelope<TData> {
-  data?: TData | null;
-  errors?: Array<{
-    message?: string;
-    extensions?: Record<string, unknown>;
-  }>;
-}
-
-function isObjectRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-function isGraphQLEnvelope<TData>(
-  value: unknown,
-): value is GraphQLEnvelope<TData> {
-  return isObjectRecord(value);
-}
-
 export class BillingApiClient {
   private readonly endpoint: string;
   private readonly getToken: TokenProvider;
@@ -294,34 +276,26 @@ export class BillingApiClient {
     driveId: string,
     signal?: AbortSignal,
   ): Promise<BillingResult<Workspace>> {
-    return this.request<Workspace, { billingWorkspace?: unknown }>(
-      BILLING_WORKSPACE_QUERY,
-      { driveId },
-      (data) => data.billingWorkspace,
+    return this.request<Workspace>(
+      billingWorkspaceRequest(driveId),
+      "billingWorkspace",
       signal,
     );
   }
 
+  /** Runs `command` as its own `billing<Command>` mutation (billing/protocol.ts). */
   async executeCommand(
     driveId: string,
     command: Command,
     signal?: AbortSignal,
   ): Promise<BillingResult<CommandOutput>> {
-    return this.request<CommandOutput, { billingCommand?: unknown }>(
-      BILLING_COMMAND_MUTATION,
-      {
-        driveId,
-        command: encodeBillingCommand(command),
-      },
-      (data) => data.billingCommand,
-      signal,
-    );
+    const { field, ...body } = billingCommandRequest(driveId, command);
+    return this.request<CommandOutput>(body, field, signal);
   }
 
-  private async request<TResult, TData extends Record<string, unknown>>(
-    query: string,
-    variables: Record<string, unknown>,
-    selectPayload: (data: TData) => unknown,
+  private async request<TResult>(
+    requestBody: BillingRequestBody,
+    field: string,
     externalSignal?: AbortSignal,
   ): Promise<BillingResult<TResult>> {
     let token: string | undefined;
@@ -372,7 +346,7 @@ export class BillingApiClient {
           Accept: "application/json",
           Authorization: `Bearer ${token.trim()}`,
         },
-        body: JSON.stringify({ query, variables }),
+        body: JSON.stringify(requestBody),
         credentials: "same-origin",
         redirect: "error",
         signal: controller.signal,
@@ -390,9 +364,12 @@ export class BillingApiClient {
         };
       }
 
-      // All other non-OK HTTP statuses (including proxy/WAF 403) map to UNAVAILABLE so cached data stays intact.
-      // Domain FORBIDDEN comes back inside HTTP 200 BillingResult JSON.
-      if (!response.ok) {
+      // A GraphQL server answers a request it cannot run (validation,
+      // variable coercion) with HTTP 400 and a GraphQL body; read it below.
+      // Every other non-OK status (including a proxy/WAF 403) maps to
+      // UNAVAILABLE so cached data stays intact. Domain errors, FORBIDDEN
+      // included, come back with HTTP 200 as GraphQL errors.
+      if (!response.ok && response.status !== 400) {
         return {
           ok: false,
           error: {
@@ -415,54 +392,9 @@ export class BillingApiClient {
         };
       }
 
-      if (!isGraphQLEnvelope<TData>(body)) {
-        return {
-          ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            message: "Unexpected response format from the Billing API.",
-          },
-        };
-      }
-
-      // Per api.md: domain/auth failures come inside BillingResult JSON;
-      // GraphQL errors indicate transport/host failure -> UNAVAILABLE.
-      if (Array.isArray(body.errors) && body.errors.length > 0) {
-        const firstMessage = body.errors[0]?.message;
-        return {
-          ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            message:
-              typeof firstMessage === "string" && firstMessage.trim()
-                ? `Billing API error: ${firstMessage.trim()}`
-                : "The Billing API could not complete the request.",
-          },
-        };
-      }
-
-      if (!body.data || !isObjectRecord(body.data)) {
-        return {
-          ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            message: "The Billing API returned no data.",
-          },
-        };
-      }
-
-      const rawJson = selectPayload(body.data);
-      if (typeof rawJson !== "string") {
-        return {
-          ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            message: "The Billing API returned an unexpected payload type.",
-          },
-        };
-      }
-
-      return decodeBillingResult<TResult>(rawJson);
+      // The first GraphQL error by its extensions.code (a BillingErrorCode;
+      // anything else is UNAVAILABLE), or the typed object under `field`.
+      return readBillingResponse<TResult>(body, field);
     } catch (err) {
       if (externalSignal?.aborted) {
         return {

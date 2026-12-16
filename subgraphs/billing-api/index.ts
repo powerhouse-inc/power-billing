@@ -1,8 +1,8 @@
 /**
- * The billing-api subgraph: two JSON-string root fields over the billing
- * service (see billing/protocol.ts). Authorization, lifecycle and storage
- * live in ./api.ts; this class only adapts Switchboard's request context and
- * permission checks to it.
+ * The billing-api subgraph: typed `billingWorkspace` and one mutation per
+ * command (./resolvers.ts, ./schema.ts; contract in billing/protocol.ts).
+ * Authorization, lifecycle and storage live in ./api.ts; this class only
+ * adapts Switchboard's request context and permission checks to it.
  */
 import {
   Subgraph,
@@ -11,24 +11,31 @@ import {
   type SubgraphArgs,
   type SubgraphSchemaEntry,
 } from "@powerhousedao/reactor-api";
-import { ph } from "document-model";
 import { BillingIndex } from "../../processors/billing-index/index.js";
 import {
   loadBillingSigner,
   trustedBillingDids,
 } from "../../processors/billing-index/signer.js";
+import type { CommandOutput, Workspace } from "../../billing/protocol.js";
 import { createBillingApi, type BillingHost } from "./api.js";
 import {
   createSwitchboardDocuments,
   type BillingRequest,
 } from "./documents.js";
+import {
+  billingSchemaEntries,
+  type BillingResolverTarget,
+} from "./resolvers.js";
 
 type BillingApi = ReturnType<typeof createBillingApi>;
 
 /** How often the reader sweep runs after setup (07e); BILLING_READER_SWEEP_MS overrides. */
 const DEFAULT_SWEEP_MS = 5 * 60_000;
 
-export class BillingApiSubgraph extends Subgraph {
+export class BillingApiSubgraph
+  extends Subgraph
+  implements BillingResolverTarget<Context>
+{
   static override readonly subgraphName = "billing-api";
 
   #api: BillingApi | undefined;
@@ -170,37 +177,29 @@ export class BillingApiSubgraph extends Subgraph {
     };
   }
 
+  /** `billingWorkspace`: throws a GraphQLError on failure (./errors.ts). */
+  resolveWorkspace(driveId: string, request: Context): Promise<Workspace> {
+    this.#contexts.set(request, request);
+    return this.billing().workspace({ driveId }, request, this.host(request));
+  }
+
+  /** A `billing<Command>` mutation, as `{ type, ...input }`. */
+  resolveCommand(
+    driveId: string,
+    command: unknown,
+    request: Context,
+  ): Promise<CommandOutput> {
+    this.#contexts.set(request, request);
+    return this.billing().command(
+      { driveId, command },
+      request,
+      this.host(request),
+    );
+  }
+
   static override getSchema(
     schema: SchemaBuilder<BillingApiSubgraph>,
   ): readonly SubgraphSchemaEntry<BillingApiSubgraph>[] {
-    return [
-      schema.query("billingWorkspace", {
-        description:
-          "The caller's billing workspace for a drive, as a JSON BillingResult<Workspace> (billing/protocol.ts).",
-        args: { driveId: ph.String({ required: true }) },
-        type: ph.String({ required: true }),
-        resolve: ({ args, request, subgraph }) => {
-          subgraph.#contexts.set(request, request);
-          return subgraph
-            .billing()
-            .workspace(args, request, subgraph.host(request));
-        },
-      }),
-      schema.mutation("billingCommand", {
-        description:
-          "Runs a JSON-encoded billing Command for a drive; returns a JSON BillingResult<CommandOutput> (billing/protocol.ts).",
-        args: {
-          driveId: ph.String({ required: true }),
-          command: ph.String({ required: true }),
-        },
-        type: ph.String({ required: true }),
-        resolve: ({ args, request, subgraph }) => {
-          subgraph.#contexts.set(request, request);
-          return subgraph
-            .billing()
-            .command(args, request, subgraph.host(request));
-        },
-      }),
-    ];
+    return billingSchemaEntries(schema);
   }
 }

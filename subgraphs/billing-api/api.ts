@@ -1,5 +1,5 @@
 /**
- * The billing API behind the `billingWorkspace` and `billingCommand`
+ * The billing API behind the `billingWorkspace` query and the `billing<Command>`
  * resolvers. Every call: authenticated caller → host read access to the drive
  * → canonical drive id → server-side directory roles. Nothing the client
  * says about identity or roles is trusted.
@@ -41,7 +41,7 @@ import {
   BillingFailure,
   fail,
   notFound,
-  toResult,
+  asGraphQL,
 } from "./errors.js";
 import {
   decisionAction,
@@ -2782,28 +2782,34 @@ export function createBillingApi(
     return report;
   }
   return {
+    /** `billingWorkspace`; throws a GraphQLError on failure. */
     workspace: (
       args: { driveId: string },
       request: BillingRequest,
       host: BillingHost,
-    ) =>
-      toResult(
+    ): Promise<Workspace> =>
+      asGraphQL(
         async () =>
           workspaceFor(
             await authorize(args.driveId, request, host, false),
             request,
           ),
         options.onUnexpected,
-      ).then((result) => JSON.stringify(result)),
+      ),
+    /**
+     * A `billing<Command>` mutation; `command` is `{ type, ...input }`, still
+     * validated here (GraphQL checks only its shape). Throws a GraphQLError
+     * on failure.
+     */
     command: (
-      args: { driveId: string; command: string },
+      args: { driveId: string; command: unknown },
       request: BillingRequest,
       host: BillingHost,
-    ) =>
-      toResult(async () => {
+    ): Promise<CommandOutput> =>
+      asGraphQL(async () => {
         const caller = await authorize(args.driveId, request, host, true);
         return run(caller, parseCommand(args.command), request);
-      }, options.onUnexpected).then((result) => JSON.stringify(result)),
+      }, options.onUnexpected),
     sweep,
     now,
   };

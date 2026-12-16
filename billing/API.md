@@ -1,14 +1,14 @@
 # Billing API: client and host integration
 
-Status: **implemented and tested** (2026-12-15; updated by fix pass F1 the same day). Contract: `billing/protocol.ts`. It is stable, and any later change only adds to it.
+Status: **implemented and tested** (2026-12-15; updated by fix pass F1 the same day; typed GraphQL transport since ticket 13, 2026-12-16). Contract: `billing/protocol.ts`. It is stable, and any later change only adds to it.
 
 ## 1. Endpoint: how the client finds it (spec decision 2)
 
 Call `billing-api` only on the Switchboard that serves the opened drive. Never accept a free-form URL.
 
 1. Take the opened drive's **remote** URL from Connect, `https://<host>[/<base>]/d/<drive-id-or-slug>`. That is the drive's sync remote. A drive with only a local copy has no organization API, so show "Billing needs the organization drive".
-2. **Discovery GET.** `GET` that URL with the bearer (below), with `redirect: "error"`. It returns `{ id, slug, name, meta, graphqlEndpoint }`, or HTTP `404 {"error":"Drive not found"}` when the caller can't read the drive, and HTTP `401` with no or a bad bearer when the host refuses anonymous callers. Check that `graphqlEndpoint` has the **same origin** as the drive URL, and refuse it if not.
-3. **`graphqlEndpoint` is the reactor subgraph**, for example `https://host/graphql/r` (seen on a live boot). Strip the trailing `/r` to get the supergraph base `https://host/graphql`, then endpoint = `subgraphUrlFromGraphqlUrl(base, "billing-api")` = `https://host/graphql/billing-api`. Calling `subgraphUrlFromGraphqlUrl(graphqlEndpoint, …)` on the raw value gives `…/graphql/r/billing-api`, which is wrong. The supergraph base also serves both fields. Prefer the subgraph URL, because the supergraph leaves out a subgraph whose field names collide with another one.
+2. **Discovery GET.** `GET` that URL with the bearer (below), with `redirect: "error"`. It returns `{ id, slug, name, meta, graphqlEndpoint }`, or HTTP `404 {"error":"Drive not found"}` when the caller can't read the drive. An anonymous caller on a protected host also gets `404`, not `401`, so the drive's existence is not revealed. A bad or expired bearer is refused with HTTP `401`. Check that `graphqlEndpoint` has the **same origin** as the drive URL, and refuse it if not.
+3. **`graphqlEndpoint` is the reactor subgraph**, for example `https://host/graphql/r` (seen on a live boot). Strip the trailing `/r` to get the supergraph base `https://host/graphql`, then endpoint = `subgraphUrlFromGraphqlUrl(base, "billing-api")` = `https://host/graphql/billing-api`. Calling `subgraphUrlFromGraphqlUrl(graphqlEndpoint, …)` on the raw value gives `…/graphql/r/billing-api`, which is wrong. The supergraph base also serves the billing fields. Prefer the subgraph URL, because the supergraph leaves out a subgraph whose field or type names collide with another one (every billing type is named `BillingApi*` to avoid that).
 4. `driveId` argument: the drive's id from step 2. A slug also works, because the server always resolves it to the canonical id and scopes everything by that id.
 5. Local dev override: one explicit, trusted URL (for example the `switchboardUrl` in `.ph/vetra-runtime.json` + `/billing-api`), set in config and not taken from user input.
 
@@ -23,41 +23,61 @@ Call `billing-api` only on the Switchboard that serves the opened drive. Never a
 
 ## 3. Calls and error mapping
 
-    query    billingWorkspace(driveId: String!): String!                 # JSON BillingResult<Workspace>
-    mutation billingCommand(driveId: String!, command: String!): String!   # JSON BillingResult<CommandOutput>
+Typed GraphQL (ticket 13). The types are declared with `ph` builders in `subgraphs/billing-api/schema.ts`, all named `BillingApi*`, and mirror `billing/protocol.ts` field for field (a compile-time test keeps them equal).
 
-Use `BILLING_WORKSPACE_QUERY`, `BILLING_COMMAND_MUTATION`, `encodeBillingCommand` and `decodeBillingResult` from `billing/protocol.ts`.
+    query    billingWorkspace(driveId: String!): BillingApiWorkspace!
+    mutation billing<Command>(driveId: String!, input: BillingApi<Command>Input!): BillingApiCommandOutput!
 
-Transport results, before any JSON is read:
+One mutation per command: `billingBootstrap`, `billingSaveDirectory`, `billingSubmit`, `billingGetSubmission`, `billingAccept`, `billingReject`, `billingSchedulePayment`, `billingRecordPayment`, `billingReportPaymentIssue`, `billingConfirmReceipt`, `billingPayAgain`, `billingClosePayment`, `billingSetPolicies`, `billingDirectoryHistory`. Its `input` is the protocol `Command` without `type`. `BillingApiDirectoryChange` (in `directoryHistory`) is a union with one member per `kind`; every member has `kind`.
 
-| What came back                                                                | Means                                                                                                  | UI                                                                                                                                         |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| HTTP `401` (`{"error":"Authentication required"}`)                            | Switchboard refused the bearer: missing, expired or revoked. The host sends it before billing-api runs | Treat as `UNAUTHENTICATED`: prompt Renown sign-in, refetch after. Do **not** clear the cached workspace (it is keyed by drive and address) |
-| HTTP `403`                                                                    | Not sent by Switchboard on these paths; a proxy or WAF                                                 | `UNAVAILABLE`. Keep cached data                                                                                                            |
-| Other HTTP status, a GraphQL `errors` array, network failure, unreadable JSON | Transport or host failure                                                                              | `UNAVAILABLE`. Keep cached data, labelled with the time of the client's last successful refresh                                            |
+Use the helpers in `billing/protocol.ts`: `billingWorkspaceRequest(driveId)` and `billingCommandRequest(driveId, command)` build the request body (documents that select every field; a command's input carries only the fields its input type declares, so GraphQL never refuses an extra key), and `readBillingResponse(body, field)` turns the response into a `BillingResult<T>`. It also leaves out fields the protocol declares optional but never null (`final?`, `kind?`, `former?`, …), which GraphQL sends as `null`.
 
-Then `{ok:false,error:{code,message,field?}}`: `message` is safe to show. `field` is the path of the invalid input (for example `invoice.lineItems.0.quantity` or `amount`), so put the message next to that form field.
+Failures are GraphQL errors (`data` is `null`) with `extensions.code` set to a `BillingErrorCode`, and `extensions.field` on `INVALID_INPUT`:
 
-**FORBIDDEN depends on the call.** From `billingWorkspace` it means the caller can't read this drive: clear the workspace. From `billingCommand` it usually means "your role can't do this" (or a role changed meanwhile): keep the workspace, show the message, and refetch `billingWorkspace`, which decides whether access is really gone. A failed command never returns a workspace.
+| `extensions.code`                         | Thrown as                                                    | `message`                                                    |
+| ----------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
+| `UNAUTHENTICATED`                         | `AuthenticationRequiredError` (`@powerhousedao/reactor-api`) | `Forbidden: authentication required ` + the billing message  |
+| `FORBIDDEN`                               | `ForbiddenError` (`@powerhousedao/reactor-api`)              | `Forbidden: insufficient permissions ` + the billing message |
+| `INVALID_INPUT`                           | `GraphQLError` with `extensions: { code, field }`            | the billing message                                          |
+| every other code                          | `GraphQLError` with `extensions: { code }`                   | the billing message                                          |
+| `UNAVAILABLE` (unexpected server failure) | `GraphQLError`; the cause is logged, never sent              | "The billing service could not complete the request."        |
 
-| code                           | UI                                                                                                                                                                                |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| UNAUTHENTICATED                | Prompt Renown sign-in                                                                                                                                                             |
-| FORBIDDEN                      | "No access to this drive" or "your role can't do this". Don't retry                                                                                                               |
-| NOT_FOUND                      | The submission is gone or not visible to you. Reload                                                                                                                              |
-| STALE_REVISION                 | The directory or the policies changed (they share `directory.revision`). Reload and re-apply                                                                                      |
-| LAST_ADMIN / SELF_ADMIN_CHANGE | Same rules as access.tsx: "Keep at least one administrator" or "Another administrator must change your administrator access". Since 07i also the ADR 0003 refusal; show `message` |
-| SETUP_INCOMPLETE               | Activation refused. Show `message`, which matches access.tsx's amber callout                                                                                                      |
-| NOT_ACTIVE                     | Billing isn't active yet                                                                                                                                                          |
-| ALREADY_CONFIGURED             | Reload. Someone finished setup first                                                                                                                                              |
-| SELF_ACTION                    | "Nobody can approve or pay their own invoice", or since 07i the ADR 0002 refusal of the approver. Show `message`                                                                  |
-| IDEMPOTENCY_CONFLICT           | This draft revision was already submitted with other content. Bump the revision key                                                                                               |
-| DUPLICATE_INVOICE              | This number is live, was finally rejected, or was returned (then resubmit it only as the replacement of the returned submission, with `replaces`)                                 |
-| PAY_AFTER_NOT_REACHED          | Show `payAfter`                                                                                                                                                                   |
-| LIMIT_REACHED                  | Added in F1. The contributor already has 50 submissions waiting for review. Show the message; no retry                                                                            |
-| INVALID_STATE                  | The status changed or the invoice model refused the change. Reload                                                                                                                |
-| INVALID_INPUT                  | Show the message at `field`                                                                                                                                                       |
-| UNAVAILABLE                    | Retry later                                                                                                                                                                       |
+`readBillingResponse` removes the two `Forbidden: …` prefixes, so `message` is the billing message and is safe to show. An error without a billing code (GraphQL validation or variable coercion, which Apollo sends with HTTP 400 and codes such as `GRAPHQL_VALIDATION_FAILED` or `BAD_USER_INPUT`) reads as `UNAVAILABLE`.
+
+Nothing a caller may not know exists leaks through the typed errors: a drive the caller cannot read and a drive id that does not exist give the same `FORBIDDEN`, and a submission the caller may not open and one that does not exist give the same `NOT_FOUND` (from `getSubmission` and from every decision). Correction links are filtered the same way: `replaces`/`previous` and `replacedBy` name the other version only when the caller may open it with `getSubmission` (07k review H1).
+
+Transport results, before any GraphQL body is read:
+
+| What came back                                      | Means                                                                                                  | UI                                                                                                                                         |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| HTTP `401` (`{"error":"Authentication required"}`)  | Switchboard refused the bearer: missing, expired or revoked. The host sends it before billing-api runs | Treat as `UNAUTHENTICATED`: prompt Renown sign-in, refetch after. Do **not** clear the cached workspace (it is keyed by drive and address) |
+| HTTP `400` with a GraphQL body                      | The request did not validate against the schema (a client bug)                                         | `UNAVAILABLE` (from the body). Keep cached data                                                                                            |
+| HTTP `403`                                          | Not sent by Switchboard on these paths; a proxy or WAF                                                 | `UNAVAILABLE`. Keep cached data                                                                                                            |
+| Other HTTP status, network failure, unreadable JSON | Transport or host failure                                                                              | `UNAVAILABLE`. Keep cached data, labelled with the time of the client's last successful refresh                                            |
+
+Then a GraphQL error: `field` is the path of the invalid input (for example `invoice.lineItems.0.quantity` or `amount`), relative to the command, so put the message next to that form field.
+
+**FORBIDDEN depends on the call.** From `billingWorkspace` it means the caller can't read this drive: clear the workspace. From a command mutation it usually means "your role can't do this" (or a role changed meanwhile): keep the workspace, show the message, and refetch `billingWorkspace`, which decides whether access is really gone. A failed command never returns a workspace.
+
+| code                           | UI                                                                                                                                                                                                                                                                                                          |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| UNAUTHENTICATED                | Prompt Renown sign-in                                                                                                                                                                                                                                                                                       |
+| FORBIDDEN                      | "No access to this drive" or "your role can't do this". Don't retry. A **former member** (ADR 0008, `me.former`) may still run only `mine`, `getSubmission`, `confirmReceipt` and `reportPaymentIssue` on their own submissions, even without `READ` on the app drive; every other command gets `FORBIDDEN` |
+| NOT_FOUND                      | The submission is gone or not visible to you. Reload                                                                                                                                                                                                                                                        |
+| STALE_REVISION                 | The directory or the policies changed (they share `directory.revision`). Reload and re-apply                                                                                                                                                                                                                |
+| LAST_ADMIN / SELF_ADMIN_CHANGE | Same rules as access.tsx: "Keep at least one administrator" or "Another administrator must change your administrator access". Since 07i also the ADR 0003 refusal; show `message`                                                                                                                           |
+| SETUP_INCOMPLETE               | Activation refused. Show `message`, which matches access.tsx's amber callout                                                                                                                                                                                                                                |
+| NOT_ACTIVE                     | Billing isn't active yet                                                                                                                                                                                                                                                                                    |
+| ALREADY_CONFIGURED             | Reload. Someone finished setup first                                                                                                                                                                                                                                                                        |
+| SELF_ACTION                    | "Nobody can approve or pay their own invoice", or since 07i the ADR 0002 refusal of the approver. Show `message`                                                                                                                                                                                            |
+| IDEMPOTENCY_CONFLICT           | This draft revision was already submitted with other content. Bump the revision key                                                                                                                                                                                                                         |
+| DUPLICATE_INVOICE              | This number is live, was finally rejected, or was returned (then resubmit it only as the replacement of the returned submission, with `replaces`)                                                                                                                                                           |
+| PAY_AFTER_NOT_REACHED          | Show `payAfter`                                                                                                                                                                                                                                                                                             |
+| LIMIT_REACHED                  | Added in F1. The contributor already has 50 submissions waiting for review. Show the message; no retry                                                                                                                                                                                                      |
+| INVALID_STATE                  | The status changed or the invoice model refused the change. Reload                                                                                                                                                                                                                                          |
+| INVALID_INPUT                  | Show the message at `field`                                                                                                                                                                                                                                                                                 |
+| EVIDENCE_PENDING               | An evidence file has not reached the organization yet, or the host has not indexed it yet. The submission is kept. Retry the same `submit` with the same `submissionKey`                                                                                                                                    |
+| UNAVAILABLE                    | Retry later. Also sent when the billing key is missing (`SIGNER_MISSING`), the `BillingIndex` is catching up or not ready, a revocation before or after a write failed, or a publish or decision for the same submission is still running                                                                   |
 
 ## 4. Mapping to `design-system/access.tsx`
 
@@ -89,14 +109,26 @@ Additive; older servers send neither field.
 ## 5. Submission notes for the client
 
 - `submissionKey`: one stable opaque key per private draft revision, such as `sha256(draftId + ":" + revision)`. Don't send private URLs or ids in clear text. A retry with the same key and the same content returns the existing submission with `duplicate:true`.
-- `invoice`: you may send the whole private `InvoiceState`, because the server keeps only allow-listed fields. It recomputes prices and totals with the invoice model and drops `notes`, `payments`, `rejections`, `status`, `exported` and unknown keys. **Attachments come only from `evidence`.** Any refs in the snapshot are ignored.
-- `evidence[].ref` must be an `attachment://v1:<sha256>` reference. See limitation L1.
+- `invoice`: an `InvoiceSnapshot` (`BillingApiInvoiceInput`). `billingCommandRequest` keeps only the fields the input type declares, so passing a whole private `InvoiceState` works; the server also keeps only allow-listed fields, recomputes prices and totals with the invoice model, and never publishes the wallet `rpc`. **Attachments come only from `evidence`.** Any refs in the snapshot are ignored.
+- `evidence[].ref` must be an `attachment://v1:<sha256>` reference. **Upload the bytes first**, through Switchboard's `/attachments` route (Connect's upload), then submit. A ref to a file the caller did not upload is refused with `INVALID_INPUT` on `evidence.<n>.ref`, so a contributor can't reuse another contributor's file. If the bytes are not readable yet, `submit` answers `EVIDENCE_PENDING`: the submission is kept as publishing, hidden from reviewers, and the same `submit` with the same `submissionKey` finishes it.
+- `SubmissionDetail.documentId` is the id of the published `powerhouse/invoice` document in the ledger drive (null before publishing). Pass it to Connect's `useAttachments` / `useAttachmentPreview` to download the evidence. The caller needs `READ` on that document: the owner, reviewers while it is issued and on what they decided, payment operators once accepted. Switchboard grants and removes these `READ` permissions as the invoice changes status.
 - Resubmission after a non-final return: `{..., replaces: <rejected submission id>}`. Each rejected submission can be replaced once. Since F1 this is the **only** way to resubmit a returned invoice number: a fresh submission with that number gets `DUPLICATE_INVOICE`.
 - `confirmReceipt.amount` must equal the submission's `total` (send `submission.total` back). Anything else gets `INVALID_INPUT` with `field: "amount"`. A contributor who received a different amount tells finance instead.
 - Text fields are NFKC-normalized, with zero-width, bidi and control characters removed. Show what the server returns, not what was typed.
 - The wallet `rpc` URL is never published (always `null` in the organization copy). A wallet `address`, when given, must be a 0x wallet.
 - `recordPayment.timestamp` is a claim: the stored `payments[].paymentDate` is the server's time, and the claimed time appears in that history entry's `detail`.
-- Queues: `mine` lists newest first; `review` and `payments` list **oldest first**, so the longest-waiting work comes first.
+- Queues: `mine` lists newest first. `review` lists by `chainStartedAt`, oldest first, so a correction keeps the place of the chain's first submission (ADR 0007). `payments` and `closedPayments` list by `submittedAt`, oldest first. `decided` (submissions the caller as reviewer accepted, returned or rejected for good, ADR 0006) lists by `updatedAt`, newest first.
+
+## 5a. Fields added by later decisions
+
+All are additive; older servers leave them out.
+
+- `workspace.me.former` (ADR 0008): true for a **former member** who owns submissions. They are served `mine` only.
+- `workspace.closedPayments`: submissions whose payment finance closed. `workspace.decided`: see Queues above.
+- `SubmissionSummary.problemActions` (ADR 0004): `payAgain` and `closePayment` for finance, `reportPaymentIssue` for the owner once the payment was sent. They are kept apart from `can`. `payAgain` reopens a payment; `closePayment` closes it with `reason` `UNDERPAID`, `OVERPAID` or `CANCELLED`.
+- `round`, `changeNote`, `chainStartedAt`, `returned` (`reason`, `byYou`) (ADR 0007): the position of a submission in a correction chain.
+- `SubmissionDetail.previous` and `changes` (ADR 0007): the version a correction replaces, and what changed. Both are `null` when the caller may not open the previous version. `closureReason`: why the payment was closed.
+- `history[].kind`: the exact event, including `PAYMENT_REAPPROVED` and `PAYMENT_CLOSED`. `history[].action` shows older clients the nearest older value.
 
 ## 6. Host setup (Switchboard serving the organization drive)
 
@@ -112,11 +144,14 @@ Use the project's `.env.example` (see `BILLING-OPERATOR.md`). The settings that 
 
 - Give every billing member **READ** on the organization drive through Connect's access settings. Drive access is checked on every call, and the billing role comes from the directory stored on the server.
 - The service **fails closed under the OPEN policy**. For local development only, run `RESOLVE_CALLER_IDENTITY=true BILLING_API_ALLOW_OPEN_POLICY=true`.
-- Storage: the namespace `billing_api_v1` in Switchboard's relational read-model database (`DATABASE_URL` / `PH_SWITCHBOARD_DATABASE_URL`, Postgres or a PGlite folder). Tables are created on first use. Back up that database, because it is the record of every submission.
+- Storage: Billing state (the directory, policies, submission registry and published invoices) lives in **documents in the reactor store** (`PH_REACTOR_DATABASE_URL`, default `.ph/reactor-storage`). Back that up: it is the record of every submission. The read-model database (`DATABASE_URL`) holds only the `BillingIndex` tables and attachment metadata, and can be rebuilt (see `BILLING-OPERATOR.md`).
+- The **billing key** signs each organization's bootstrap. Generate it with `scripts/billing-signer-key.mjs` and set `BILLING_SIGNER_PRIVATE_KEY` (or `BILLING_SIGNER_KEYPAIR`; `BILLING_SIGNER_PREVIOUS_DIDS` after a rotation). Without it `billing-api` answers `UNAVAILABLE`.
+- Keep `ADMINS` (host operators) separate from the Billing administrators, and never make a host operator a member (ADR 0010). Set `INSPECTION_ADMIN_ENABLED=false` except while rebuilding the index.
+- Attachments: with Postgres use S3 storage (`PH_ATTACHMENT_STORAGE=s3`); with filesystem storage set `PH_ATTACHMENT_URL_SIGNING_SECRET`. A signed download URL lives 300 s by default.
 - `ph model check` accepts the subgraph (0 errors).
 
 ## 7. Limitations
 
-- L1 Evidence **bytes** are not served yet. Switchboard serves an attachment only to readers of a reactor document whose operations reference it, and submissions are kept out of reactor documents on purpose (spec decision 1). The API stores and returns the selected refs and labels. Next step: a billing-api HTTP route that streams bytes after the same role check, or a protected per-submission document outside the drive.
-- L2 No commands yet for `reapprovePayment` or `closePayment`, so an item in `PAYMENTISSUE` stays in the payments queue. These would be additive commands.
-- L3 Lists are capped at 1000 rows per queue, with no paging yet. The review queue is bounded by 50 waiting submissions per contributor, and the queues list oldest first, so a flood can't hide earlier work.
+- Lists have no paging. The workspace is one `billing/workspace` document with a registry entry of about 1 KB per submission, so it grows with every submission. A contributor may have at most 50 submissions waiting for review, and the queues list oldest first, so a flood can't hide earlier work.
+- Repair of a stuck submission waits for the next command from a member of that organization. Until then, an idle organization may keep an accepted invoice out of the payments queue, or a stale publishing claim on its invoice number. The reader sweep (`BILLING_READER_SWEEP_MS`, 5 minutes by default) only fixes `READ` grants.
+- `directoryHistory` replays at most 10,000 operations; beyond that it answers `UNAVAILABLE`.

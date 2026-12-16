@@ -1108,6 +1108,108 @@ describe("H1: the version a correction replaces is shown only to its readers", (
   });
 });
 
+describe("07k H1: the version that replaced one is named only to its readers", () => {
+  /** ALICE's invoice returned by REVIEWER, and its correction waiting for review. */
+  async function correctionWaiting() {
+    const t = await submitted();
+    ok(
+      await t.command(REVIEWER, {
+        type: "reject",
+        submissionId: t.id,
+        reason: "Fix the due date",
+        final: false,
+      }),
+    );
+    const correction = ok(
+      await t.command(
+        ALICE,
+        submitCommand(
+          "draft-a:2",
+          { dateDue: "2027-01-15" },
+          { replaces: t.id, changeNote: "New due date" },
+        ),
+      ),
+    ).submission!.id;
+    return { ...t, correction };
+  }
+
+  const firstVersion = async (
+    t: Awaited<ReturnType<typeof correctionWaiting>>,
+    who: string,
+  ) =>
+    ok(await t.command(who, { type: "getSubmission", submissionId: t.id }))
+      .submission!;
+
+  it("while the correction waits, every reader of the chain is given the link", async () => {
+    const t = await correctionWaiting();
+    for (const who of [ALICE, REVIEWER, PAYER]) {
+      expect((await firstVersion(t, who)).replacedBy).toBe(t.correction);
+    }
+  });
+
+  it("decided by another reviewer: the returning reviewer keeps the old version but loses the link", async () => {
+    const t = await correctionWaiting();
+    ok(await t.command(PAYER, { type: "accept", submissionId: t.correction }));
+    // REVIEWER may no longer open the correction ...
+    expect(
+      code(
+        await t.command(REVIEWER, {
+          type: "getSubmission",
+          submissionId: t.correction,
+        }),
+      ),
+    ).toBe("NOT_FOUND");
+    // ... so the version they decided does not point to it, in the detail
+    // or in Decided by you.
+    const detail = await firstVersion(t, REVIEWER);
+    expect(detail.replacedBy).toBeNull();
+    const row = ok(await t.workspace(REVIEWER)).decided!.find(
+      (s) => s.id === t.id,
+    )!;
+    expect(row.replacedBy).toBeNull();
+    for (const leak of [JSON.stringify(detail), JSON.stringify(row)]) {
+      expect(leak).not.toContain(t.correction);
+    }
+  });
+
+  it("decided by another reviewer: the owner and the deciding reviewer keep the link", async () => {
+    const t = await correctionWaiting();
+    ok(await t.command(PAYER, { type: "accept", submissionId: t.correction }));
+    expect((await firstVersion(t, ALICE)).replacedBy).toBe(t.correction);
+    expect(
+      ok(await t.workspace(ALICE)).mine.find((s) => s.id === t.id)!.replacedBy,
+    ).toBe(t.correction);
+    // PAYER decided the correction, not the first version: it stays hidden.
+    expect(
+      code(
+        await t.command(PAYER, { type: "getSubmission", submissionId: t.id }),
+      ),
+    ).toBe("NOT_FOUND");
+  });
+
+  it("decided by the same reviewer: they read both versions, link included", async () => {
+    const t = await correctionWaiting();
+    ok(
+      await t.command(REVIEWER, {
+        type: "accept",
+        submissionId: t.correction,
+      }),
+    );
+    expect((await firstVersion(t, REVIEWER)).replacedBy).toBe(t.correction);
+  });
+
+  it("an owner who left the organization keeps the link to their own correction", async () => {
+    const t = await correctionWaiting();
+    ok(await t.command(PAYER, { type: "accept", submissionId: t.correction }));
+    await saveTeam(
+      t,
+      TEAM.filter((m) => m.address !== ALICE),
+    );
+    t.host.readers.get(DRIVE)!.delete(ALICE);
+    expect((await firstVersion(t, ALICE)).replacedBy).toBe(t.correction);
+  });
+});
+
 describe("M1: any refused invoice action abandons the submission", () => {
   it("a refused receipt before an applied ISSUE abandons, never publishes; the same key starts over", async () => {
     const t = await activeTeam();

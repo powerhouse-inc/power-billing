@@ -1,12 +1,18 @@
 /**
- * Test harness: the billing API's two resolvers, a fake host permission
- * service and real (in-memory PGlite) storage. Tests observe effects only
- * through later resolver calls.
+ * Test harness: the billing API's typed GraphQL schema (served from the same
+ * entries Switchboard compiles), a fake host permission service and real
+ * (in-memory PGlite) storage. Tests observe effects only through later
+ * resolver calls, and read every answer as the client does
+ * (`readBillingResponse`), as a `BillingResult`.
  */
 import { createTestRelationalDb } from "@powerhousedao/shared/processors/testing";
 import type { IRelationalDb } from "@powerhousedao/shared/processors";
 import {
-  decodeBillingResult,
+  billingCommandRequest,
+  billingErrorOf,
+  billingWorkspaceRequest,
+  COMMAND_TYPES,
+  readBillingResponse,
   type BillingResult,
   type Command,
   type CommandOutput,
@@ -23,6 +29,7 @@ import {
   createFakeBillingDocuments,
   type FakeBillingDocuments,
 } from "./fake-documents.js";
+import { compileBillingSchema, execute } from "./graphql.js";
 
 export const DRIVE = "drive-1";
 export const DRIVE_SLUG = "acme-billing";
@@ -121,27 +128,77 @@ export function setup(
     ...options,
     now: () => new Date(clock),
   });
+  /** Commands GraphQL refused by their shape and the service answered. */
+  const fallbacks: string[] = [];
+  const schema = compileBillingSchema<BillingRequest>({
+    resolveWorkspace: (driveId, request) =>
+      api.workspace({ driveId }, request, host),
+    resolveCommand: (driveId, command, request) =>
+      api.command({ driveId, command }, request, host),
+  });
   // A query: the fake refuses its writes, as Switchboard does (07c SM2).
   const workspace = async (who: string | undefined, driveId = DRIVE) => {
     const request = as(who);
     docs.markQuery(request);
-    return decodeBillingResult<Workspace>(
-      await api.workspace({ driveId }, request, host),
+    const { query, variables } = billingWorkspaceRequest(driveId);
+    return readBillingResponse<Workspace>(
+      await execute(schema, query, variables, request),
+      "billingWorkspace",
     );
+  };
+  /** The service itself, for a command GraphQL refuses by its shape. */
+  const direct = async (
+    who: string | undefined,
+    command: unknown,
+    driveId: string,
+  ): Promise<BillingResult<CommandOutput>> => {
+    try {
+      return {
+        ok: true,
+        data: await api.command({ driveId, command }, as(who), host),
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: billingErrorOf(JSON.parse(JSON.stringify(error))),
+      };
+    }
   };
   const command = async (
     who: string | undefined,
     cmd: Command | Record<string, unknown>,
     driveId = DRIVE,
-  ) =>
-    decodeBillingResult<CommandOutput>(
-      await api.command(
-        { driveId, command: JSON.stringify(ownUploads(who, cmd)) },
-        as(who),
-        host,
-      ),
+  ): Promise<BillingResult<CommandOutput>> => {
+    const sent = ownUploads(who, cmd);
+    if (!(COMMAND_TYPES as readonly unknown[]).includes(sent.type)) {
+      return direct(who, sent, driveId);
+    }
+    const { query, variables, field } = billingCommandRequest(
+      driveId,
+      sent as Command,
     );
-  return { db: database, documents: docs, host, api, workspace, command };
+    const body = await execute(schema, query, variables, as(who));
+    const result = readBillingResponse<CommandOutput>(body, field);
+    // An error without a billing code is GraphQL refusing the input's
+    // shape: a test of the server's own validation (or a fixture the typed
+    // client could not send). The service answers it directly, and the
+    // refusal is recorded so a test can require that none happened.
+    if (!result.ok && result.error.message.startsWith("Billing API error:")) {
+      fallbacks.push(`${String(sent.type)}: ${result.error.message}`);
+      return direct(who, sent, driveId);
+    }
+    return result;
+  };
+  return {
+    db: database,
+    documents: docs,
+    host,
+    api,
+    schema,
+    workspace,
+    command,
+    fallbacks,
+  };
 }
 
 /**
@@ -275,6 +332,10 @@ export function privateInvoice(overrides: Record<string, unknown> = {}) {
         currency: "USD",
         taxPercent: 0,
         unitPriceTaxExcl: 500,
+        // A draft's line item carries every price; the server keeps the
+        // tax-exclusive one and recomputes the rest with the model.
+        unitPriceTaxIncl: 1,
+        totalPriceTaxExcl: 1,
         totalPriceTaxIncl: 1,
         receipts: [REF(9)],
         lineItemTag: [{ dimension: "project", value: "web", label: null }],

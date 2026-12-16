@@ -16,10 +16,9 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-  BILLING_COMMAND_MUTATION,
   BILLING_WORKSPACE_QUERY,
-  decodeBillingResult,
-  encodeBillingCommand,
+  billingCommandRequest,
+  readBillingResponse,
   type BillingResult,
   type Command,
   type CommandOutput,
@@ -52,7 +51,7 @@ type RunState = {
 };
 
 type GraphQLBody = {
-  data?: { billingWorkspace?: string; billingCommand?: string };
+  data?: Record<string, unknown> | null;
   errors?: unknown[];
 };
 
@@ -94,11 +93,7 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
       { driveId: S.driveId },
     );
     expect(status, `${who} billingWorkspace HTTP`).toBe(200);
-    expect(
-      body.errors,
-      `${who} billingWorkspace GraphQL errors`,
-    ).toBeUndefined();
-    return decodeBillingResult<Workspace>(body.data?.billingWorkspace ?? "");
+    return readBillingResponse<Workspace>(body, "billingWorkspace");
   }
 
   async function ws(who: Who): Promise<Workspace> {
@@ -114,17 +109,10 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
     who: Who,
     cmd: Command,
   ): Promise<BillingResult<CommandOutput>> {
-    const { status, body } = await post(
-      S.tokens[who],
-      BILLING_COMMAND_MUTATION,
-      {
-        driveId: S.driveId,
-        command: encodeBillingCommand(cmd),
-      },
-    );
+    const { query, variables, field } = billingCommandRequest(S.driveId, cmd);
+    const { status, body } = await post(S.tokens[who], query, variables);
     expect(status, `${who} ${cmd.type} HTTP`).toBe(200);
-    expect(body.errors, `${who} ${cmd.type} GraphQL errors`).toBeUndefined();
-    return decodeBillingResult<CommandOutput>(body.data?.billingCommand ?? "");
+    return readBillingResponse<CommandOutput>(body, field);
   }
 
   async function ok(who: Who, cmd: Command): Promise<CommandOutput> {
@@ -203,7 +191,11 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
           currency: "USD",
           taxPercent: 0,
           unitPriceTaxExcl: 500,
+          unitPriceTaxIncl: 500,
+          totalPriceTaxExcl: 1,
           totalPriceTaxIncl: 1,
+          lineItemTag: [],
+          receipts: [],
         },
       ],
       ...extra,
