@@ -1,297 +1,429 @@
-# Billing — operator runbook
+# Billing operator runbook
 
-How to run the Billing Connect Drive App and its organization Switchboard safely: local development, a protected
-host, the first administrator, permissions, storage, and what is not yet covered. This file is tracked on purpose:
-`docs/` is gitignored and nothing deployable may depend on it.
+Run the Billing Connect Drive App and its organization Switchboard for local development, staging, or production.
 
-Versions: Powerhouse `6.3.0-dev.24`, `@powerhousedao/invoice` `2.0.1`, bun `1.4.5`. Ports come from
-`powerhouse.config.json`: Switchboard `7292`, standalone Connect `6292`, Vetra's Connect `2292`.
+Versions: Powerhouse `6.3.0-dev.24`, `@powerhousedao/invoice` `2.0.1`, bun `1.4.5`. Ports from `powerhouse.config.json`: Switchboard `7292`, standalone Connect `6292`, Vetra's Connect `2292`.
 
 ## What runs where
 
-| Piece                                                     | Where                                                                           | Notes                                                                                                                                                                      |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Billing Drive App (`editors/billing/`, app id `billing`)  | Connect, in the browser                                                         | Opens a drive whose `preferredEditor` is `billing`. One app for contributors, reviewers, payers and admins.                                                                |
-| Invoice model and editor (`@powerhousedao/invoice` 2.0.1) | Connect and Switchboard                                                         | Model `powerhouse/invoice` v1 and v2 with the v1→v2 upgrade; editor `powerhouse-invoice-editor`. Loaded from `packages` in `powerhouse.config.json` (`provider: "local"`). |
-| `billing-api` subgraph (`subgraphs/billing-api/`)         | Organization Switchboard                                                        | `/graphql/billing-api` and the `/graphql` supergraph. The only path to submissions, the access directory, review and payment state.                                        |
-| Stock `invoice-addon` subgraph                            | **Not served**                                                                  | Removed by `hosts/switchboard/plugins/deny-package-subgraphs.js`. See [Invoice add-on](#the-stock-invoice-add-on-is-off).                                                  |
-| Private drafts                                            | Contributor's local reactor, or a personal Switchboard they connect and confirm | Never in the organization drive.                                                                                                                                           |
+| Component                                                        | Where it runs                                                                   | Notes                                                                                                                                                                                                           |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Billing Drive App (`editors/billing/`, app id `billing`)         | Connect in the browser                                                          | Opens a drive whose `preferredEditor` is `billing`. One app for contributors, reviewers, payment operators, and administrators.                                                                                 |
+| Document models (`document-models/`, `powerhouse.manifest.json`) | Connect and Switchboard                                                         | Bundles `billing/workspace` v1 (`.bws`), `billing/private-index` v1 (`.bpi`), and `powerhouse/invoice` v1 and v2 with the v1 to v2 upgrade (re-exported from `@powerhousedao/invoice/document-models/invoice`). |
+| `billing-api` subgraph (`subgraphs/billing-api/`)                | Organization Switchboard                                                        | Served at `/graphql/billing-api` and `/graphql`. The only path for submissions, directory changes, policies, directory history, review, and payment state.                                                      |
+| `billing-index` processor (`processors/billing-index/`)          | Organization Switchboard                                                        | Relational read model in namespace `BillingIndex`. Indexes validly v2-signed `BOOTSTRAP` and `RETIRE_WORKSPACE` operations on `billing/workspace` documents.                                                    |
+| Stock `invoice-addon` subgraph                                   | Not served                                                                      | Removed by `hosts/switchboard/plugins/deny-package-subgraphs.js` if any package tries to register it.                                                                                                           |
+| Private drafts                                                   | Contributor's local reactor, or a personal Switchboard they connect and confirm | Never stored in the app drive or the ledger drive.                                                                                                                                                              |
 
-Identity is Renown everywhere: the same wallet signs in to Connect, authenticates to the organization Switchboard
-(bearer token) and to a personal Switchboard.
+Identity uses Renown everywhere. The same wallet signs in to Connect, authenticates to the organization Switchboard with a bearer token, and authenticates to a personal Switchboard.
 
-## Local development (Vetra)
+## Run locally for development
+
+Install dependencies and start Vetra:
 
 ```sh
 bun install --frozen-lockfile
-bun run vetra            # ph-cli run vetra: Switchboard + Vetra Studio Connect
+bun run vetra
 ```
 
-- Connect URLs and the Switchboard URL are in `.ph/vetra-runtime.json`.
-- The **Vetra Preview** drive opens in Billing (`vetra.previewDrive.app`). `ph run vetra` sets that only when it creates
-  the drive; to change an existing drive, dispatch `SET_PREFERRED_EDITOR` (scope `header`, input
-  `{ "preferredEditor": "billing" }`) to it.
-- Without a `.env`, Switchboard runs the **`OPEN` policy**: every caller, anonymous included, passes every check and
-  counts as an admin (it can even install packages through `/graphql/packages`). Switchboard listens on every network
-  interface by default. Use `OPEN` only on a machine nobody else can reach, with disposable data and fictional people.
-- A `.env` in the project root is read by Vetra's Switchboard too. To run Vetra unprotected while a protected `.env`
-  exists, start it with `PH_NO_DOTENV=1`.
-- The Billing UI's role screens need `billing-api`, which only checks real callers when auth is on. To exercise roles,
-  run the protected host below and sign in with two or more wallets you control.
+- Connect URLs and the Switchboard URL appear in `.ph/vetra-runtime.json`.
+- Vetra's Connect runs as a remote client with no local reactor (`hosts/vetra/host.js`), so private drafts are refused there. To create and edit private drafts locally, run standalone Connect (`bun run connect`, port `6292`), which runs a local worker reactor (`hosts/connect/host.js`).
+- `vetra.previewDrive.app` sets `preferredEditor: "billing"` on the **Vetra Preview** drive only when that drive is created. To switch an existing drive, dispatch `SET_PREFERRED_EDITOR` (scope `header`, input `{ "preferredEditor": "billing" }`).
+- Without a `.env` file, Switchboard runs the `OPEN` policy. Every caller, anonymous included, passes every check and can install packages through `/graphql/packages`. Switchboard listens on every network interface by default, so use `OPEN` only on a machine nobody else can reach, with disposable data.
+- `billing-api` fails closed under `OPEN`. To run `billing-api` against an `OPEN` Switchboard in local development only, set `RESOLVE_CALLER_IDENTITY=true` and `BILLING_API_ALLOW_OPEN_POLICY=true`.
+- Vetra's Switchboard reads `.env` from the project root too. Start it with `PH_NO_DOTENV=1` to ignore `.env`.
+- Role screens check real callers only when authentication is on. To test roles, run the protected organization Switchboard below or the end-to-end harness.
 
-## The protected organization Switchboard
+## Start the protected organization Switchboard
 
-The shell for anything shared, even on a LAN.
+Use this setup for any host that another person or machine can reach.
 
-1. `cp .env.example .env` and set `ADMINS` to **your own** lowercase wallet address (comma-separate several). Keep
-   the other values. They select `DOCUMENT_PERMISSIONS` with `DEFAULT_PROTECTION`, refuse anonymous callers with 401,
-   and turn off MCP, the workflow runtime, the per-model subgraphs (`/graphql/invoice`, `/graphql/document-drive`, …)
-   and the inspection subgraph, none of which Billing uses. The workflows plugin is not listed in
-   `hosts/switchboard/host.js`; `PH_WORKFLOWS_ENABLED=false` is a second guard. Connect sync does not need the per-model subgraphs:
-   `GET /d/<drive>` and the reactor subgraph `/graphql/r` (which carries the sync channel) always stay.
-2. Build, because production mode loads this package from `dist/`:
+1. Copy `.env.example` to `.env` and set `ADMINS` to the lowercase `0x` wallet addresses of your host operators, comma-separated:
 
    ```sh
-   bun run build            # ph-cli build
-   ph-cli run switchboard   # or: bunx ph-cli run switchboard
+   cp .env.example .env
    ```
 
-   Without a fresh build, Switchboard logs `declares subgraphs in powerhouse.manifest.json (billing-api) but none was
-loaded`, and Billing reports the API as unavailable.
+   Keep the other settings in `.env.example`. They select `DOCUMENT_PERMISSIONS` with `DEFAULT_PROTECTION=true`, reject anonymous callers with HTTP `401`, and turn off MCP, workflows, per-model subgraphs (`/graphql/invoice`, `/graphql/document-drive`), and the inspection subgraph. `hosts/switchboard/host.js` does not load the workflows plugin, and `PH_WORKFLOWS_ENABLED=false` adds a second guard. Connect sync keeps working without per-model subgraphs because `GET /d/<drive>` and `/graphql/r` always stay on.
 
-3. Check it before you share the URL:
+2. Create the billing key (see [Create and store the billing key](#create-and-store-the-billing-key)):
 
-   | Check                                                                                      | Expected                     |
-   | ------------------------------------------------------------------------------------------ | ---------------------------- |
-   | Log line `composition: … billing-deny-package-subgraphs`                                   | the guard plugin is active   |
-   | Log line `Billing: not serving subgraphs of @powerhousedao/invoice or named invoice-addon` | stock add-on removed         |
-   | `curl -s localhost:7292/ready`                                                             | `OK`                         |
-   | Anonymous `POST /graphql`                                                                  | HTTP `401`                   |
-   | `POST /graphql/invoice-addon`                                                              | HTTP `404`                   |
-   | `POST /graphql/invoice` (per-model subgraph)                                               | HTTP `404`                   |
-   | Anonymous `GET /d/<drive-id>`                                                              | HTTP `404` `Drive not found` |
-   | `mutation { Invoice_processGnosisPayment }` on `/graphql` with a valid bearer              | `Cannot query field`         |
-   | Log has no `Workflow runtime started`                                                      | workflows off                |
+   ```sh
+   node scripts/billing-signer-key.mjs
+   ```
 
-4. Put TLS in front (`config.switchboard.server.https` in the host file, or a reverse proxy). Connect sends a Renown
-   bearer token to this origin.
+3. Build the package and start Switchboard. Production mode loads subgraphs, processors, and models from `dist/`:
 
-`ADMINS` lists **host operators**: they bypass every document check on this host. It is not a Billing role. Keep it to
-the people who run the server.
+   ```sh
+   bun run build
+   bunx ph-cli run switchboard
+   ```
 
-## The billing signing key (K)
+   Without a fresh build, Switchboard logs that `billing-api` was declared in `powerhouse.manifest.json` but not loaded, and Billing reports the API as unavailable.
 
-billing-api signs each organization's `BOOTSTRAP` and `RETIRE_WORKSPACE` with its own key, K (ADR 0011). The
-BillingIndex processor counts only operations signed by K (or a did you list after a rotation), and billing-api still
-checks the document before it trusts one. Without K, Billing answers UNAVAILABLE and nobody can bootstrap.
+4. Verify the host before sharing its URL:
 
-**Generate.** Locally, `node scripts/billing-signer-key.mjs` writes `BILLING_SIGNER_PRIVATE_KEY` to `.env` (a new
-mode-600 file renamed over the old one) and prints only the did. For production, run it on a trusted machine and move
-the value into your secret store. Never reuse the Switchboard key (`PH_RENOWN_PRIVATE_KEY`, `.ph/.keypair.json`).
+   | Check                                                                                                  | Expected result                    |
+   | ------------------------------------------------------------------------------------------------------ | ---------------------------------- |
+   | Startup log contains `composition: … billing-deny-package-subgraphs`                                   | The add-on guard plugin is active. |
+   | Startup log contains `Billing: not serving subgraphs of @powerhousedao/invoice or named invoice-addon` | The stock add-on is blocked.       |
+   | `curl -s localhost:7292/ready`                                                                         | `OK`                               |
+   | Anonymous `POST /graphql`                                                                              | HTTP `401`                         |
+   | `POST /graphql/invoice-addon`                                                                          | HTTP `404`                         |
+   | `POST /graphql/invoice`                                                                                | HTTP `404`                         |
+   | Anonymous `GET /d/<drive-id>`                                                                          | HTTP `404` `Drive not found`       |
+   | `mutation { Invoice_processGnosisPayment }` on `/graphql` with a valid bearer                          | `Cannot query field`               |
+   | Startup log has no `Workflow runtime started`                                                          | Workflows are off.                 |
 
-**Store.** Give the Switchboard process the key one of two ways:
+5. Serve Switchboard behind TLS, either with `config.switchboard.server.https` in `hosts/switchboard/host.js` or with a reverse proxy. Connect sends a Renown bearer token to this origin.
 
-| Variable                       | Meaning                                                                                                                  |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `BILLING_SIGNER_PRIVATE_KEY`   | The JSON key pair, from your secret store. Wins over the file.                                                           |
-| `BILLING_SIGNER_KEYPAIR`       | A key file path (default `.billing/signer-keypair.json`). It must be mode 600 and outside `.ph/`, or the key is refused. |
-| `BILLING_SIGNER_PREVIOUS_DIDS` | Comma-separated dids of earlier keys whose workspaces still count. Empty unless you rotated.                             |
+## Keep production identities separate
 
-At load, the key must sign and verify a probe action, and must differ from the host key: the processor records the
-host key's did, and billing-api refuses a K equal to it (or any K before the processor has run). Errors name a code
-(`SIGNER_MISSING`, `SIGNER_INVALID`, `SIGNER_IS_HOST_KEY`, `SIGNER_PATH_UNSAFE`, `SIGNER_FILE_MODE`) and never the key.
+In production, keep three identities apart (ADR 0010):
 
-**Back up.** Keep a copy of the key pair in your secret store's backup. Losing K blocks new bootstraps until you set a
-new one; existing organizations keep working if you list the lost key's did in `BILLING_SIGNER_PREVIOUS_DIDS`.
+- **Host operators (`ADMINS`).** Wallet addresses listed in `ADMINS` bypass every document permission check on the Switchboard and can read or write any document through `/graphql/r`. They can bootstrap an unconfigured organization. Keep `ADMINS` to server operators and never add them as Billing members.
+- **Billing administrators.** Members in the organization's directory with the `admin` role. Use a different wallet from `ADMINS`. Inside `billing-api`, the `admin` role alone grants no access to invoices. A wallet that is also in `ADMINS` bypasses document permissions and can read every published invoice through `/graphql/r`.
+- **Switchboard signing identity.** The Switchboard's own key signs invoice actions and non-bootstrap workspace actions. Run the organization Switchboard with a dedicated service identity, never a person's `ph login`. If someone runs `ph login` on the host, that identity carries their wallet address, so every finance action shows that person as signer. In addition, `billing-api` repair checks evidence as the contributor and refuses the host key and the billing key, but subgraphs cannot inspect the host's own Renown user address. Keep the host's `ph login` identity and `ADMINS` addresses out of the Billing directory.
 
-**Check.** After a restart, `[billing-index] SIGNER_MISSING` in the log means the processor found no usable K.
-`billingWorkspace` then answers UNAVAILABLE. Fix the variable and restart: the processor records every validly
-signed `BOOTSTRAP` and `RETIRE_WORKSPACE` whatever its signer, and decides trust when billing-api asks, so
-operations it saw while K was missing count as soon as K is back, with no replay.
+Local testing may use one identity for both host operator and Billing administrator.
 
-**Rotate (routine).**
+## Create and store the billing key
 
-1. Generate a new key and note the old key's did (the script prints it for a `.env` that already has a key).
-2. Set the new key, and add the old did to `BILLING_SIGNER_PREVIOUS_DIDS`.
-3. Restart. New organizations are bootstrapped with the new key; existing ones still count through the old did.
+`billing-api` signs each organization's `BOOTSTRAP` and `RETIRE_WORKSPACE` operations with a dedicated P-256 `did:key` key pair, the **billing key** (ADR 0011). The `BillingIndex` processor counts only `BOOTSTRAP` and `RETIRE_WORKSPACE` operations with a valid v2 signature from the billing key or from a did listed in `BILLING_SIGNER_PREVIOUS_DIDS`. Before trusting a candidate workspace, `billing-api` checks the document itself:
 
-Keep the old did listed for as long as any organization bootstrapped with it is in use: dropping it hides those
-organizations (Billing answers `unconfigured` for them). Billing cannot yet re-anchor an existing organization on the
-new key.
+- Document type is `billing/workspace`, `organization` is set, `appDriveId` matches the requested drive, `ledgerDriveId` matches the index row, and `retired` is false.
+- Both the Billing workspace and the ledger drive are protected (`protected === true`), have no owner (`ownerAddress === null`), and have zero document or operation grants.
+- The Billing workspace's only incoming `child` parent is that ledger drive, and the ledger drive has no incoming `child` parent.
 
-**After a leak.** Rotate as above at once, and destroy every copy of the old key. What someone holding the old key can
-and cannot do while its did is still listed:
+When multiple candidates pass, the earliest reactor-assigned `ordinal` wins, then the document id.
 
-- They **cannot** take over an organization that already has a workspace. The earliest workspace wins by the ordinal
-  the reactor gave its `BOOTSTRAP` when it stored it, not by any date in the signed input, so a forgery is always
-  later than the real workspace. They also cannot retire, edit or read the real workspace: that needs a write on a
-  protected, ownerless document that no member holds, and a K signature names its document.
-- They **can** sign a `BOOTSTRAP` for an app drive that has no workspace yet. billing-api still refuses it unless its
-  document is a protected, ownerless `billing/workspace` whose only parent is a protected, ownerless ledger with no
-  parent and no grants. Treat any such candidate as hostile.
+### Create the billing key
 
-To look for one, list the rows signed by the leaked did that were stored after the leak (Postgres read store or the
-PGlite one, schema `BillingIndex`):
+For local use, run:
 
-```sql
-select workspace_document_id, app_drive_id, ordinal
-from "BillingIndex".billing_candidates
-where signer_did = '<leaked did>'
-order by ordinal;
+```sh
+node scripts/billing-signer-key.mjs
 ```
 
-Compare them with the organizations you set up. Delete a hostile workspace document as an operator: its rows leave the
-index with it. Once no organization you run depends on the old did, remove it from `BILLING_SIGNER_PREVIOUS_DIDS`.
+The script writes `BILLING_SIGNER_PRIVATE_KEY` to `.env` (by writing a new mode-600 file and renaming it over `.env`) only when the variable is absent or empty, and prints only the key's did. For production, run the script on a trusted machine and move the value into your secret store. Never reuse the Switchboard host key (`PH_RENOWN_PRIVATE_KEY` or `.ph/.keypair.json`).
 
-**Rebuild the index.** The index can be rebuilt from the documents: enable the inspection subgraph for a moment
-(`INSPECTION_ENABLED=true`), call `inspectionRerunProcessor(<BillingIndex processor id>, true)` as an operator, then
-retry the other BillingIndex processors (`inspectionRetryProcessor`): they share one namespace. Turn inspection off
-again. Upgrading from a build before this one drops the old `billing_workspace_candidates` table, so rebuild once
-after that upgrade.
+### Store the billing key
 
-## First administrator (bootstrap)
+Provide the key to the Switchboard process through one of these variables:
 
-1. The operator signs in to Connect with Renown using the wallet listed in `ADMINS`, adds the organization drive from
-   this Switchboard (`https://<host>/d/<drive-slug>`), and opens it in Billing.
-2. With no organization configured, `billingWorkspace` returns `phase: "unconfigured"`, and `me.canBootstrap` is true
-   only for a listed operator. Billing then shows **Bootstrap**: the organization name and the first Billing
-   administrator, who can be someone other than the operator.
-3. That administrator opens **Access**, adds members with their roles (`admin`, `contributor`, `reviewer`, `payments`)
-   and activates the organization. Every change is checked server-side with an optimistic `revision`.
-4. Rules the API enforces: the admin role alone gives no invoice access, nobody approves or pays their own invoice,
-   and the last admin cannot be removed. Roles come from the server-side directory, never from the client or a
-   wallet written in an invoice.
+| Variable                       | Meaning                                                                                                                                                              |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BILLING_SIGNER_PRIVATE_KEY`   | JSON key pair from your secret store. Wins over the key file.                                                                                                        |
+| `BILLING_SIGNER_KEYPAIR`       | Path to a key file, relative to the working directory. Default `.billing/signer-keypair.json`. On Unix it must be mode `600`, and the path must stay outside `.ph/`. |
+| `BILLING_SIGNER_PREVIOUS_DIDS` | Comma-separated dids of earlier billing keys. Leave empty unless you rotated keys.                                                                                   |
 
-## Host permissions
+At load time, Switchboard checks that the key signs and verifies a probe action and that its did differs from the Switchboard host key did recorded by `BillingIndex`. Loader failures report a code (`SIGNER_MISSING`, `SIGNER_INVALID`, `SIGNER_IS_HOST_KEY`, `SIGNER_PATH_UNSAFE`, or `SIGNER_FILE_MODE`) and never print key material.
 
-Two layers. Keep them apart.
+### Handle a missing billing key
 
-- **Billing roles** live in `billing-api` storage and decide every submission, review and payment read or write.
-- **Host document grants** decide who can open the organization drive at all. Under `DEFAULT_PROTECTION`, a signed-in
-  member who has no grant cannot load the drive. As an operator, in `/explorer` (the GraphiQL page; send your
-  bearer):
+If Switchboard starts without a usable billing key, `BillingIndex` logs `[billing-index] SIGNER_MISSING (<code>)`, `billing-api` answers `UNAVAILABLE` ("Billing needs its signing key on this Switchboard. Ask the operator."), and nobody can bootstrap or open workspaces.
 
-  ```graphql
-  mutation Grant($drive: String!, $member: String!) {
-    grantDocumentPermission(
-      documentIdOrSlug: $drive
-      userAddress: $member
-      permission: READ
-    ) {
-      documentId
-      userAddress
-      permission
-    }
+Set the key and restart Switchboard. `BillingIndex` still records validly v2-signed `BOOTSTRAP` and `RETIRE_WORKSPACE` operations while the key is missing and evaluates trust at query time, so no replay is needed once the key is restored.
+
+### Back up the billing key
+
+Back up the billing key pair in your secret store. Losing it stops new organizations from bootstrapping until you generate a new key. Existing organizations keep working as long as the lost key's did stays in `BILLING_SIGNER_PREVIOUS_DIDS`.
+
+### Rotate the billing key
+
+1. Record the current key's did. If `.env` holds the key, `node scripts/billing-signer-key.mjs` prints its did without changing the file.
+2. Generate a new key pair and set it in `BILLING_SIGNER_PRIVATE_KEY` (or your key file).
+3. Add the old did to `BILLING_SIGNER_PREVIOUS_DIDS`.
+4. Restart Switchboard. New organizations bootstrap with the new key, and the reader sweep moves billing-managed `READ` rows from the old did to the new did.
+
+Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
+
+- **Permission rows.** Keep the old did listed at least until a `[billing-api] reader sweep` log reports `legacy: 0`, meaning every billing-managed `READ` row from that key has been rewritten under the new key or revoked.
+- **Workspace trust.** Keep the old did listed for as long as any organization bootstrapped with that key stays in use. Removing it hides those organizations (Billing answers `unconfigured`), because Billing cannot yet re-anchor an existing Billing workspace on a new key.
+
+### Respond to a billing key leak
+
+1. Rotate the billing key at once and destroy every copy of the leaked key.
+2. Assess exposure while the leaked did stays in `BILLING_SIGNER_PREVIOUS_DIDS`:
+   - A holder of the leaked key **cannot** take over an organization that already has a Billing workspace. The earliest workspace wins by the reactor-assigned `ordinal`, not by any timestamp in the signed input, so a forgery always sorts later. They also cannot retire, edit, or read the real workspace, because that requires write access on an ownerless protected document and v2 signatures bind the document id.
+   - A holder of the leaked key **can** sign a `BOOTSTRAP` for an app drive that has no workspace yet. `billing-api` still refuses the candidate unless it is a protected, ownerless `billing/workspace` with zero grants whose only parent is a protected, ownerless, ungranted ledger drive with no parent. Treat any unexpected candidate as hostile.
+3. Inspect candidates signed by the leaked did in the read-model database (schema `BillingIndex`):
+
+   ```sql
+   select workspace_document_id, app_drive_id, ordinal
+   from "BillingIndex".billing_candidates
+   where signer_did = '<leaked did>'
+   order by ordinal;
+   ```
+
+4. Compare the rows with the organizations you bootstrapped. Delete any hostile workspace document as a host operator. Its rows leave `BillingIndex` when the deletion operation arrives.
+5. Remove the leaked did from `BILLING_SIGNER_PREVIOUS_DIDS` once no organization you run depends on it.
+
+### Rebuild the billing index
+
+`BillingIndex` is a derived read model and can be rebuilt from the reactor store:
+
+1. Temporarily set `INSPECTION_ADMIN_ENABLED=true` and restart Switchboard.
+2. As a host operator listed in `ADMINS`, call `inspectionRerunProcessor(<BillingIndex processor id>, true)` on the `inspection-admin` subgraph.
+3. Call `inspectionRetryProcessor(<processor id>)` on any other `BillingIndex` processors that share the `BillingIndex` namespace if they entered an error state.
+4. Set `INSPECTION_ADMIN_ENABLED=false` (or unset it) and restart Switchboard.
+
+## Bootstrap the first administrator
+
+1. A host operator signs in to Connect with Renown using a wallet listed in `ADMINS`, adds the organization's app drive (`https://<host>/d/<drive-slug>`), and opens it in Billing.
+2. While no organization is configured, `billingWorkspace` returns `phase: "unconfigured"` and `me.canBootstrap: true` only for a host operator. Billing shows **Bootstrap**.
+3. Enter the organization name and the first Billing administrator, using a different wallet from `ADMINS` in production. Bootstrap creates a protected, ownerless ledger drive and a protected, ownerless `billing/workspace` document inside it, with no relationship to the app drive.
+4. Grant the Billing administrator and members `READ` on the app drive (see [Manage host permissions](#manage-host-permissions)).
+5. The Billing administrator opens **Access**, adds members with their roles (`admin`, `contributor`, `reviewer`, `payments`), and activates the organization. Activation requires all four roles to be assigned and requires each contributor to have a different reviewer and a different payment operator.
+
+## Manage access, policies, and directory history
+
+### Access model
+
+Two permission layers govern Billing. Host operators grant `READ` on the app drive. `billing-api` manages `READ` rows on published invoice documents automatically and never grants `WRITE` or `ADMIN`.
+
+| Document                                                                                           | Protection                      | Owner         | Grants                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------------- | ------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App drive                                                                                          | Protected (in `.env.example`)   | Host operator | Members: `READ` (granted by host operator, never `WRITE`). Holds no billing documents.                                                                                                                                            |
+| Ledger drive                                                                                       | Explicit `true` before creation | None          | None. No parent and no link to the app drive.                                                                                                                                                                                     |
+| Billing workspace                                                                                  | Explicit `true` before creation | None          | None. Only `child` parent is the ledger drive.                                                                                                                                                                                    |
+| Published invoice (`PUBLISHING` with evidence)                                                     | Explicit `true` before creation | None          | Contributor only, while they hold the `contributor` role, so the evidence check runs as them.                                                                                                                                     |
+| Published invoice (`ISSUED`, not replaced)                                                         | Explicit `true`                 | None          | Owner plus every reviewer except the owner. While a correction is `ISSUED`, every reviewer except the owner also holds `READ` on every earlier version in that correction chain (ADR 0007).                                       |
+| Published invoice (`ACCEPTED`, `PAYMENTSCHEDULED`, `PAYMENTSENT`, `PAYMENTISSUE`, `PAYMENTCLOSED`) | Explicit `true`                 | None          | Owner plus every payment operator except the owner, plus any reviewer who personally decided that version while they still hold the `reviewer` role (ADR 0004, ADR 0006).                                                         |
+| Published invoice (`REJECTED`, `PAYMENTRECEIVED`, or replaced)                                     | Explicit `true`                 | None          | Owner (including former members, ADR 0008), plus any reviewer who personally decided that version while they still hold the `reviewer` role (ADR 0006), plus reviewers if a newer correction in the chain is `ISSUED` (ADR 0007). |
+| `ABANDONED` claim or orphan document                                                               | Explicit `true`                 | None          | None.                                                                                                                                                                                                                             |
+
+Administrators by role alone receive no invoice `READ` grants. Host operators in `ADMINS` bypass every document check on the Switchboard.
+
+### Manage host permissions
+
+Under `DEFAULT_PROTECTION=true`, a signed-in member cannot open the app drive without a `READ` grant. As a host operator in `/explorer` (sending your bearer token):
+
+```graphql
+mutation Grant($drive: String!, $member: String!) {
+  grantDocumentPermission(
+    documentIdOrSlug: $drive
+    userAddress: $member
+    permission: READ
+  ) {
+    documentId
+    userAddress
+    permission
   }
-  ```
+}
+```
 
-  Give members `READ` on the organization drive and nothing more. A drive grant covers every document in the drive,
-  so nothing private or per-contributor is stored there (submissions and the directory are not documents). Do not
-  give `WRITE` to members: the reactor's generic write path (`/graphql/r` `execute`, and the generated `/graphql/invoice`
-  subgraph if `DOCUMENT_MODEL_SUBGRAPHS_ENABLED` is not `false`) follows host grants, not Billing roles. Inspect and revoke with `documentAccess`,
-  `revokeDocumentPermission` and `canExecuteOperation` on the same subgraph.
+- Grant `READ` on the app drive and nothing more. Never grant `WRITE` to members. Generic write paths (`/graphql/r` `execute`, or `/graphql/invoice` if `DOCUMENT_MODEL_SUBGRAPHS_ENABLED` is not `false`) check host grants, not Billing roles.
+- Inspect and revoke app-drive grants with `documentAccess`, `revokeDocumentPermission`, and `canExecuteOperation`.
+- When an administrator removes a member from the directory, also revoke that member's `READ` grant on the app drive. Under ADR 0008, a former member who owns published invoices can still read their own submissions, confirm receipt, and report a payment problem through `billing-api` even without app-drive `READ`. They cannot submit new invoices or see anything else in the organization.
+- Do not add manual grants on published invoice documents. `reactor-api` has no conditional write on permission rows (`grantPermission` upserts and `revokePermission` deletes regardless of `grantedBy`). `billing-api` re-reads each user's row right before writing or deleting it and leaves other granters' rows untouched. A manual grant that lands during that last database round trip can still be replaced by Billing's `READ` or deleted, which only narrows access. The reader sweep logs other granters' rows as `foreign`.
 
-- Removing a member from Billing stops their organization requests. Also revoke their drive grant. A personal
-  Switchboard is untouched either way.
+### Revocations and permission cache
 
-## Storage and backups
+`billing-api` removes `READ` access before dispatching the workspace change that ends it. If removal fails, the command answers `UNAVAILABLE` and writes nothing to the workspace. If a post-write revocation fails, the command also answers `UNAVAILABLE`, and the reader sweep retries automatically.
 
-| Data                                                                                    | Store            | Default (PGlite)                                | Postgres                                                                                                       |
-| --------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Documents and operations (drives, invoices)                                             | reactor store    | `.ph/reactor-storage`                           | `PH_REACTOR_DATABASE_URL`                                                                                      |
-| **Billing directory, submissions, events** (namespace `billing_api_v1`) and read models | read-model store | `.ph/read-storage`                              | `DATABASE_URL`                                                                                                 |
-| Attachment bytes                                                                        | attachments      | `.ph/attachments/` (beside a PGlite read store) | use S3 (`PH_ATTACHMENT_STORAGE=s3`): with a Postgres read store, filesystem storage goes to the OS temp folder |
-| Renown identity, keys                                                                   | `.ph/`           | `PH_USER_DATA_DIR` moves the whole `.ph` root   | —                                                                                                              |
+In a multi-replica deployment, Switchboard caches document permissions for 30 s by default (`DOCUMENT_PERMISSION_CACHE_TTL_MS`). Another replica may still serve a revoked reader through generic paths for up to that TTL.
 
-- The read-model store holds Billing's **primary records**, not just a rebuildable cache. Back it up with the reactor
-  store, and never run `ph run switchboard reset` or delete `.ph/read-storage` on a host with real data.
-- Set `PH_ATTACHMENT_URL_SIGNING_SECRET` (32+ characters) on any host that serves attachments, and keep it the same
-  across restarts. Generate it yourself and keep it out of git.
-- Set both Postgres URLs together. `DATABASE_URL` alone moves only the read-model store.
+### Organization policies and directory history
 
-## The stock invoice add-on is off
+The Billing workspace holds two optional policies, both off by default (ADR 0002, ADR 0003). Every member can read them. Only administrators can change them, using `directory.revision` for optimistic concurrency.
 
-`@powerhousedao/invoice` ships an `invoice-addon` subgraph with three mutations that check neither the caller nor the
-document: `Invoice_uploadInvoicePdfChunk` (sends PDF text to an external AI service), `Invoice_createRequestFinancePayment`
-(Request Finance) and `Invoice_processGnosisPayment` (Safe proposals with a signer key). Switchboard loads the subgraphs
-of every package in `packages`, with no per-package opt-out. So `hosts/switchboard/host.js` lists
-`./hosts/switchboard/plugins/deny-package-subgraphs.js`, which:
+- **Separate approver and payment operator (`separateApproverAndPayer`).** When on, the member who accepted an invoice cannot schedule payment, record payment, report a payment problem, pay again, or close payment on that invoice (`SELF_ACTION`).
+- **Only another administrator can change your roles (`adminRoleChangesNeedAnotherAdmin`).** When on, an administrator cannot change any of their own roles (`SELF_ADMIN_CHANGE`). Dropping your own `admin` role is always refused. Once this policy is on, a second administrator is required to change any administrator's roles.
 
-- unregisters every subgraph of `@powerhousedao/invoice` at `onSubgraphsRegistering`, before the router is first
-  published, and keeps it out of later package reloads, such as a config change or a runtime install;
-- drops any subgraph named `invoice-addon` from any package;
-- fails the start if one is still registered, or if the Switchboard internals it uses are missing.
+Administrators see a read-only **Changes** list (**directory history**) built by replaying the Billing workspace's `BOOTSTRAP`, `SAVE_DIRECTORY`, and `SET_POLICIES` operations (ADR 0010). It records organization creation, renames, activation, member additions and removals, display name changes, role changes, and every policy toggle with actor and server time. The host operator who ran bootstrap appears as **Host operator** without their wallet address. Directory history reads up to 10,000 directory operations. Past that limit, or if the operations do not replay to the current state, it returns `UNAVAILABLE`.
 
-It covers `ph run switchboard`, `ph vetra` and the `cli` and `desktop` compounds. Verified on 2026-12-15: the log shows
-`Registered /graphql/invoice-addon` and then `Billing: not serving …`. `/graphql/invoice-addon` answers 404, and all
-three mutations fail GraphQL validation on `/graphql`. The invoice model and its generated `/graphql/invoice`
-subgraph stay.
+## Store and back up data
 
-**Never** put the add-on's provider settings in Billing's environment or `.env`: `REQUEST_FINANCE_API_KEY`,
-`REQUEST_FINANCE_EMAIL`, `CLAUDE_API_KEY`, `ALCHEMY_API_KEY`, `SIGNER_PRIVATE_KEY`, `SAFE_API_KEY`,
-`PRODUCTION_SAFE_ADDRESS`, `DEV_STAGING_SAFE_ADDRESS`. The package bundles `dotenv`, and `.env` is read at start.
-Billing moves no real money. Payment steps are recorded through `billing-api`.
+| Data                                                                                                             | Store            | Default (PGlite)                                      | Postgres or object store                                                          |
+| ---------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Documents, operations, and document permissions (app drive, ledger drive, Billing workspace, published invoices) | Reactor store    | `.ph/reactor-storage`                                 | `PH_REACTOR_DATABASE_URL`                                                         |
+| Derived read models, `BillingIndex` tables (schema `BillingIndex`), and attachment metadata                      | Read-model store | `.ph/read-storage`                                    | `DATABASE_URL`                                                                    |
+| Attachment bytes (selected invoice evidence)                                                                     | Attachments      | `.ph/attachments/` (beside a PGlite read-model store) | S3 (`PH_ATTACHMENT_STORAGE=s3`). Required when `DATABASE_URL` points to Postgres. |
+| Switchboard host identity and keys                                                                               | `.ph/`           | `PH_USER_DATA_DIR` moves the `.ph` root               | Dedicated service identity (`PH_RENOWN_PRIVATE_KEY` or persistent `.ph/`)         |
 
-The stock editor still has PDF-import and payment buttons that call the add-on. Under Billing they fail (404). The
-Billing UI wraps the editor and blocks status and payment actions.
+- **Back up the reactor store.** All primary Billing state lives in documents inside the reactor store, along with Switchboard's document permission and protection tables.
+- **Read-model resets do not lose billing state.** Clearing the read-model store (for example deleting `.ph/read-storage` or dropping read-model tables and rebuilding `BillingIndex`) does not lose the directory, policies, or published invoices. `BillingIndex` rebuilds from the reactor store, and `billing-api` reconciles invoice `READ` grants on setup and during the reader sweep.
+- **Do not run `ph run switchboard reset` on a PGlite host with real data.** That command deletes both local PGlite folders, including `.ph/reactor-storage`. It refuses Postgres stores.
+- **Set both Postgres URLs together.** `DATABASE_URL` moves only the read-model store, leaving documents in `.ph/reactor-storage`. Set `PH_REACTOR_DATABASE_URL` alongside `DATABASE_URL`, or set `PH_SWITCHBOARD_DATABASE_URL` for both.
 
-## Connect settings (`powerhouse.config.json`)
+## Configure attachments and evidence
 
-- `connect.branding`: app name **Powerhouse Billing**. Icon master `hosts/connect/branding/billing-icon.png` (1024 px),
-  rendered from the approved `billing-icon.svg`; the `_16/_32/_64` siblings are the favicons and the in-app logo, and
-  `_192/_512` are the installed-app icons. To change the icon, edit the SVG and re-render every size:
-  `rsvg-convert -w <n> -h <n> billing-icon.svg -o billing-icon_<n>x<n>.png`, and the master at 1024.
-- `connect.packages.externalEnabled: false` states that Billing runs only bundled packages. This Connect build stores
-  the flag but has no code that enforces it.
-- `connect.ai.assistantEnabled: false`, Sentry off (`dsn: null`), OpenPanel off (empty `clientId`). Keep them off:
-  they would send app activity to third parties.
-- `connect.reactor` enforcement flags stay off, matching the Switchboard. Change them only per fleet, Connect and
-  Switchboard together.
+Switchboard's `attachments` plugin (`@powerhousedao/switchboard/plugins/attachments`) serves `/attachments` for Connect uploads and downloads.
 
-## A contributor's personal Switchboard (optional)
+### Choose attachment storage
 
-A contributor can sync their private drafts through a Switchboard they control. Billing never configures one for
-them. A dedicated, single-user host:
+- **Local PGlite.** Filesystem storage (`PH_ATTACHMENT_STORAGE=filesystem`, the default) writes bytes to `.ph/attachments/` beside `.ph/read-storage` and stores metadata in the read-model database.
+- **Production with Postgres.** When the read-model store is Postgres, filesystem attachment storage writes to `reactor-attachments` in the operating system's temporary folder. Use S3 storage in production (`PH_ATTACHMENT_STORAGE=s3`) and set:
+  - `PH_ATTACHMENT_S3_ENDPOINT` (`https://` URL)
+  - `PH_ATTACHMENT_S3_REGION`
+  - `PH_ATTACHMENT_S3_BUCKET` (keep the bucket private)
+  - `PH_ATTACHMENT_S3_ACCESS_KEY_ID` and `PH_ATTACHMENT_S3_SECRET_ACCESS_KEY`
+  - Optional: `S3_ATTACHMENT_PREFIX` (default `attachments`), `PH_ATTACHMENT_S3_FORCE_PATH_STYLE`, `PH_ATTACHMENT_S3_UPLOAD_TTL_SECONDS` (default `900`)
+  - Configure bucket CORS rules to allow `PUT` and `GET` from Connect's origin, because browsers upload to and download from presigned bucket URLs directly.
+
+### Configure download URL signing and lifetime
+
+- For filesystem storage, set `PH_ATTACHMENT_URL_SIGNING_SECRET` to at least 32 characters with no leading or trailing spaces, identical across every Switchboard replica sharing the storage. Without it under `NODE_ENV=production`, Connect downloads fail with HTTP `503`. S3 storage does not need this secret because it uses presigned bucket URLs.
+- `ATTACHMENT_DOWNLOAD_TARGET_MAX_TTL_SECONDS` sets the lifetime of a signed download URL for both filesystem and S3 storage. The default is `300` s (maximum `604800` s, 7 days). Anyone holding a download URL can fetch the bytes until it expires. Revoking a `READ` grant does not recall bytes already downloaded or a URL already issued.
+- Keep `REACTOR_AUTH_ENFORCEMENT` and `ATTACHMENT_READS_FOLLOW_DOCUMENT_POLICY` off. Host permission tables govern both documents and attachments, and turning `REACTOR_AUTH_ENFORCEMENT=true` with a Renown trust source refuses the app-only billing key on bootstrap.
+
+### How submission evidence works
+
+1. On submit, Connect uploads selected evidence bytes to the organization Switchboard and sends their `attachment://v1:<sha256>` refs in `evidence`. Any ref already used in another contributor's submission is refused (`INVALID_INPUT`).
+2. `billing-api` dispatches the invoice's attachment actions (`setBaseInvoice`, `setTimeTrackingReport`, `addLineItemReceipt`), grants the contributor `READ` on the `PUBLISHING` invoice, and checks each ref as the contributor for up to 2 s (retrying every 200 ms) so Switchboard's reference index can catch up.
+3. If any file is still pending or not yet indexed, the submission stays in `PUBLISHING` and `billing-api` returns `EVIDENCE_PENDING`. Retrying with the same `submissionKey` resumes publication without re-creating the invoice.
+4. Once published, `SubmissionDetail.documentId` identifies the published `powerhouse/invoice` document in the ledger drive. Connect downloads and previews evidence with `useAttachments` and `useAttachmentPreview` using `documentId`, and Switchboard serves bytes only to current `READ` holders of that document.
+
+## Monitor the background sweep and repair
+
+`billing-api` runs a background **reader sweep** at `onSetup` and then every `BILLING_READER_SWEEP_MS` (default `300000` ms, 5 min).
+
+### What the sweep does and does not do
+
+A subgraph has no document write client outside a request (`06-subgraphs/03-read-and-write-documents.md`). Because of that limit:
+
+- The sweep writes **only host permission rows**. For each trusted workspace, it syncs `READ` rows on published invoices, strips billing-managed rows from orphan documents in the ledger drive (and from the ledger drive and Billing workspace themselves), and checks previously `FAILED` decisions for drift against the invoice document.
+- **Document repair waits for the next member command on that workspace.** Stale `PUBLISHING` claims, stale in-flight decisions, and late `ACCEPT`, `REJECT`, or payment actions that landed after a `FAILED` completion are repaired before the next mutation sent by a member whose role check passes.
+- **Idle organizations.** Until a member sends a command on that workspace, an accepted invoice whose decision timed out stays out of the payment operators' queue, and a stale `PUBLISHING` claim keeps holding its invoice number and one slot of the contributor's 50-submission waiting cap. This is acceptable for staging. For production hosts with idle organizations, move repair into a processor that writes through `module.dispatch` signed with the billing key.
+
+### Watch the sweep log
+
+Whenever any counter other than `workspaces` and `documents` is non-zero, Switchboard logs:
+
+```text
+[billing-api] reader sweep { workspaces, due, documents, granted, revoked, foreign, legacy, errors, deferred }
+```
+
+| Field      | Meaning                                                                                                                                                                      |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `due`      | Records waiting for the next member command on their workspace to repair them. Non-zero on an idle organization signals pending repairs.                                     |
+| `foreign`  | Permission rows granted by someone other than Billing, left untouched.                                                                                                       |
+| `legacy`   | Permission rows granted by a rotated billing key that were rewritten under the current key or revoked. Keep the old did in `BILLING_SIGNER_PREVIOUS_DIDS` until this is `0`. |
+| `deferred` | Checks postponed to the next sweep because this sweep reached `sweepBudget`.                                                                                                 |
+| `errors`   | Read or permission write errors during the sweep. Check the `[billing-api]` error lines above it.                                                                            |
+
+### Sweep and repair budgets
+
+| Setting                   | Default           | Scope      | Meaning                                                                                                                                              |
+| ------------------------- | ----------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BILLING_READER_SWEEP_MS` | `300000` (5 min)  | Env var    | Interval between reader sweeps.                                                                                                                      |
+| `sweepBudget`             | `500`             | API option | Maximum host permission and drift reads per sweep. Leftovers run first next sweep and are reported as `deferred`.                                    |
+| `sweepRecheckMs`          | `3600000` (1 h)   | API option | How long a document whose rows matched and whose readers did not change is skipped by the sweep.                                                     |
+| `repairsPerCommand`       | `5`               | API option | Maximum stale or drifting records repaired before one command, oldest first.                                                                         |
+| `staleAfterMs`            | `600000` (10 min) | API option | Age after which an unanswered decision or `PUBLISHING` claim is treated as stale.                                                                    |
+| `attachmentReservationMs` | `86400000` (24 h) | API option | Age after which a stale `PUBLISHING` claim with pending or mismatched evidence is abandoned, matching Switchboard's attachment reservation lifetime. |
+| `repairBackoffMs`         | `600000` (10 min) | API option | Per-process backoff for a record whose repair left it waiting or threw an error, so stuck records do not consume every command's repair slots.       |
+
+Drift flags, recently checked marks, repair backoffs, one-time operator error reports, and the 2-minute bootstrap write-through cache live in memory per Switchboard process. A restart or another replica re-checks cleanly because every check is idempotent, and one-time error reports repeat once per process.
+
+## Spot orphan documents
+
+A crash during bootstrap or submission can leave an unreferenced ledger drive, Billing workspace, or invoice document in the ledger drive. Orphans are harmless: `billing-api` marks every ledger drive, workspace, and invoice `protected` with no owner before creating it, and the reader sweep strips any billing-managed `READ` rows from unreferenced documents in the ledger drive. Orphan invoice documents are not deleted.
+
+To list documents in an organization's ledger drive as a host operator on `/graphql/r`:
+
+```graphql
+query LedgerChildren($ledgerDriveId: String!, $paging: PagingInput) {
+  findDocuments(search: { parentId: $ledgerDriveId }, paging: $paging) {
+    items {
+      id
+      name
+      documentType
+      lastModifiedAtUtcIso
+    }
+    hasNextPage
+    cursor
+  }
+}
+```
+
+Compare those ids with the `documentId` values in `state.global.submissions` of the organization's `billing/workspace` document (`document(idOrSlug: $workspaceId)` on `/graphql/r`). Published invoice files are named `Invoice <invoiceNo> · <recordId>` and the workspace is named `workspace`. Any `powerhouse/invoice` id in the ledger drive that is not referenced by a `PUBLISHED` or `PUBLISHING` submission is an orphan.
+
+## Understand the contributor private space
+
+Private drafts stay outside the organization in the contributor's local reactor (Connect in the browser) or on an optional personal Switchboard they control.
+
+- **Device-only drafts (ADR 0005).** Drafts created without a connected personal Switchboard live only in the contributor's browser storage. Clearing site data loses them, and this release does not move them to a personal Switchboard. The UI warns plainly and offers **Download .phd** per draft for backup and re-import. Submitted invoices remain safe in the organization's ledger drive.
+- **Private index and device trust anchor (ADR 0012).** Settings and draft-to-submission links live in one `billing/private-index` document in the device-only drafts drive, never in the app drive, the ledger drive, or a personal Switchboard. A personal Switchboard needs no Billing model installed. Browser storage holds only the ids of the `billing/private-index` documents this device created, under `ph-billing:device-index:v1:<account>`. Billing ignores any index that arrived by sync, and keeps the private space closed if browser storage is unavailable.
+- **Detection, not prevention.** Connect lets a user attach a sync remote to any local drive. Billing checks sync remotes right before every draft edit, on `onSyncStatusChange`, and every 2 s. If a device-only drive gains any remote, if the personal drive syncs with the organization's host or an unidentifiable host, or if a private draft or index also appears in another drive, Billing stops editing open drafts ("Billing stopped editing this draft") and closes the private space. This is detection, not prevention: documents already in that drive sync out as soon as the remote is added.
+- **Reset.** In **Settings > Private workspace**, **Reset** retires this device's index anchors (so Billing no longer reads them, while keeping retired drives watched for any sync with the organization's host) and clears legacy browser-storage entries. The next draft starts a fresh device-only drafts drive. Older drafts are no longer listed in Billing but remain in Connect until browser storage is cleared. Reset is disabled while a private drive is actively syncing with the organization's host so the warning stays visible until that sync remote is removed in Connect.
+
+### Configure a contributor's personal Switchboard (optional)
+
+A contributor who wants private drafts synced across devices can run a dedicated single-user Switchboard:
 
 ```dotenv
 AUTH_ENABLED=true
-ADMINS=<their own lowercase wallet address>
+ADMINS=<contributor lowercase 0x wallet address>
 DOCUMENT_PERMISSIONS_ENABLED=false
 REQUIRE_AUTHENTICATED_CALLER=true
 ```
 
-This selects `ADMIN_ONLY`. It needs persistent storage, the same invoice package version, the attachments plugin, TLS
-and a dedicated private drive. The contributor enters the full drive URL (`https://<host>/d/<drive>`) in Billing's
-settings and confirms it. Connect sends that host a Renown bearer, so only trusted hosts belong there. Admin on a
-personal host gives nothing in the organization, and the reverse holds too.
+This selects `ADMIN_ONLY`. The personal host needs persistent storage, the `powerhouse/invoice` model (`2.0.1`), TLS, and a dedicated private drive. It does not need Billing's models or subgraphs. The contributor enters `https://<host>/d/<drive>` in **Settings > Private workspace** and confirms trust in that origin before Billing sends a bearer token. Admin status on a personal Switchboard gives no authority in the organization, and organization roles give no authority on a personal Switchboard.
 
-## End-to-end harness
+## Keep the stock invoice add-on disabled
 
-`node scripts/e2e/run.mjs` boots a temporary Switchboard and runs `tests/e2e` with generated personas; the
-administrator is your own CLI identity (`.ph/`, bearer from `ph access-token`). `BILLING_E2E_ADMIN=generated` is an
-opt-in alternative for live runs while your own `ph login` is unavailable: it generates an `admin` persona in `.e2e/`
-(mode 600), signs it into the browser like the others, and lists its address in `ADMINS` for that temporary
-Switchboard only. `.ph/` is not touched and no ph-cli command runs in that mode. The run with your own login remains
-the acceptance run.
+`@powerhousedao/invoice` ships an `invoice-addon` subgraph with three unguarded mutations (`Invoice_uploadInvoicePdfChunk`, `Invoice_createRequestFinancePayment`, and `Invoice_processGnosisPayment`). Billing re-exports only the `powerhouse/invoice` model in `document-models/invoice/index.ts` and sets `"packages": []` in `powerhouse.config.json`. As a defence-in-depth guard, `hosts/switchboard/host.js` loads `./hosts/switchboard/plugins/deny-package-subgraphs.js`, which:
 
-## Limitations and follow-ups
+- unregisters every subgraph of `@powerhousedao/invoice` and any subgraph named `invoice-addon` at `onSubgraphsRegistering`, before the router publishes, and filters them out of later package reloads.
+- fails startup if a denied subgraph stays registered or if the `GraphQLManager` methods it relies on are missing.
 
-- **Docker image and classic `ph switchboard`** do not read host files, so the add-on guard does not apply there,
-  and the stock `invoice-addon` would be served. The scaffolded `Dockerfile` also assumes pnpm and
-  `pnpm-lock.yaml`, but this repo uses bun. Do not deploy with it until it runs `ph run switchboard` from this
-  project.
-- The guard relies on `applyPackageSubgraphs`, `unregisterPackage` and `getSubgraphByName` of reactor-api's GraphQL
-  manager (`6.3.0-dev.24`). If an upgrade removes them, the start fails instead of serving the add-on. Re-run the
-  checks above after every Powerhouse upgrade.
-- `preferredEditor: "billing"` on the host's `powerhouse` drive applies only when the drive is created. Existing
-  drives need `SET_PREFERRED_EDITOR`.
-- Checked without a real Renown sign-in: anonymous 401 and the add-on's 404 are verified. Authenticated grants,
-  bootstrap and role behaviour are the `billing-api` tests' job and need a manual pass with real wallets.
-  With `DOCUMENT_MODEL_SUBGRAPHS_ENABLED=false` and `INSPECTION_ENABLED=false` (boot on a temp data dir,
-  2026-12-15): `/d/<drive>` answered with `graphqlEndpoint` `…/graphql/r`, `/graphql/r` served reads and its sync fields
-  (`touchChannel`, `pollSyncEnvelopes`, `pushSyncEnvelopes`), `/graphql/billing-api` answered, and `/graphql/invoice`
-  and `/graphql/document-drive` returned 404. A live Connect sync against such a host is not yet checked.
-- Under `OPEN` (no `.env`) everything is allowed. Never share such a host.
-- The stock invoice editor installs its own attachment service when Connect has none. In development that service
-  targets `http://localhost:4001`, which is not this project's port (`7292`). Watch uploads from private drafts until
-  the private workspace pins the attachment destination (noted for ticket 02).
+This guard covers `ph run switchboard`, `ph vetra`, and the `cli` and `desktop` compounds.
+
+Never put the add-on's provider credentials in Billing's environment or `.env`: `REQUEST_FINANCE_API_KEY`, `REQUEST_FINANCE_EMAIL`, `CLAUDE_API_KEY`, `ALCHEMY_API_KEY`, `SIGNER_PRIVATE_KEY`, `SAFE_API_KEY`, `PRODUCTION_SAFE_ADDRESS`, `DEV_STAGING_SAFE_ADDRESS`. Billing moves no real money.
+
+The embedded stock invoice editor still renders PDF-import and payment buttons. Inside Billing, `DraftEditor` blocks add-on requests and status or payment actions, and refuses private-draft file attachments so nothing uploads to the organization before submission.
+
+## Check Connect settings
+
+In `powerhouse.config.json`:
+
+- `connect.branding`: app name **Powerhouse Billing**, icon master `hosts/connect/branding/billing-icon.png` (1024 px). To update the icon, edit `billing-icon.svg` and re-render sizes `16`, `32`, `64`, `192`, `512`, and `1024` with `rsvg-convert -w <n> -h <n> billing-icon.svg -o billing-icon_<n>x<n>.png`.
+- `connect.packages.externalEnabled: false`: Billing runs only bundled packages.
+- `connect.ai.assistantEnabled: false`, Sentry `dsn: null`, OpenPanel `clientId: ""`: keep off so app activity is not sent to third parties.
+- `connect.reactor`: enforcement flags stay off to match Switchboard. Change them only across Connect and Switchboard together.
+
+## Run the end-to-end harness
+
+Run the real-identity end-to-end suite against a temporary protected Switchboard:
+
+```sh
+node scripts/e2e/run.mjs
+```
+
+The harness builds `dist/` if stale, generates throwaway wallets and offline-verified credentials in `.e2e/identities/` (mode `600`), creates an isolated billing key in `.e2e/billing-signer-keypair.json`, boots the project's Switchboard with `RENOWN_SOURCE=kept` (no `renown.id` calls), sets up an organization drive with `READ` grants, runs `tests/e2e`, and cleans up. Options: `--serve` (keep the host up for browser or manual runs), `--keep` (keep `.e2e/runs/<run>`), `--build` (force `bun run build`), and `--port <n>`.
+
+- **Default administrator identity (acceptance run).** By default, the administrator is your own CLI identity in `.ph/` with a bearer from `ph access-token`. Keep this as the acceptance run.
+- **Generated administrator (`BILLING_E2E_ADMIN=generated`).** Opt-in alternative when `ph login` is unavailable:
+
+  ```sh
+  BILLING_E2E_ADMIN=generated node scripts/e2e/run.mjs
+  ```
+
+  This creates an `admin` persona in `.e2e/identities/admin/` (mode `600`), puts its address in `ADMINS` for that temporary Switchboard only, never touches `.ph/`, and runs no `ph-cli` command.
+
+### Run the browser pass
+
+Start an e2e Switchboard with `--serve` and standalone Connect (`bunx ph-cli run connect --port 6392`), then run:
+
+```sh
+node scripts/e2e/browser.mjs \
+  --connect http://localhost:6392 \
+  --state .e2e/runs/<run>/state.json \
+  --shots <dir> \
+  --playwright <path-to-playwright>
+```
+
+`--playwright` (or `PLAYWRIGHT_PATH`) defaults to `"playwright"` and accepts a module specifier or a directory containing `index.mjs`. Optional flags: `--headed`, `--chromium-path <path>` (or `PLAYWRIGHT_CHROMIUM_PATH`), and `--allow-host <host>` (repeatable). Outbound requests outside `localhost`, `127.0.0.1`, and allowed hosts are blocked and reported. When running against a `BILLING_E2E_ADMIN=generated` server, set `BILLING_E2E_ADMIN=generated` for `browser.mjs` as well.
+
+## Limitations
+
+- **Workspace registry growth (ADR 0010).** One `billing/workspace` document holds the directory, policies, and every submission record so reducer checks stay serial and race-free. It grows by about 1 KB per submission (about 2 MB at 2,000 submissions). Sharding per contributor is a future change if an organization outgrows one document.
+- **Idle-organization repair delay.** Because subgraphs have no document write client outside a request, document repairs wait for the next member command on that workspace until a repair processor is added.
+- **Directory history cap.** `directoryHistory` reads at most 10,000 directory operations (`BOOTSTRAP`, `SAVE_DIRECTORY`, `SET_POLICIES`). Beyond that limit, it answers `UNAVAILABLE`.
+- **Private-draft attachments and moving drafts.** Contributors cannot attach files inside a private draft yet (attach evidence at submission time instead), and device-only drafts cannot be moved to a personal Switchboard in this release (download `.phd` files instead).
+- **Docker image and classic `ph switchboard`.** Neither reads `hosts/switchboard/host.js`, so `deny-package-subgraphs.js` does not run there. The scaffolded `Dockerfile` also assumes `pnpm` and `pnpm-lock.yaml`, while this repository uses `bun`. Do not deploy with it until it runs `ph run switchboard` from this project.
+- **Add-on guard internals.** `deny-package-subgraphs.js` relies on `applyPackageSubgraphs`, `unregisterPackage`, and `getSubgraphByName` in `@powerhousedao/reactor-api` (`6.3.0-dev.24`). If an upgrade removes them, Switchboard fails to start instead of serving the add-on. Re-run the startup checks after every Powerhouse upgrade.
+- **Existing drives and `preferredEditor`.** `preferredEditor: "billing"` on the `powerhouse` drive applies only when the drive is created. Existing drives need `SET_PREFERRED_EDITOR`.
+- **Unprotected `OPEN` mode.** Running without `.env` allows every caller to read, write, and install packages. Never share an `OPEN` host.

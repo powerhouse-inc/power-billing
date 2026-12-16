@@ -6,6 +6,23 @@ This project is a Powerhouse package: document models, and the editors, drive ap
 
 The Powerhouse docs that match this project's version are installed with it. Start with `node_modules/@powerhousedao/ph-cli/dist/docs/README.md`. `AGENTS.md` points coding agents at the same docs.
 
+## Billing
+
+Billing is a Powerhouse Connect Drive App (`editors/billing/`, app id `billing`) backed by document models (`billing/workspace`, `powerhouse/invoice`, and `billing/private-index`), the `billing-api` subgraph (`subgraphs/billing-api/`), and the `billing-index` processor (`processors/billing-index/`).
+
+- **Run a protected organization Switchboard.** Follow [BILLING-OPERATOR.md](BILLING-OPERATOR.md). Copy `.env.example` to `.env`, set `ADMINS`, generate the billing key, build, and start Switchboard:
+
+  ```bash
+  cp .env.example .env
+  node scripts/billing-signer-key.mjs
+  bun run build
+  bunx ph-cli run switchboard
+  ```
+
+- **Integrate with `billing-api`.** Read [billing/API.md](billing/API.md) and `billing/protocol.ts`.
+- **Read the architecture and decisions.** See [docs/contributor-billing-architecture.md](docs/contributor-billing-architecture.md), [CONTEXT.md](CONTEXT.md), and [docs/adr/README.md](docs/adr/README.md).
+- **Run the end-to-end harness.** Run `node scripts/e2e/run.mjs`, or run `BILLING_E2E_ADMIN=generated node scripts/e2e/run.mjs` when `ph login` is unavailable. See [BILLING-OPERATOR.md](BILLING-OPERATOR.md) for the browser pass.
+
 ## Run the project
 
 ```bash

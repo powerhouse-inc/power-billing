@@ -30,27 +30,25 @@ const ws = usePrivateWorkspace({ address, driveId }); // driveId = the ORGANISAT
 
 Behaviour the shell can rely on
 
-- `address` must equal Renown's signed-in user. Mismatch, signed out, or an account switch: `error` set, `drafts` []
-  immediately (derived in render), `create` rejects. A view loaded for another identity is never returned.
-- Drafts are never written to `driveId`. If `driveId` is one of this account's private drives the hook refuses.
-- Connect without a local reactor (remote-only): refused, because a "local" drive would land on a server.
-- `DraftEditor` opens only ids that `usePrivateWorkspace` listed for the current account; anything else shows
-  "not in your private workspace". Keep the hook mounted while a DraftEditor is open (editor.tsx already does).
-- `DraftEditor` renders its own bar: Back, title, location badge, Undo/Redo, "Submit for payment" -> `onSubmit(state)`.
-  It is disabled unless status is DRAFT. If `onSubmit` rejects, its message is shown in the bar.
-- Inside the editor, status and payment actions are refused, the invoice-addon calls (PDF extraction, Request Finance,
-  Safe) are blocked, and attachment upload/view is refused with a message (no upload to the org).
+- `address` must equal Renown's signed-in user. On mismatch, sign-out, or an account switch, `error` is set, `drafts` is `[]` immediately (derived in render), and `create` rejects. A view loaded for another identity is never returned.
+- Drafts are never written to `driveId`. If `driveId` is one of this account's private drives, the hook refuses. Connecting a personal drive on any origin serving the organization's app drive is refused before any token is sent.
+- Connect without a local reactor (remote-only or router-mode multi-reactor `fullReactorClient`) is refused, because a "local" drive would land on a server.
+- One `billing/private-index` document per device, in the device-only drafts drive, holds private-space settings and submission links (including links for drafts in a personal drive). Nothing about submissions reaches the personal Switchboard, and that host needs no Billing model installed.
+- Trust anchor (ADR 0012): Billing reads only private indexes this device created, anchored by id in browser storage (`ph-billing:device-index:v1:<account>`). An index that arrived by sync is never read. Without browser storage, the private space stays closed.
+- Device-only drafts (ADR 0005): `DraftEditor` and `PrivateWorkspaceSettings` warn plainly that drafts live only on this device and offer **Download .phd** per draft. Moving drafts to a personal Switchboard is not implemented in this release.
+- Live sync detection (not prevention): every draft edit checks sync remotes right before writing (`guardDraftDispatch`), and the space re-checks on `onSyncStatusChange` and every 2 s. If a device-only drive gains any remote, if the personal drive syncs with the organization's host or an unidentifiable host, or if a private draft or index also sits in another drive, open drafts close ("Billing stopped editing this draft") and the space refuses. What was already in the drive syncs out as soon as the remote is added.
+- Recovery and Reset: refusals carry a `recovery` (`none`, `reset`, `settings`, or `connect`), and Settings shows only allowed actions. **Reset** retires this device's index anchors (never read again, though retired drives stay watched for organization-host sync) and drops legacy browser-storage entries. The next draft starts a new device-only drafts drive, while older drafts remain in Connect. Reset is disabled under `connect` recovery so the sync warning stays on until the remote is removed in Connect.
+- `DraftEditor` opens only ids that `usePrivateWorkspace` listed for the current account. Anything else shows "This draft is not in your private workspace". Keep the hook mounted while a `DraftEditor` is open (`editor.tsx` already does).
+- `DraftEditor` renders its own bar: Back, title, location badge, Download .phd, Undo/Redo, and "Submit for payment" calling `onSubmit(state)`. Submit is disabled unless status is `DRAFT`. If `onSubmit` rejects, its message is shown in the bar.
+- Inside the editor, status and payment actions are refused, the invoice-addon calls (PDF extraction, Request Finance, Safe) are blocked, and attachment upload and view are refused with a message so nothing uploads to the organization.
 - `PublishedInvoice` is inert and read-only, falling back to a plain summary if the editor cannot render it.
-- Neither root carries `bl-invoice-embed` any more: your wrappers already add it (a nested one gave double borders).
+- Neither root carries `bl-invoice-embed` any more: the shell wrappers already add it.
 
 Requests (non-blocking)
 
-1. UI agent: `.billing .bl-invoice-embed { overflow: hidden }` stops my sticky draft bar from sticking. `overflow: clip`
-   keeps the rounded corners and lets sticky work.
-2. UI agent (optional): when `!canSubmitToOrg`, my Submit button still calls `onSubmit`. Either refuse in
-   `openConfirmForState` (you already show the callout), or ask me for a `canSubmit` prop.
-3. PM / package owner: private-draft attachments need `@powerhousedao/reactor-attachments` declared as a dependency
-   (it is only transitive today). Then I can route attachments to the personal Switchboard's store instead of refusing.
+1. UI agent (done): `.billing .bl-invoice-embed` now uses `overflow: clip` in `design-system/billing.css`, and `style.css` imports `./design-system/private.css`.
+2. UI agent (optional): when `!canSubmitToOrg`, the Submit button still calls `onSubmit`. Either refuse in `openConfirmForState`, or add a `canSubmit` prop.
+3. PM / package owner (withdrawn in F3): `@powerhousedao/reactor-attachments` is not needed while private attachments are refused.
 
 ## 2026-12-15 — Fix pass F3 changes (no contract change)
 

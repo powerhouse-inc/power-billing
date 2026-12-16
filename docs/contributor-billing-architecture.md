@@ -1,289 +1,145 @@
-# Contributor Billing App
+# Contributor Billing architecture
 
-## One Connect Drive App with private drafts and shared payments
+How the Powerhouse Billing Connect Drive App separates private drafts from organization invoicing, stores all state in document models, and enforces access per document.
 
-**Architecture proposal · 15 December 2026**  
-[Try the interactive billing example](index.html#billing) · [Read the authorization guide](powerhouse-authorization/references/authorization.md#contributor-billing-app)
+[Interactive billing demo](index.html#billing) · [Authorization guide](powerhouse-authorization/references/authorization.md#contributor-billing-app) · [Architecture decisions](adr/README.md) · [Operator runbook](../BILLING-OPERATOR.md)
 
-Alice prepares an invoice on her laptop. She can keep it there or sync it to a personal Switchboard that she administers. On another device, she signs in with the same Renown identity, connects that private drive and continues editing. When she chooses **Submit for payment**, the organization receives a separate invoice with the fields and files she reviewed. Jeroen opens the same app to review and pay it. He never needs access to Alice’s drive.
+## Overview
 
-The proposal uses the existing Powerhouse invoice model and editor. The personal storage settings, combined dashboard and publication workflow are features to build. The linked demo uses fictional records and makes no live connections.
+One Connect Drive App (`editors/billing/`, app id `billing`) serves contributors, reviewers, payment operators, and administrators. A contributor prepares private drafts in their own local reactor or on an optional personal Switchboard they control. When they choose **Submit for payment**, the organization's Switchboard publishes a separate `powerhouse/invoice` document into a protected ledger drive holding only the allow-listed fields and selected evidence. Finance reviews and records payments on that published invoice without ever accessing the contributor's private drive.
 
-[Architecture](#1-one-application-three-places-to-store-data) · [Knowledge Vault pattern](#2-the-knowledge-vault-pattern) · [Contributor view](#3-what-alice-sees) · [Personal Switchboard](#4-personal-switchboard-settings) · [Submit](#5-submit-for-payment) · [Finance](#6-what-jeroen-sees) · [Permissions](#7-who-can-do-what) · [Implementation](#8-implementation-map) · [Acceptance tests](#9-acceptance-tests)
+All billing state lives in Powerhouse document models (ADR 0001). Relational tables exist only as derived processor read models that rebuild from the reactor's operation store.
 
-## 1. One application, three places to store data
-
-One app URL, one navigation shell and one set of editors serve both roles. Connect opens the billing Drive App on a drive route. The app combines the selected drive with explicitly chosen clients for private storage and organization requests. Everyday work stays in the same interface.
+## Where data lives
 
 ```text
-┌──────────────────────────────────────────────────────────────────────────┐
-│                       Contributor Billing App                            │
-│                         Connect + Renown                                 │
-├──────────────────────┬───────────────────────────────────────────────────┤
-│ My invoices          │ Invoice editor · profile · receipts               │
-│ Settings             │ Personal storage · connected drive · sync status  │
-│ Finance              │ Review · payments · contributors · reports        │
-└──────────┬───────────┴─────────────────────────────────────┬─────────────┘
-           │ Private work                                    │ Submit a copy
-           ▼                                                 ▼
-┌──────────────────────────┐                    ┌──────────────────────────┐
-│ Local reactor            │                    │ Organization Switchboard │
-│ On Alice’s device        │                    │ Billing API              │
-│ Local drafts and files   │                    │ Submitted invoices       │
-│ Personal drive replica   │                    │ Reviews and payments     │
-└──────────┬───────────────┘                    │ Contributor membership   │
-           ↕ Optional private sync              └──────────────────────────┘
-┌──────────────────────────┐
-│ Personal Switchboard     │
-│ Administered by Alice    │     No drive sync to the organization
-│ Dedicated billing drive  │
-│ Drafts, profile, files   │
-└──────────┬───────────────┘
-           ↕ Same personal drive
-┌──────────────────────────┐
-│ Alice’s second device    │
-│ Same Connect application │
-└──────────────────────────┘
++--------------------------------------------------------------------------+
+|                       Powerhouse Billing Drive App                       |
+|                            Connect + Renown                              |
++----------------------+---------------------------------------------------+
+| My invoices          | Private drafts, published copies, evidence        |
+| Review / Payments    | Review queue, decided invoices, payment stages    |
+| Access / Settings    | Directory, policies, directory history, private   |
++----------+-----------+-------------------------------------+-------------+
+           | Private work                                    | Submit copy
+           v                                                 v
++--------------------------+                    +--------------------------+
+| Local reactor            |                    | Organization Switchboard |
+| On contributor's device  |                    | billing-api subgraph     |
+| Device-only drafts drive |                    | BillingIndex processor   |
+| billing/private-index    |                    | Ledger drive (protected) |
++----------+---------------+                    |  - billing/workspace     |
+           | Optional private sync              |  - published invoices    |
+           v                                    | Attachments store        |
++--------------------------+                    +--------------------------+
+| Personal Switchboard     |
+| Controlled by contributor|     No sync or link between private drives,
+| Dedicated private drive  |     the app drive, and the ledger drive.
+| Synced drafts            |
++--------------------------+
 ```
 
-| Where                          | Who controls it                           | What belongs there                                                                                              |
-| ------------------------------ | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Local reactor                  | Contributor on this device                | Device-only drafts, offline changes, and local replicas of drives this device connects to                       |
-| Personal Switchboard, optional | Contributor or their chosen host operator | Private billing drive, synchronized drafts, personal profile, receipts, timesheets and private submission links |
-| Organization Switchboard       | Organization                              | Membership, billing instructions, published invoice copies, approved attachments, payment evidence and status   |
+| Location                                | Who controls it                          | What lives there                                                                                                                                                                                            |
+| --------------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local reactor (browser)                 | Contributor on this device               | Device-only drafts, `billing/private-index` (private-space settings and draft-to-submission links), and local replicas of connected drives.                                                                 |
+| Personal Switchboard (optional)         | Contributor                              | Dedicated private drive syncing private drafts across devices. Needs `powerhouse/invoice` (`2.0.1`) and no Billing models. Receives no submission links.                                                    |
+| Organization Switchboard (app drive)    | Organization host operator               | The drive members open in Connect (`preferredEditor: "billing"`). Holds member `READ` grants and no billing documents.                                                                                      |
+| Organization Switchboard (ledger drive) | Organization Switchboard (`billing-api`) | One `billing/workspace` document (directory, policies, submission registry) and one published `powerhouse/invoice` document per submission. Ownerless, explicitly protected, with no link to the app drive. |
 
-**Sync** keeps copies of the same private drive on Alice’s devices. **Publication** creates an independent organization record. There is no parent-child relationship between Alice’s private drive and the finance drive. Never sync the entire finance drive to every contributor.
+## Document models and trust anchors
 
-## 2. The Knowledge Vault pattern
+Billing bundles three document models (`powerhouse.manifest.json`, `document-models/`):
 
-The design follows [Knowledge Vault’s drive editor](https://github.com/apeiron-M/bai-knowledge-note/blob/2d27ccda71c5e6f58c807e67dcb2561a0a099e49/editors/knowledge-vault/editor.tsx) and [DriveExplorer](https://github.com/apeiron-M/bai-knowledge-note/blob/2d27ccda71c5e6f58c807e67dcb2561a0a099e49/editors/knowledge-vault/components/DriveExplorer.tsx). A React shell combines custom views with the editor of the active Powerhouse document.
+- **`billing/workspace` v1 (`.bws`).** One document per organization in the ledger drive holds the organization metadata, directory, policies, and submission registry (ADR 0010). Because the reactor runs one document's operations one at a time, reducer checks enforce every rule that could race (role checks, duplicate invoice numbers, single correction replacement, submission caps, and in-flight decision gates).
+- **`powerhouse/invoice` v1 and v2.** Re-exported from `@powerhousedao/invoice/document-models/invoice` in `document-models/invoice/index.ts` so Connect and Switchboard load the model without `@powerhousedao/invoice`'s editors, processors, or unguarded `invoice-addon` subgraph. Each submission creates a new v2 invoice document in the ledger drive whose operation history records the finance lifecycle.
+- **`billing/private-index` v1 (`.bpi`).** One document per device in the contributor's device-only drafts drive holds private-space settings and links from private drafts to their submissions (ADR 0012).
 
-| Knowledge Vault          | Proposed billing equivalent |
-| ------------------------ | --------------------------- |
-| VaultShell               | BillingShell                |
-| VaultSidebar             | BillingSidebar              |
-| DriveExplorer            | BillingExplorer             |
-| NoteList                 | InvoiceList                 |
-| SourceList               | ReceiptList                 |
-| GraphView                | PaymentOverview             |
-| HealthDashboard          | FinanceDashboard            |
-| AccessView               | ContributorManagement       |
-| Knowledge Note Editor    | Existing Invoice Editor     |
-| Knowledge Graph Subgraph | Billing Subgraph            |
+### Organization trust anchor
 
-The vault’s [remote-first client](https://github.com/apeiron-M/bai-knowledge-note/blob/2d27ccda71c5e6f58c807e67dcb2561a0a099e49/editors/knowledge-vault/lib/remote-first.ts) and [activation hook](https://github.com/apeiron-M/bai-knowledge-note/blob/2d27ccda71c5e6f58c807e67dcb2561a0a099e49/editors/knowledge-vault/hooks/use-remote-first.ts) direct editor traffic to the vault server while it is active. Billing needs both destinations active at once. Route each read, write and upload using the record’s origin. Give the editor the corresponding document and dispatch function. Avoid a global client swap when a user opens an invoice.
+Any signed-in user can create a `billing/workspace` document through generic GraphQL, and Switchboard signs generic mutations with its host key. To prevent a forged workspace from claiming an organization's app drive, `billing-api` signs `BOOTSTRAP` and `RETIRE_WORKSPACE` with a dedicated P-256 `did:key` key pair, the **billing key**, separate from the Switchboard host key (ADR 0011).
 
-## 3. What Alice sees
+The `BillingIndex` processor (`processors/billing-index/`, namespace `BillingIndex`) indexes validly v2-signed `BOOTSTRAP` and `RETIRE_WORKSPACE` operations in the read-model database and trusts only the billing key and any rotated keys listed in `BILLING_SIGNER_PREVIOUS_DIDS`. Before accepting a candidate workspace, `billing-api` verifies the document itself: its type, organization fields, `retired: false`, explicit protection with no owner and zero grants on both the workspace and the ledger drive, and parent edges (the ledger drive is the workspace's only `child` parent, and the ledger drive has no parent). Earliest reactor-assigned `ordinal` wins.
 
-```text
-┌──────────────────────────────────────────────────────────────────────┐
-│ Powerhouse Billing                                         Alice     │
-├──────────────────┬───────────────────────────────────────────────────┤
-│ Overview         │ My invoices                         + New invoice │
-│                  │                                                   │
-│ MY WORKSPACE     │ Outstanding $5,000   Received $15,000   Drafts 2  │
-│ ▸ My invoices    │                                                   │
-│   My profile     │ Invoice    Amount    Status        Location       │
-│   Receipts       │ INV-005    $5,000    Draft         Personal cloud │
-│   Timesheets     │ INV-004    $2,500    Draft         This device    │
-│                  │ INV-003    $5,000    Submitted     Organization   │
-│ ORGANIZATION     │ INV-002    $5,000    Received      Organization   │
-│   Billing info   │ INV-001   $10,000    Received      Organization   │
-│   Payment data   │                                                   │
-│ Settings         │ Personal Switchboard · connected                  │
-└──────────────────┴───────────────────────────────────────────────────┘
-```
+### Device trust anchor
 
-**My invoices** combines device-only drafts, private synchronized drafts and the signed-in contributor’s authorized submissions. Show a location and sync state so Alice knows what she can recover on another device. Key records by source, canonical document ID and branch. Use a private mapping to group a submitted draft with its published copy. Invoice numbers can repeat across contributors.
+On the contributor's device, a `billing/private-index` document cannot vouch for itself because a synced drive could deliver an untrusted index. Browser storage keeps only the ids of the `billing/private-index` documents this device created, keyed per account under `ph-billing:device-index:v1:<account>` (ADR 0012). Billing ignores any index whose id is not anchored there, and keeps the private space closed if browser storage is unavailable.
 
-While offline, Alice can edit available private data. Label cached finance results with their last refresh time. A submission is pending until the organization confirms it. Keep unsent work visible after a failed connection.
+## Private drafts and personal Switchboard
 
-## 4. Personal Switchboard settings
+- **Device-only drafts (ADR 0005).** Billing starts in device-only mode. Drafts saved on this device are lost if browser storage is cleared and cannot be moved to a personal Switchboard in this release. Billing warns plainly and provides **Download .phd** per draft for backup and re-import.
+- **Personal Switchboard (optional).** A contributor may connect a single-user Switchboard (`ADMIN_ONLY`) by entering `https://<host>/d/<drive>` in **Settings > Private workspace** and confirming trust in that exact origin before Billing sends a Renown bearer token. Billing refuses any origin serving the organization's app drive.
+- **Detection, not prevention.** Connect allows adding a sync remote to any local drive. Billing checks sync remotes right before every draft edit (`guardDraftDispatch`), on `onSyncStatusChange`, and every 2 s. If a device-only drive gains any remote, if the personal drive syncs with the organization's host or an unidentifiable host, or if a private draft or index also appears in another drive, Billing stops editing open drafts ("Billing stopped editing this draft") and closes the private space. Documents already in that drive sync out as soon as the remote is added.
+- **Reset.** In **Settings > Private workspace**, **Reset** retires the account's device anchors (so Billing stops reading them while continuing to watch retired drives for organization-host sync) and clears legacy browser-storage entries. The next draft creates a fresh device-only drafts drive. Older drafts stay in Connect until browser storage is cleared. Reset is disabled when a private drive is actively syncing with the organization's host.
+- **Editor guards.** `DraftEditor` wraps `@powerhousedao/invoice`'s editor, blocks status and payment actions, blocks add-on network calls, and installs a refusing attachment service so private drafts never upload files to the organization before submission.
 
-Make the connector optional and specific to the signed-in contributor. Start in **This device only** mode. Connecting an existing private drive sets the suggested destination for new private work. Existing local files stay where they are until Alice deliberately copies them.
+## Submission, review, and payment lifecycle
 
-```text
-Settings / Personal Switchboard                         Alice
-──────────────────────────────────────────────────────────────
-Renown identity      Alice’s verified wallet and chain
-Drive URL            https://alice.example/d/private-billing
-Drive administrator  Alice
-New private files    ( ) This device   (●) Personal Switchboard
-Device               Laptop
-Sync                 Up to date                  Last checked 14:32
+### Submit for payment
 
-[ Check connection ]  [ Copy selected drafts ]  [ Disconnect ]
-──────────────────────────────────────────────────────────────
-Organization         Powerhouse · connected separately
-Finance receives only submissions you choose to publish.
-```
+1. Connect uploads selected evidence bytes to the organization Switchboard and sends their `attachment://v1:<sha256>` refs with the invoice fields and an opaque `submissionKey` per draft revision.
+2. `billing-api` validates and sanitizes allow-listed fields (dropping notes, unselected files, wallet `rpc` URLs, and unknown keys), runs a dry run of the invoice actions, and claims the submission on the Billing workspace (`CLAIM_SUBMISSION`, content-addressed id from contributor address and `submissionKey`). A ref already used by another contributor is refused.
+3. `billing-api` creates an explicitly protected, ownerless `powerhouse/invoice` document in the ledger drive, attaches its id to the claim (`ATTACH_INVOICE`), and dispatches the invoice actions ending with `ISSUE`.
+4. `billing-api` grants the contributor `READ` on the `PUBLISHING` invoice and checks each evidence ref as the contributor for up to 2 s. If any file is still pending or not yet indexed, the claim stays `PUBLISHING` and `billing-api` answers `EVIDENCE_PENDING`. Retrying with the same `submissionKey` resumes publication.
+5. `PUBLISH_SUBMISSION` moves the claim to `PUBLISHED` (`ISSUED`), and `billing-api` syncs per-document `READ` grants to reviewers.
 
-### First device
+### Review, second review, and payments
 
-1. **Prepare the host.** Alice runs or chooses a trusted Switchboard with persistent storage, the compatible invoice package and attachment support. She creates a dedicated private billing drive and gives her verified identity access. Alice can list her own wallet address in that instance’s `ADMINS`. A read or write grant alone does not establish server administration.
-2. **Verify the destination.** Enter the full HTTPS drive URL, including `/d/<drive-id-or-slug>`. Confirm the trusted host before authenticated discovery. Check the returned canonical drive ID, GraphQL endpoint, available permissions and model versions. Display which account and host will be used. Offer a connection check with a disposable record to verify a write and an independent read back. A successful read alone proves only read access.
-3. **Choose where new work goes.** With personal sync selected, create each new private document in the connected personal drive through the local reactor. Changes sync to Alice’s Switchboard. Mark pending, failed and confirmed writes distinctly. Use a local-only option for individual drafts. Offer an explicit copy of selected older drafts and attachments, with verification before the user removes any originals.
-4. **Preserve isolation.** Keep the connection preference private and keyed to the verified account, chain and device. The finance API needs neither the private host URL nor credentials for it. Changing personal storage must leave the organization endpoint and Renown identity configuration intact.
+| Stage                                 | Authorized actor                                                                | Invoice v2 operation                                                          | Result                                                                                                                                                                             |
+| ------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Review                                | Reviewer (not owner)                                                            | `ACCEPT` (with `payAfter`) or `REJECT` (with reason and `final`)              | `ACCEPTED`, or `REJECTED` (return for correction, or reject for good)                                                                                                              |
+| Second review (ADR 0007)              | Contributor, then reviewer (not owner)                                          | New published invoice with `replaces` and required one-line `changeNote`      | New version keeps the invoice number and queue position by chain start time. Returned version stays read-only. Reviewers see computed field, line-item, total, and evidence diffs. |
+| Schedule payment                      | Payment operator (not owner, not approver if policy is on)                      | `SCHEDULE_PAYMENT` (after `payAfter`)                                         | `PAYMENTSCHEDULED`                                                                                                                                                                 |
+| Record transfer                       | Payment operator (not owner, not approver if policy is on)                      | `REGISTER_PAYMENT_TX` (server records its own time)                           | `PAYMENTSENT`                                                                                                                                                                      |
+| Confirm receipt                       | Owner (including former members)                                                | `CONFIRM_PAYMENT` (exact invoice total)                                       | `PAYMENTRECEIVED`                                                                                                                                                                  |
+| Payment problem (ADR 0004)            | Payment operator (`PAYMENTSCHEDULED` or `PAYMENTSENT`) or owner (`PAYMENTSENT`) | `REPORT_PAYMENT_ISSUE`                                                        | `PAYMENTISSUE`                                                                                                                                                                     |
+| Pay again or close payment (ADR 0004) | Payment operator (not owner, not approver if policy is on)                      | `REAPPROVE_PAYMENT` or `CLOSE_PAYMENT` (`UNDERPAID`, `OVERPAID`, `CANCELLED`) | Back to `ACCEPTED`, or `PAYMENTCLOSED` (reopenable with Pay again)                                                                                                                 |
 
-A simple **dedicated, single-user** personal Switchboard could use the following host policy. Supply Alice’s own wallet address on that host. This assumes a compatible Renown verifier, protected infrastructure and no other users who need access.
+Billing moves no real money. The stock `invoice-addon` subgraph is blocked by `hosts/switchboard/plugins/deny-package-subgraphs.js`.
 
-```dotenv
-AUTH_ENABLED=true
-ADMINS=0x1111111111111111111111111111111111111111
-DOCUMENT_PERMISSIONS_ENABLED=false
-REQUIRE_AUTHENTICATED_CALLER=true
-```
+Two-document writes (workspace gate plus invoice action) use `BEGIN_TRANSITION` and `COMPLETE_TRANSITION`. If a command crashes between writes, stale claims and decisions are repaired before the next member command on that workspace, while a background reader sweep reconciles permission rows every 5 minutes (see [BILLING-OPERATOR.md](../BILLING-OPERATOR.md)).
 
-This selects `ADMIN_ONLY`. The sample address is a placeholder. If the host also serves other people, use appropriate document permissions, audit inherited access and review every operator with global rights. Alice’s admin status on her host grants no authority over the organization. Jeroen’s finance role grants no authority over Alice’s host.
+## Access, policies, and directory history
 
-### Second device
+### Roles and per-document grants
 
-Alice opens the same app, signs in with the same wallet on the same chain, and authorizes the new app instance. The second device can have a different `did:key`. Both hosts must recognize its credentials. For policies tied to a creator key, provide a recovery administration grant or a deliberate key-transfer procedure.
+`billing-api` writes every billing document as the host signer and manages `READ` rows on published invoice documents automatically (`subgraphs/billing-api/readers.ts`). No member holds `WRITE` on the app drive, the ledger drive, the Billing workspace, or any published invoice.
 
-For the first release, Alice re-enters the private drive URL or imports a QR code containing only that URL and an expected drive ID. Confirm the endpoint again. The app connects and waits for sync. **Signing in alone does not discover a personal Switchboard.** Automatic discovery would require a separately designed private settings service or user-controlled configuration.
+| Actor                    | Private drafts                   | App drive      | Published invoices                                                                                                                                                              |
+| ------------------------ | -------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Contributor              | Own only                         | `READ`         | Own submissions (and own `PUBLISHING` invoice while checking evidence)                                                                                                          |
+| Former member (ADR 0008) | Own only                         | None (revoked) | Own published invoices: read, confirm receipt, and report a payment problem                                                                                                     |
+| Reviewer                 | Own only (with contributor role) | `READ`         | Other members' `ISSUED` invoices, every version in an `ISSUED` correction chain (ADR 0007), and invoices they personally decided while they keep the `reviewer` role (ADR 0006) |
+| Payment operator         | Own only (with contributor role) | `READ`         | Other members' invoices in `ACCEPTED`, `PAYMENTSCHEDULED`, `PAYMENTSENT`, `PAYMENTISSUE`, and `PAYMENTCLOSED`                                                                   |
+| Administrator            | Own only (with contributor role) | `READ`         | None from the `admin` role alone. Manages directory, policies, and directory history.                                                                                           |
+| Host operator (`ADMINS`) | None from `ADMINS`               | Owner or admin | Bypasses all host document permissions. Bootstraps unconfigured organizations. Keep separate from Billing members in production (ADR 0010).                                     |
 
-On the second device, Alice can open synchronized INV-005 and her submitted invoices. Device-only INV-004 stays on her laptop. Before promising a file is available elsewhere, confirm its bytes reached the personal attachment store. A document reference alone is insufficient.
+`billing-api` revokes `READ` access before dispatching a workspace change that ends it, so a failed revocation leaves the workspace unchanged. Evidence downloads go through Connect's `useAttachments` with `SubmissionDetail.documentId`, and Switchboard serves bytes only to current `READ` holders of that invoice document.
 
-### Disconnect, sign out and recover
+### Policies and directory history
 
-- **Disconnect** stops sync for this account and device. Warn about pending local changes and provide retry or export. Do not delete the drive, silently redirect writes or assume cached data disappeared. Offer local removal separately and preserve other devices.
-- **Sign out** stops subscriptions, clears active identity state and closes access to local records and cached files. Isolate browser storage and worker state by account. On a shared computer, use separate protected profiles or encrypted private storage. A hidden sidebar is insufficient.
-- **Loss of access** to the organization leaves Alice’s own drive under her control. Loss of access to her personal server cannot recall invoices that finance already received. Keep independent backups. Synchronized deletion can propagate.
-- **Trust** extends to the person running a host and to software that can read local drafts. Private storage keeps drafts outside ordinary finance access. A signature does not encrypt data. If privacy must also withstand an untrusted app publisher, use a trusted, independently distributed client and design key management accordingly.
+Two optional organization policies live in the Billing workspace, both off by default:
 
-## 5. Submit for payment
+- **`separateApproverAndPayer` (ADR 0002).** Prevents the approver of an invoice from scheduling, recording, reporting a payment problem on, paying again, or closing its payment.
+- **`adminRoleChangesNeedAnotherAdmin` (ADR 0003).** Prevents an administrator from changing any of their own roles. Dropping your own `admin` role is always refused.
 
-```text
-┌───────────────────────────────────────────────────────────────┐
-│ Invoice INV-005                         Private draft         │
-│ Issuer       Alice Consulting                                 │
-│ Recipient    Powerhouse                                       │
-│ Amount       $5,000 USD                                       │
-│                                                               │
-│ Share with Powerhouse finance                                 │
-│ [x] Invoice.pdf      [x] Timesheet.pdf     [ ] Private notes  │
-│                                                               │
-│      [ Save draft ]                 [ Submit for payment ]    │
-└───────────────────────────────────────────────────────────────┘
-```
+Every member reads the policies. Administrators change them and view a read-only **directory history** built by replaying the workspace's `BOOTSTRAP`, `SAVE_DIRECTORY`, and `SET_POLICIES` operations (ADR 0010).
 
-```text
-Alice’s device ⇄ Alice’s personal Switchboard (optional)
-       │
-       │ Private invoice A123 · INV-005 · DRAFT
-       │ Alice approves the fields and attachments to publish
-       ▼
-Organization billing API → Submission B456 · INV-005 · ISSUED
-       │                                  │
-       │ Receipt and status               ▼
-       └──────────────→ My invoices       Finance review
-```
+## Implementation map
 
-1. Alice reviews the recipient organization, amount, payment destination and selected evidence. Validate the invoice under its actual model version.
-2. Authenticate the request to the organization. Verify current contributor membership, organization and submit authority. Never rely on a wallet supplied in the invoice body as proof of ownership.
-3. Build a new submission from an allowlist of approved fields. Exclude draft operations, unrelated files, private notes, private URLs, access lists and credentials. Use a stable submission key per revision and retry it after timeouts.
-4. Create an independent protected organization document. Bind its canonical ID to the verified contributor and organization before exposing it. Transfer only the chosen attachments to the organization’s authorized store and verify them.
-5. Apply the invoice model’s `ISSUE` action with the invoice number and issue date. Check the resulting state and job outcomes. Publish to the review queue only when the required files and permissions are ready. Failed attempts must stay out of review.
-6. Return the submission ID, revision and status. Save the private link from A123 to B456. Mark that private revision as submitted in the app and prevent accidental repeat submission. The published document has its own history. Alice’s later edits cannot silently change what finance approved.
-7. For a correctable rejection, return the reason, let Alice edit privately and submit a linked revision. Preserve prior evidence, enforce final rejection rules and keep only one revision payable. Reconcile concurrent submissions from two devices on the organization server.
+| Path                                     | Responsibility                                                                                                                                                                                                                                                                                              |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document-models/billing-workspace/`     | `billing/workspace` v1 document model (directory, policies, submission registry, reducer invariants).                                                                                                                                                                                                       |
+| `document-models/billing-private-index/` | `billing/private-index` v1 document model (device-only private settings and submission links).                                                                                                                                                                                                              |
+| `document-models/invoice/`               | Re-exports `powerhouse/invoice` v1, v2, and upgrade manifest without `invoice-addon`.                                                                                                                                                                                                                       |
+| `processors/billing-index/`              | `BillingIndex` relational processor (`BillingIndex` namespace) and billing key loader (`signer.ts`).                                                                                                                                                                                                        |
+| `subgraphs/billing-api/`                 | `billing-api` subgraph: typed GraphQL schema (`schema.ts`, `resolvers.ts`), authorization and lifecycle (`api.ts`), Switchboard adapter (`documents.ts`), per-document grant reconciler (`readers.ts`), views (`view.ts`), correction diffs (`changes.ts`), and directory history (`directory-history.ts`). |
+| `billing/protocol.ts`                    | Shared wire contract, typed GraphQL query and mutation builders, and response parsing.                                                                                                                                                                                                                      |
+| `editors/billing/`                       | Connect Drive App shell (`editor.tsx`, `components/BillingShell.tsx`), role views, access and policy screens, evidence upload and preview (`components/EvidenceSection.tsx`, `lib/orgAttachments.ts`), and correction comparison.                                                                           |
+| `editors/billing/private/`               | Private workspace hook (`usePrivateWorkspace.tsx`), `DraftEditor`, `PublishedInvoice`, device index registry (`registry.ts`), browser trust anchors (`device-anchor.ts`), sync-remote guards (`guards.ts`), and personal Switchboard verification (`personal-endpoint.ts`).                                 |
+| `hosts/switchboard/`                     | Switchboard host definition (`host.js`) and stock add-on guard plugin (`plugins/deny-package-subgraphs.js`).                                                                                                                                                                                                |
+| `scripts/billing-signer-key.mjs`         | Generates and inspects the billing key in `.env`.                                                                                                                                                                                                                                                           |
+| `scripts/e2e/`                           | Real-identity end-to-end test harness (`run.mjs`, `identities.mjs`, `switchboard.mjs`, `browser.mjs`).                                                                                                                                                                                                      |
 
-**File handling is a separate decision.** The current [invoice PDF helper](https://github.com/powerhouse-inc/invoice/blob/dc7c19fe5cf05ce306182e80b323a41e6dbd3fac/editors/invoice-editor/uploadPdfChunked.ts) sends PDF chunks to an add-on for extraction. Keep the draft workflow local or direct it to a contributor-approved personal service. Explain any external processing before upload. A personal attachment reference does not give finance access to its bytes.
+## Connect reactor topology
 
-## 6. What Jeroen sees
-
-Jeroen signs in at the same URL. His verified finance membership enables additional screens. A finance user who also contributes keeps a separate personal workspace.
-
-```text
-┌──────────────────────────────────────────────────────────────────────┐
-│ Powerhouse Billing                                        Jeroen     │
-├──────────────────┬───────────────────────────────────────────────────┤
-│ Overview         │ Finance dashboard                                 │
-│ MY WORKSPACE     │ To review $12,500   To pay $24,000                │
-│   My invoices    │ Paid this month $87,000                           │
-│   My profile     │                                                   │
-│   Receipts       │ Contributor    Invoice    Amount    Status        │
-│ FINANCE          │ Alice          INV-005    $5,000    Issued        │
-│ ▸ Dashboard      │ Bob            INV-012    $4,000    Issued        │
-│   Review         │ Carol          INV-003    $3,500    Issued        │
-│   Payments       │ David          INV-008    $8,000    Accepted      │
-│   Contributors   │                              [ Review invoices ]  │
-│   Reports        │                                                   │
-└──────────────────┴───────────────────────────────────────────────────┘
-```
-
-The rows illustrate a subset of the dashboard. Compute totals over authorized records, grouped by currency. Historical totals require separate reporting rights. Review contains `ISSUED` submissions. Payments contains `ACCEPTED`, `PAYMENTSCHEDULED`, `PAYMENTSENT` and `PAYMENTISSUE`. Distinguish payable items from transfers already in progress.
-
-| Workflow step      | Authorized actor                                    | Invoice v2 outcome                                                                                     |
-| ------------------ | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Accept or return   | Finance reviewer                                    | `ACCEPT` with `payAfter` → `ACCEPTED`, or `REJECT` with a reason → `REJECTED`                          |
-| Start payment      | Authorized finance user through the payment service | After eligibility and provider checks, `SCHEDULE_PAYMENT` records the attempt and processor reference  |
-| Verify transfer    | Reconciliation service                              | `REGISTER_PAYMENT_TX` records verified transfer evidence → `PAYMENTSENT`                               |
-| Confirm receipt    | Contributor who owns the submission                 | `CONFIRM_PAYMENT` with the matching payment ID and amount → `PAYMENTRECEIVED`                          |
-| Resolve exceptions | Authorized staff                                    | Investigate `PAYMENTISSUE` before reapproval or closure. `PAYMENTCLOSED` alone does not prove receipt. |
-
-The Safe and Request Finance integrations require separate payment authorization. Re-read the approved revision and verified beneficiary, enforce the pay-after date, reserve one durable attempt and reconcile provider responses before retrying. An offline approval or a successful proposal alone cannot establish settlement.
-
-## 7. Who can do what
-
-| Action                                       | Contributor                    | Finance administrator                       |
-| -------------------------------------------- | ------------------------------ | ------------------------------------------- |
-| Create and edit private drafts               | Own only                       | Own only, with contributor role             |
-| Connect a personal Switchboard               | Own only                       | Own only                                    |
-| Read somebody else’s private drafts or files | No                             | No                                          |
-| Submit an invoice                            | Own only                       | Own only, with contributor role             |
-| Read submitted invoices                      | Own only                       | Authorized organization and workflow stages |
-| Accept, return or schedule                   | No                             | Eligible invoices from other contributors   |
-| Initiate Safe or Request Finance payment     | No                             | With payment authority, never for self      |
-| Confirm receipt                              | Own only                       | Own only, with contributor role             |
-| Change personal drive access                 | As authorized on personal host | No authority from finance role              |
-
-Check these decisions in the billing API, including direct IDs, slugs, attachments, search, exports and live updates. The app’s finance administrator is an organization role. Switchboard’s `ADMINS` is a host-wide operator list. Removing organization membership must stop further organization requests without touching personal storage.
-
-## 8. Implementation map
-
-| Proposed component               | Responsibility                                                                                                |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `editors/contributor-billing/`   | Drive App shell, role-specific sidebar, combined invoice list, location indicators and finance dashboard      |
-| `hooks/usePrivateWorkspace.ts`   | Bind account, device and private drive. Restore the selected location after verification.                     |
-| `lib/personal-switchboard.ts`    | Verify the trusted destination, register the private drive, observe sync and disconnect safely                |
-| `hooks/useMyInvoices.ts`         | Merge private drafts with caller-authorized organization rows, including status and revision links            |
-| `lib/publish-invoice.ts`         | Preview fields, copy selected files and retry one submission safely                                           |
-| `subgraphs/contributor-billing/` | Check callers, roles and ownership. Serve the contributor and finance inboxes and authorize payment commands. |
-| `processors/billing-index/`      | Provide candidate rows for reporting. Recheck access and current state before serving.                        |
-
-Reuse the existing [invoice editor](https://github.com/powerhouse-inc/invoice/tree/dc7c19fe5cf05ce306182e80b323a41e6dbd3fac/editors/invoice-editor), [invoice model](https://github.com/powerhouse-inc/invoice/tree/dc7c19fe5cf05ce306182e80b323a41e6dbd3fac/document-models/invoice/v2) and the [invoice add-on](https://github.com/powerhouse-inc/invoice/blob/dc7c19fe5cf05ce306182e80b323a41e6dbd3fac/subgraphs/invoice-addon/index.ts). New modules above are relative to the billing editor or package root as appropriate. A new submission model is optional. A separate invoice document with a protected submission record can carry the initial workflow.
-
-### Connect wiring
-
-Use a full local reactor with a sync manager, such as the invoice package’s [standalone Connect worker](https://github.com/powerhouse-inc/invoice/blob/dc7c19fe5cf05ce306182e80b323a41e6dbd3fac/hosts/connect/host.js). The [host topology guide](https://github.com/powerhouse-inc/invoice/blob/dc7c19fe5cf05ce306182e80b323a41e6dbd3fac/hosts/README.md) distinguishes a worker with synchronized drives from a remote-only client. Test in the former. Vetra’s remote-only configuration cannot demonstrate this local storage design.
-
-For an already trusted Switchboard serving an existing drive, Connect provides the following registration call.
-
-```ts
-import { addRemoteDrive } from "@powerhousedao/reactor-browser";
-
-const personalDriveId = await addRemoteDrive(
-  "https://alice.example/d/private-billing",
-  undefined,
-  { awaitInitialSync: true },
-);
-```
-
-- **Destination trust.** [Drive discovery](https://github.com/powerhouse-inc/powerhouse/blob/e61aebf3ee3d436f08bb2bff1ad41fc8566247de/packages/reactor-browser/src/actions/drive-info.ts) can send the active Renown bearer to the supplied URL. The [default token provider](https://github.com/powerhouse-inc/powerhouse/blob/e61aebf3ee3d436f08bb2bff1ad41fc8566247de/packages/reactor-browser/src/graphql-client/auth.ts) requests a token without an audience. Never wire free-form input directly to this call. Restrict credentialed discovery and sync to verified, explicitly trusted origins. Require a trusted advertised GraphQL endpoint and check redirects. If the stock helper cannot enforce these constraints, enforce them in the transport or restrict the supported hosts. Treat a connected server as a trusted credential recipient. Verify HTTPS, browser origin permissions and cross-origin behavior on each supported deployment.
-- **Registration.** [`addRemoteDrive`](https://github.com/powerhouse-inc/powerhouse/blob/e61aebf3ee3d436f08bb2bff1ad41fc8566247de/packages/reactor-browser/src/actions/drive.ts) registers an existing drive. Provisioning a server, creating its drive and transferring existing local drafts are separate steps. Check for an existing registration with the same drive ID and a different endpoint. Reject a mismatch. `awaitInitialSync` waits for local drive readability. Check individual document delivery, pending writes and attachments separately.
-- **Routing.** Direct private writes to the selected personal or local drive ID. Use the independent organization billing API for submissions and finance queries. Display the correct document and dispatcher via [Connect editor providers](https://github.com/powerhouse-inc/powerhouse/blob/e61aebf3ee3d436f08bb2bff1ad41fc8566247de/apps/academy/docs-next/08-connect/05-render-an-editor-in-a-route.md). The selected drive alone cannot describe where every row originated.
-- **Identity.** The setting `connect.renown.switchboardUrl` concerns credential storage and sign-in. Keep it separate from personal drive settings. Check the [Renown and reactor settings](https://github.com/powerhouse-inc/powerhouse/blob/e61aebf3ee3d436f08bb2bff1ad41fc8566247de/apps/academy/docs-next/08-connect/10-reactor-and-sign-in-settings.md) on participating peers, including model versions, trust policies and enforcement flags. Use [sync status](https://github.com/powerhouse-inc/powerhouse/blob/e61aebf3ee3d436f08bb2bff1ad41fc8566247de/apps/academy/docs-next/03-documents-and-drives/07-sync-drives.md) to surface pending and failed changes. Verify [attachment delivery](https://github.com/powerhouse-inc/powerhouse/blob/e61aebf3ee3d436f08bb2bff1ad41fc8566247de/apps/academy/docs-next/09-attachments/01-how-attachments-work.md) independently.
-
-## 9. Acceptance tests
-
-1. Create a device-only draft on Alice’s laptop. Confirm no request sends invoice fields or private files to either server. Sign in as Bob on that laptop and verify that the draft and cached bytes are inaccessible.
-2. Connect Alice’s personal drive. Create another invoice there. Verify the signed write and attachment bytes on the personal host. Confirm that the first draft remains device-only.
-3. On a clean second device sign in, reconnect the same drive and open only the synchronized draft and its attachments. Exercise a wrong wallet, untrusted URL, wrong drive ID, incompatible model and read-only access. Fail safely before sending sensitive data.
-4. Edit offline, reconnect and verify the revision on the second device. Disconnect during a pending edit. Preserve the unsent change and never reroute it to finance.
-5. Submit from both devices using the same intended revision. Expect one payable submission and only the selected evidence. Confirm that finance cannot query private history or retrieve an unselected receipt.
-6. Return, correct, resubmit, accept, schedule and confirm with simulated payment providers. Check self-approval refusal, retries and revocation. Verify that Bob cannot retrieve Alice’s submission or infer its amount through totals.
-7. Remove organization membership and confirm personal storage still works. Disconnect the personal server and confirm already published invoices still work for authorized organization users.
-
-**Source versions**
-
-Powerhouse `e61aebf`, Invoice `dc7c19f` and Knowledge Vault `2d27ccd`. The controls above describe the intended product. Verify real host trust, device isolation, sync and file handling before deployment.
+Standalone Connect (`hosts/connect/host.js`) runs a local worker reactor (`worker` backend) so private drafts stay on the contributor's device. Vetra (`hosts/vetra/host.js`) and `cli` (`hosts/cli/host.js`) run Connect as a remote client with no local reactor, where `usePrivateWorkspace` refuses to open the private space rather than writing drafts to a remote server.
