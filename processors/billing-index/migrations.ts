@@ -11,7 +11,24 @@ export async function up(db: IRelationalDb<any>): Promise<void> {
     .ifExists()
     .execute();
 
-  // Every validly signed BOOTSTRAP; only trusted signers' rows count.
+  // The result of a successful setup mutation is not derivable from replay.
+  await db.schema
+    .createTable("billing_workspace_bindings")
+    .addColumn("app_drive_id", "varchar(255)", (col) => col.primaryKey())
+    .addColumn("workspace_document_id", "varchar(255)", (col) =>
+      col.notNull().unique(),
+    )
+    .ifNotExists()
+    .execute();
+  await db.schema
+    .createTable("billing_deletions")
+    .addColumn("workspace_document_id", "varchar(255)", (col) =>
+      col.primaryKey(),
+    )
+    .ifNotExists()
+    .execute();
+
+  // All BOOTSTRAP attempts, including those with no verifiable signer.
   await db.schema
     .createTable("billing_candidates")
     .addColumn("workspace_document_id", "varchar(255)", (col) => col.notNull())
@@ -20,10 +37,6 @@ export async function up(db: IRelationalDb<any>): Promise<void> {
     .addColumn("ledger_drive_id", "varchar(255)", (col) => col.notNull())
     .addColumn("bootstrapped_at", "varchar(32)", (col) => col.notNull())
     .addColumn("ordinal", "bigint", (col) => col.notNull())
-    .addPrimaryKeyConstraint("billing_candidates_pk", [
-      "workspace_document_id",
-      "signer_did",
-    ])
     .ifNotExists()
     .execute();
 
@@ -62,12 +75,28 @@ export async function up(db: IRelationalDb<any>): Promise<void> {
     .addColumn("app_drive_id", "varchar(255)", (col) => col.notNull())
     .addColumn("ledger_drive_id", "varchar(255)", (col) => col.notNull())
     .addColumn("ordinal", "bigint", (col) => col.notNull())
-    .addPrimaryKeyConstraint("billing_reanchors_pk", [
-      "workspace_document_id",
-      "signer_did",
-    ])
     .ifNotExists()
     .execute();
+
+  // Upgrade in place. Old rows lack input validation until a full replay.
+  await db.schema
+    .alterTable("billing_candidates")
+    .addColumn("configures", "boolean", (col) => col.ifNotExists())
+    .execute();
+  for (const table of ["billing_candidates", "billing_reanchors"]) {
+    await db.schema
+      .createIndex(table + "_operation")
+      .unique()
+      .on(table)
+      .columns(["workspace_document_id", "ordinal"])
+      .ifNotExists()
+      .execute();
+    await db.schema
+      .alterTable(table)
+      .dropConstraint(table + "_pk")
+      .ifExists()
+      .execute();
+  }
 
   // ADR 0019, security review 31: the operator's rotation record. A row:
   // the did stopped being the current key, and anchors nothing above
@@ -117,6 +146,8 @@ export async function up(db: IRelationalDb<any>): Promise<void> {
 }
 
 export async function down(db: IRelationalDb<any>): Promise<void> {
+  await db.schema.dropTable("billing_workspace_bindings").ifExists().execute();
+  await db.schema.dropTable("billing_deletions").ifExists().execute();
   await db.schema.dropTable("billing_index_host_key").ifExists().execute();
   await db.schema
     .dropTable("billing_index_signer_current")

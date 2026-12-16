@@ -666,7 +666,7 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
     expect(await BillingIndex.anchoredBy(db!, "ws-old", K.app.key)).toBe(false);
   });
 
-  it("is unchanged by a re-anchor delivered again or replayed later", async () => {
+  it("deduplicates a re-anchor delivery but audits a distinct later ordinal", async () => {
     const { processor } = await rotatedOrganization();
     const op = await reanchor("ws-old", { ordinal: 2 });
     await processor.onOperations([op, op]);
@@ -676,8 +676,9 @@ describe("BillingIndex key rotation and re-anchor (ADR 0019)", () => {
     const rows = await BillingIndex.query("BillingIndex", db!)
       .selectFrom("billing_reanchors")
       .selectAll()
+      .orderBy("ordinal")
       .execute();
-    expect(rows.map((row) => Number(row.ordinal))).toEqual([2]);
+    expect(rows.map((row) => Number(row.ordinal))).toEqual([2, 9]);
   });
 
   it("keeps a re-anchor made under a key that is later rotated out itself (OLD_K, then K, then NEW_K)", async () => {

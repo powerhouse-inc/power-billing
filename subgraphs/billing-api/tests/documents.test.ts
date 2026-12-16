@@ -309,7 +309,7 @@ describe("billing API: forged workspaces are ignored (design 07 A12 attack paths
     );
     expect(outcomes.map((o) => o.kind)).toEqual(["reducer-error", "applied"]);
     expect(await t.documents.candidates(DRIVE)).toMatchObject({
-      candidates: [{ workspaceDocumentId: spare.workspaceId }],
+      candidates: [],
     });
     expect(
       t.documents.workspaceState(spare.workspaceId)?.organization?.appDriveId,
@@ -335,8 +335,7 @@ describe("billing API: forged workspaces are ignored (design 07 A12 attack paths
         spare.workspaceId,
         k,
       );
-    // The row keeps the refused first BOOTSTRAP's ledger (the real parent);
-    // the document says another ledger.
+    // The configuring row names a ledger that is not its real parent.
     const outcomes = await t.documents.dispatchWorkspace(
       spare.workspaceId,
       [
@@ -353,7 +352,7 @@ describe("billing API: forged workspaces are ignored (design 07 A12 attack paths
       candidates: [
         {
           workspaceDocumentId: spare.workspaceId,
-          ledgerDriveId: spare.ledgerDriveId,
+          ledgerDriveId: "ledger-elsewhere",
         },
       ],
     });
@@ -385,9 +384,10 @@ describe("billing API: forged workspaces are ignored (design 07 A12 attack paths
       {},
     );
     expect(outcome.kind).toBe("reducer-error");
-    // Indexed (the replay can't tell), but the document has no organization.
+    // Audited but not eligible, even without the live error.
+    expect(await t.documents.bootstrapsOf(refused.workspaceId)).toHaveLength(1);
     expect(await t.documents.candidates(DRIVE)).toMatchObject({
-      candidates: [{ workspaceDocumentId: refused.workspaceId }],
+      candidates: [],
     });
     await expectUnconfigured(t);
     // Replaying it again changes nothing.
@@ -396,7 +396,7 @@ describe("billing API: forged workspaces are ignored (design 07 A12 attack paths
     await expectRealWorkspaceWins(t);
   });
 
-  it("8. a K candidate retired in its document but not yet in the index: the next one wins, and none left is UNAVAILABLE", async () => {
+  it("8. retirement of the bound workspace never promotes a rival or allows setup", async () => {
     const t = setup();
     const k = (await K()).signer;
     // Two K workspaces for DRIVE, bootstrapped in order.
@@ -423,6 +423,7 @@ describe("billing API: forged workspaces are ignored (design 07 A12 attack paths
       );
       refs.push(ref);
     }
+    await t.documents.bindWorkspace(DRIVE, refs[0].workspaceId);
     expect(await t.documents.liveWorkspaces(DRIVE)).toEqual([refs[0]]);
 
     const retire = async (ref: (typeof refs)[number]) =>
@@ -443,16 +444,15 @@ describe("billing API: forged workspaces are ignored (design 07 A12 attack paths
       );
     t.documents.indexLag = true;
     await retire(refs[0]);
-    expect(await t.documents.liveWorkspaces(DRIVE)).toEqual([refs[1]]);
+    expect(await t.documents.liveWorkspaces(DRIVE)).toEqual([]);
 
     await retire(refs[1]);
     const fresh = setup(t.db);
     expect(code(await fresh.workspace(ADMIN))).toBe("UNAVAILABLE");
     expect(code(await fresh.command(OPERATOR, BOOTSTRAP))).toBe("UNAVAILABLE");
 
-    // Once the index catches up, the drive is unconfigured again.
     await t.documents.flushIndex();
-    await expectUnconfigured(fresh);
+    expect(code(await fresh.command(OPERATOR, BOOTSTRAP))).toBe("UNAVAILABLE");
   });
 
   it("9. a K candidate that has an owner, is unprotected, or whose ledger has a parent", async () => {
@@ -510,11 +510,9 @@ describe("billing API: forged workspaces are ignored (design 07 A12 attack paths
       tamper.run(t, live);
       expect(await t.documents.liveWorkspaces(DRIVE), tamper.name).toEqual([]);
       // Neither the index nor the write-through entry serves it any more.
-      expect(ok(await t.workspace(ADMIN)).phase, tamper.name).toBe(
-        "unconfigured",
-      );
-      expect(ok(await setup(t.db).workspace(ADMIN)).phase, tamper.name).toBe(
-        "unconfigured",
+      expect(code(await t.workspace(ADMIN)), tamper.name).toBe("UNAVAILABLE");
+      expect(code(await setup(t.db).workspace(ADMIN)), tamper.name).toBe(
+        "UNAVAILABLE",
       );
     }
   });
@@ -678,51 +676,40 @@ describe("billing API: bootstrap races and processor lag", () => {
     expect(ok(await t2.workspace(ADMIN)).directory?.name).toBe("Acme");
   });
 
-  it("retires the loser with K once a lagging index answers another replica's earlier workspace (M3, SM2)", async () => {
+  it("retires the losing setup with K even when the index lags (M3, SM2)", async () => {
     const t1 = setup();
-    const t2 = setup(t1.db, {}, t1.documents);
+    const t2 = setup(t1.db);
     t1.documents.indexLag = true;
-
-    ok(await t1.command(OPERATOR, BOOTSTRAP));
-    advance(1000);
-    ok(
-      await t2.command(OPERATOR, {
-        type: "bootstrap",
-        name: "Duplicate",
-        admin: { name: "Bob", address: BOB },
-      }),
-    );
-    expect(t1.documents.documentsOfType("billing/workspace")).toHaveLength(2);
-
-    await t1.documents.flushIndex();
-    // A query sees t1's earlier workspace and ignores t2's: it never writes.
-    expect(ok(await t2.workspace(ADMIN)).directory?.name).toBe("Acme");
-    expect(t1.documents.refusedQueryWrites).toBe(0);
-    expect(await t1.documents.candidates(DRIVE)).toMatchObject({
-      candidates: [{ retired: false }, { retired: false }],
+    let arrived = 0;
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
     });
-    // t2's next mutation retires its own with K.
-    expect(code(await t2.command(OPERATOR, BOOTSTRAP))).toBe(
-      "ALREADY_CONFIGURED",
-    );
+    t1.documents.onCreateLedger = async () => {
+      if (++arrived === 2) release();
+      await barrier;
+    };
+    const results = await Promise.all([
+      t1.command(OPERATOR, BOOTSTRAP),
+      t2.command(OPERATOR, { ...BOOTSTRAP, name: "Duplicate" }),
+    ]);
+    expect(results.map(code).sort()).toEqual(["ALREADY_CONFIGURED", "OK"]);
     await t1.documents.flushIndex();
-
-    const live = await t1.documents.liveWorkspaces(DRIVE);
-    expect(live).toHaveLength(1);
+    const [live] = await t1.documents.liveWorkspaces(DRIVE);
     const loser = t1.documents
       .documentsOfType("billing/workspace")
-      .find((d) => d.id !== live[0].workspaceId)!;
+      .find((d) => d.id !== live.workspaceId)!;
     expect(t1.documents.workspaceState(loser.id)?.organization?.retired).toBe(
       true,
     );
-    const retire = t1.documents
-      .operationLog(loser.id)
-      .find((op) => op.action.type === "RETIRE_WORKSPACE");
-    expect(retire?.signerDid).toBe((await K()).did);
-    expect(await t1.documents.candidates(DRIVE)).toMatchObject({
-      candidates: [{ retired: false }, { retired: true }],
-    });
-    expect(ok(await t1.workspace(ADMIN)).directory?.name).toBe("Acme");
+    expect(
+      t1.documents
+        .operationLog(loser.id)
+        .find((op) => op.action.type === "RETIRE_WORKSPACE")?.signerDid,
+    ).toBe((await K()).did);
+    expect(ok(await t1.workspace(ADMIN)).directory?.name).toBe(
+      ok(await t2.workspace(ADMIN)).directory?.name,
+    );
   });
 
   it("covers processor lag after bootstrap with its write-through entry", async () => {
@@ -786,7 +773,7 @@ describe("billing API: bootstrap races and processor lag", () => {
     t.documents.tamperState(created.id, (state) => {
       state.organization!.appDriveId = OTHER_DRIVE;
     });
-    expect(ok(await s.workspace(ADMIN)).phase).toBe("unconfigured");
+    expect(code(await s.workspace(ADMIN))).toBe("UNAVAILABLE");
     expect(errors).toHaveLength(1);
   });
 });
@@ -931,13 +918,13 @@ describe("billing API: security review fixes (07c SM1, SM2, SL1, SL2, SL6)", () 
     expect(code(await t.command(OPERATOR, BOOTSTRAP))).toBe("UNAVAILABLE");
   });
 
-  it("SM2: a query never writes, even when it sees a duplicate this process created", async () => {
+  it("SM2: a query never writes while a second replica waits for the binding target", async () => {
     const t1 = setup();
     const t2 = setup(t1.db, {}, t1.documents);
     t1.documents.indexLag = true;
     ok(await t1.command(OPERATOR, BOOTSTRAP));
     advance(1000);
-    ok(await t2.command(OPERATOR, BOOTSTRAP));
+    expect(code(await t2.command(OPERATOR, BOOTSTRAP))).toBe("UNAVAILABLE");
     await t1.documents.flushIndex();
     for (let i = 0; i < 3; i += 1) {
       expect(ok(await t2.workspace(ADMIN)).directory?.name).toBe("Acme");
@@ -968,8 +955,8 @@ describe("billing API: security review fixes (07c SM1, SM2, SL1, SL2, SL6)", () 
         },
       );
       expect(await t.documents.liveWorkspaces(DRIVE), target).toEqual([]);
-      expect(ok(await setup(t.db).workspace(ADMIN)).phase, target).toBe(
-        "unconfigured",
+      expect(code(await setup(t.db).workspace(ADMIN)), target).toBe(
+        "UNAVAILABLE",
       );
     }
   });
@@ -1032,7 +1019,7 @@ describe("billing API: security review fixes (07c SM1, SM2, SL1, SL2, SL6)", () 
     expect(ok(await t.workspace(ADMIN)).phase).toBe("setup");
     advance(61_000);
     // The index still doesn't list it: the index decides now.
-    expect(ok(await t.workspace(ADMIN)).phase).toBe("unconfigured");
+    expect(code(await t.workspace(ADMIN))).toBe("UNAVAILABLE");
     await t.documents.flushIndex();
     expect(ok(await t.workspace(ADMIN)).phase).toBe("setup");
   });

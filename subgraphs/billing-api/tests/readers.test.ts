@@ -1825,13 +1825,15 @@ describe("23b: the app drive stays empty, and app-drive READ races", () => {
     const t2 = setup(t1.db);
     t1.documents.indexLag = true;
     ok(await t1.command(OPERATOR, BOOTSTRAP));
-    ok(
-      await t2.command(OPERATOR, {
-        type: "bootstrap",
-        name: "Other",
-        admin: { name: "Stranger", address: STRANGER },
-      }),
-    );
+    expect(
+      code(
+        await t2.command(OPERATOR, {
+          type: "bootstrap",
+          name: "Other",
+          admin: { name: "Stranger", address: STRANGER },
+        }),
+      ),
+    ).toBe("UNAVAILABLE");
     expect(t1.managedOn(DRIVE)).toEqual([]);
 
     t1.documents.indexLag = false;

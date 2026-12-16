@@ -52,11 +52,13 @@ export interface BillingIndexHostKeyTable {
 }
 
 /**
- * One row per validly v2-signed BOOTSTRAP, by any signer. Only rows whose
+ * One row per BOOTSTRAP attempt. Empty signer_did means unverified. Only rows whose
  * signer is in `billing_index_signer` count; the rest wait for their did to
  * be trusted, so nothing skipped while K was missing is lost (07c SL5).
  */
 export interface BillingCandidatesTable {
+  /** Would the v1 input configure a fresh document? Null before upgrade replay. */
+  configures: boolean | null;
   app_drive_id: string;
   /** The `at` the signer put in the input: informational, never an order. */
   bootstrapped_at: string;
@@ -92,6 +94,11 @@ export interface BillingReanchorsTable {
 }
 
 export interface DB {
+  billing_workspace_bindings: {
+    app_drive_id: string;
+    workspace_document_id: string;
+  };
+  billing_deletions: { workspace_document_id: string };
   billing_candidates: BillingCandidatesTable;
   billing_index_host_key: BillingIndexHostKeyTable;
   billing_index_signer: BillingIndexSignerTable;

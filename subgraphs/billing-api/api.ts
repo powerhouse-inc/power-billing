@@ -773,14 +773,14 @@ export function createBillingApi(
    */
   async function retireDuplicate(
     duplicate: WorkspaceRef,
-    winner: WorkspaceRef,
+    winnerId: string,
     actor: string,
     request: BillingRequest,
   ): Promise<boolean> {
     try {
       const action = await signWithK(
         BillingWorkspace.actions.retireWorkspace({
-          reason: `Duplicate bootstrap; superseded by ${winner.workspaceId}.`,
+          reason: `Duplicate bootstrap; superseded by ${winnerId}.`,
           actor,
           at: now().toISOString(),
         }),
@@ -823,7 +823,7 @@ export function createBillingApi(
     switch (lookup.kind) {
       case "found": {
         const winner = lookup.workspace;
-        // Another replica's earlier workspace won over ours (07c review M3).
+        // Another replica won the binding race (07c review M3).
         // The duplicate is ignored here; only a mutation retires it, and the
         // entry moves to the winner once it has (07c SM2).
         if (
@@ -832,7 +832,12 @@ export function createBillingApi(
           createdHere.has(cached.ref.workspaceId) &&
           !(
             caller.canWrite &&
-            (await retireDuplicate(cached.ref, winner, caller.address, request))
+            (await retireDuplicate(
+              cached.ref,
+              winner.workspaceId,
+              caller.address,
+              request,
+            ))
           )
         ) {
           return { ref: winner, fromCache: false };
@@ -841,20 +846,19 @@ export function createBillingApi(
         return { ref: winner, fromCache: false };
       }
       case "none":
-        // Once the index has refused the entry, or the lag window is over
-        // and the index still doesn't list it, drop it.
-        if (
-          cached &&
-          lagging &&
-          !lookup.rejected.includes(cached.ref.workspaceId)
-        ) {
-          return { ref: cached.ref, fromCache: true };
-        }
         knownWorkspaces.delete(appDriveId);
         return null;
       case "unavailable": {
+        if (
+          cached &&
+          lagging &&
+          (lookup.reason === "INDEX_NOT_READY" ||
+            (lookup.reason === "INDEX_CATCHING_UP" &&
+              lookup.missingBindingTarget === cached.ref.workspaceId))
+        ) {
+          return { ref: cached.ref, fromCache: true };
+        }
         failUnlessNotReady(lookup, appDriveId);
-        if (cached && lagging) return { ref: cached.ref, fromCache: true };
         fail("UNAVAILABLE", INDEX_NOT_READY);
       }
     }
@@ -921,7 +925,7 @@ export function createBillingApi(
       ) {
         knownWorkspaces.delete(appDriveId);
       }
-      return null;
+      fail("UNAVAILABLE", "Billing cannot verify the bound workspace.");
     }
     if (fromCache) {
       const evidence = await documents.inspectWorkspace(ref);
@@ -1187,7 +1191,7 @@ export function createBillingApi(
       });
       // Refuse bad input before anything exists (07c review L2).
       dryRunBootstrap(bootstrapInput(caller.driveId));
-      const { managed } = await granter();
+      await granter();
 
       const existing = await loadWorkspace(caller, request);
       if (existing) {
@@ -1215,45 +1219,35 @@ export function createBillingApi(
         request,
       );
       assertActionsApplied(outcomes, 1);
-      // Cached before the post-check, so a failure there can't lead a retry
-      // into a second workspace during processor lag (07c review M2).
+      // Never publish a process-local winner. The shared unique insert
+      // arbitrates even when neither BOOTSTRAP has reached the processor.
+      const winnerId = await documents.bindWorkspace(
+        caller.driveId,
+        created.workspaceId,
+      );
+      createdHere.add(created.workspaceId);
+      if (winnerId !== created.workspaceId) {
+        // A failed retirement is retried on a mutation, never served via cache.
+        if (
+          !(await retireDuplicate(created, winnerId, caller.address, request))
+        ) {
+          knownWorkspaces.set(caller.driveId, { ref: created, graceUntil: 0 });
+        }
+        fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
+      }
       knownWorkspaces.set(caller.driveId, {
         ref: created,
         graceUntil: now().getTime() + lagWindowMs,
       });
-      createdHere.add(created.workspaceId);
-
-      // A concurrent bootstrap on another replica: the earliest workspace
-      // wins and ours retires (design D2).
-      let indexed;
-      try {
-        indexed = await documents.findWorkspace(caller.driveId, managed);
-      } catch (error) {
-        options.onUnexpected?.(error);
-      }
-      if (
-        indexed?.kind === "found" &&
-        indexed.workspace.workspaceId !== created.workspaceId
-      ) {
-        // On failure the entry stays, so the next mutation retries (SM2).
-        if (
-          await retireDuplicate(
-            created,
-            indexed.workspace,
-            caller.address,
-            request,
-          )
-        ) {
-          knownWorkspaces.set(caller.driveId, {
-            ref: indexed.workspace,
-            graceUntil: 0,
-          });
-        }
-        fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
-      }
-      // Resolve the trusted winner even during index lag. Never grant from
-      // the proposed administrator or a losing bootstrap.
-      const loaded = await loadWorkspace(caller, request);
+      // Retry a failed read once after committing the binding. Never
+      // retry a negative verdict or the setup mutation itself.
+      const loaded = await loadWorkspace(caller, request).catch(
+        (error: unknown) => {
+          if (error instanceof BillingFailure) throw error;
+          options.onUnexpected?.(error);
+          return loadWorkspace(caller, request);
+        },
+      );
       if (!loaded) {
         fail("UNAVAILABLE", "Billing cannot verify the new workspace yet.");
       }
@@ -1261,8 +1255,8 @@ export function createBillingApi(
         fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
       }
       // 23b L2: while the index lags, `loaded` is this process's own entry,
-      // which cannot tell a losing bootstrap from the winner. Grant only
-      // once the index has chosen this workspace; otherwise the reader
+      // which has not passed the index checks yet. Grant only
+      // once the index confirms this workspace. Otherwise the reader
       // sweep grants the administrator from the winner.
       if (!loaded.fromCache) {
         await syncAfter(loaded.ref, [], request, caller.driveId);
@@ -1311,11 +1305,14 @@ export function createBillingApi(
       const ref = lookup.workspace;
       if (command.workspaceId !== ref.workspaceId) {
         const signed = (await documents.bootstrapsOf(ref.workspaceId))
-          .map((row) => `${row.signerDid} at ordinal ${row.ordinal}`)
+          .map(
+            (row) =>
+              `${row.signerDid || "unverified"} at ordinal ${row.ordinal}`,
+          )
           .join("; ");
         fail(
           "INVALID_INPUT",
-          `Billing trusts workspace ${ref.workspaceId} for this drive. Its BOOTSTRAP was signed by ${signed || "no recorded key"}. Check them, then enter that workspace id to confirm.`,
+          `This drive is bound to workspace ${ref.workspaceId}. Recorded BOOTSTRAP attempts (including refusals): ${signed || "none"}. Verify the original workspace id independently before confirming. A signer and ordinal alone prove no setup.`,
           "workspaceId",
         );
       }

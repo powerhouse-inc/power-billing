@@ -212,6 +212,14 @@ async function history(steps: Step[]) {
       action,
     );
     documents.set(step.doc, next);
+    // Model the durable setup receipt for the real organization only.
+    if (
+      step.action?.type === "BOOTSTRAP" &&
+      !step.refused &&
+      (step.doc === "ws-real" || (step.doc === "ws-x" && step.signer === K))
+    ) {
+      await BillingIndex.bindWorkspace(db!, "app-1", step.doc);
+    }
     const stored = next.operations.global.at(-1)!;
     expect(
       stored.error !== undefined,
@@ -461,9 +469,7 @@ describe("security review 31b: the proofs of concept now fail", () => {
   });
 
   it("H-A, the same class: a leaked key's refused pre-cutoff operations count live exactly as after a rebuild, the leak audit lists them, and lowering the cutoff removes them", async () => {
-    // The reviewer's ordinal rule alone: a BOOTSTRAP the reducer refused
-    // (no name) still gives the re-anchor a row to vouch for. It counts on
-    // every path, like an accepted pre-cutoff forgery, and the audit sees it.
+    // The refused input remains auditable but gives the re-anchor no setup to vouch for.
     const index = await boot(TRUST(), cutoffs([OLD_K, 5]));
     const { documents, live } = await history([
       {
@@ -508,7 +514,8 @@ describe("security review 31b: the proofs of concept now fail", () => {
     ];
     await index.onOperations(live);
     const liveView = await snapshot(documents);
-    expect(liveView.verdicts["app-1"]).toBe("found:ws-f");
+    expect(liveView.verdicts["app-1"]).toBe("found:ws-real");
+    expect(await ids(TRUST(), "app-1")).toEqual(["ws-real"]);
     expect(await audit()).toEqual(expectedAudit);
     await index.clear();
     await index.onOperations(withoutError(live));
@@ -775,6 +782,38 @@ type Shape = {
 
 const none = { "app-1": "none", "app-2": "none" };
 const SHAPES: Shape[] = [
+  ...["another signer", "the same signer", "no signer"].map((kind): Shape => ({
+    name: "refused BOOTSTRAP followed by accepted setup with " + kind,
+    steps: () => [
+      {
+        doc: "ws-f",
+        action: bootstrapAction("app-1", "l-f", undefined, ""),
+        signer: OLD_K,
+        ordinal: 2,
+        refused: true,
+      },
+      {
+        doc: "ws-real",
+        action: bootstrapAction("app-1", "l-r"),
+        signer: K,
+        ordinal: 3,
+      },
+      {
+        doc: "ws-f",
+        action: bootstrapAction("app-1", "l-f"),
+        signer:
+          kind === "another signer"
+            ? ATTACKER
+            : kind === "the same signer"
+              ? OLD_K
+              : undefined,
+        ordinal: 4,
+      },
+    ],
+    verdicts: { "app-1": "found:ws-real", "app-2": "none" },
+    without: { "app-1": "found:ws-real", "app-2": "none" },
+  })),
+
   {
     name: "BOOTSTRAP refused for an empty name, signed by K",
     steps: () => [
@@ -833,8 +872,7 @@ const SHAPES: Shape[] = [
     without: none,
   },
   {
-    // Counts like an accepted BOOTSTRAP by OLD_K at 3: a pre-cutoff forgery
-    // the leak audit lists (billing_candidates by the leaked did).
+    // An earlier unsigned setup precludes the refused signature.
     name: "BOOTSTRAP refused as already set up, same drive and ledger, signed by the earlier key before its cutoff",
     steps: () => [
       { doc: "ws-x", action: bootstrapAction("app-1", "l-x"), ordinal: 2 },
@@ -846,7 +884,7 @@ const SHAPES: Shape[] = [
         refused: true,
       },
     ],
-    verdicts: { "app-1": "found:ws-x", "app-2": "none" },
+    verdicts: none,
     without: none,
   },
   {
@@ -882,7 +920,7 @@ const SHAPES: Shape[] = [
         ordinal: 3,
       },
     ],
-    verdicts: none,
+    verdicts: { "app-1": "unavailable:WORKSPACE_UNSAFE", "app-2": "none" },
     without: { "app-1": "found:ws-x", "app-2": "none" },
   },
   {
@@ -903,7 +941,7 @@ const SHAPES: Shape[] = [
         refused: true,
       },
     ],
-    verdicts: none,
+    verdicts: { "app-1": "unavailable:WORKSPACE_UNSAFE", "app-2": "none" },
     without: { "app-1": "unavailable:INDEX_CATCHING_UP", "app-2": "none" },
   },
   {
@@ -924,7 +962,7 @@ const SHAPES: Shape[] = [
         refused: true,
       },
     ],
-    verdicts: none,
+    verdicts: { "app-1": "unavailable:WORKSPACE_UNSAFE", "app-2": "none" },
     without: { "app-1": "found:ws-x", "app-2": "none" },
   },
   {
@@ -1041,7 +1079,7 @@ const SHAPES: Shape[] = [
         refused: true,
       },
     ],
-    verdicts: none,
+    verdicts: { "app-1": "unavailable:INDEX_CATCHING_UP", "app-2": "none" },
     without: { "app-1": "found:ws-x", "app-2": "none" },
   },
   {

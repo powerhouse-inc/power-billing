@@ -118,7 +118,7 @@ describe("ADR 0019: a previous billing key never sets up a new organization", ()
   it("hides an organization that was never re-anchored once the previous key is dropped", async () => {
     const { t } = await rotated();
     const dropped = await dropOldKey(t);
-    expect(ok(await dropped.workspace(ADMIN)).phase).toBe("unconfigured");
+    expect(code(await dropped.workspace(ADMIN))).toBe("UNAVAILABLE");
   });
 });
 

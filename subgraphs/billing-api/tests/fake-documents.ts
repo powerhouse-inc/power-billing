@@ -637,6 +637,8 @@ export function createFakeBillingDocuments(
     },
 
     findWorkspace,
+    bindWorkspace: (drive, id) =>
+      BillingIndex.bindWorkspace(relationalDb, drive, id),
     async anchoredBy(workspaceId, did) {
       await index();
       return BillingIndex.anchoredBy(relationalDb, workspaceId, did);
@@ -1054,6 +1056,7 @@ export function createFakeBillingDocuments(
           ledger_drive_id: row.ledgerDriveId,
           bootstrapped_at: row.bootstrappedAt,
           signer_did: did,
+          configures: true,
           ordinal: row.ordinal ?? ++ordinal,
         })
         .execute();
