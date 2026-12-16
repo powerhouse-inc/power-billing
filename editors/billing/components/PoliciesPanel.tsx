@@ -284,7 +284,10 @@ export function AdminPoliciesPanel({
   const [confirmingRequest, setConfirmingRequest] = useState<string | null>(
     null,
   );
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{
+    text: string;
+    hideWithOpenRequest?: boolean;
+  } | null>(null);
   const [error, setError] = useState("");
   const [inlineRefusal, setInlineRefusal] = useState<{
     policy: PolicyName;
@@ -332,12 +335,12 @@ export function AdminPoliciesPanel({
     setBusyAction("toggle");
     setBusyPolicy(policy);
     setError("");
-    setNotice("");
+    setNotice(null);
     setInlineRefusal(null);
 
     try {
       await onSetPolicies(revision, nextPolicies);
-      setNotice(formatPolicyToggleNotice(policy, true));
+      setNotice({ text: formatPolicyToggleNotice(policy, true) });
     } catch (err) {
       setError(formatPolicyCommandError(err));
     } finally {
@@ -359,7 +362,7 @@ export function AdminPoliciesPanel({
       return;
     }
     setError("");
-    setNotice("");
+    setNotice(null);
     setInlineRefusal(null);
     setPendingOffPolicy(policy);
   }
@@ -369,15 +372,16 @@ export function AdminPoliciesPanel({
     setBusyAction("request");
     setBusyPolicy(policy);
     setError("");
-    setNotice("");
+    setNotice(null);
     setInlineRefusal(null);
 
     try {
       await onRequestPolicyOff(buildSinglePolicyTurnOff(policy));
       setPendingOffPolicy(null);
-      setNotice(
-        `Asked another administrator to turn off "${POLICY_META[policy].label}".`,
-      );
+      setNotice({
+        text: `Asked another administrator to turn off "${POLICY_META[policy].label}".`,
+        hideWithOpenRequest: true,
+      });
     } catch (err) {
       setPendingOffPolicy(null);
       const message = formatPolicyCommandError(err);
@@ -408,13 +412,13 @@ export function AdminPoliciesPanel({
     const names = formatPolicyNames(requestedPolicies);
     setBusyAction("confirm");
     setError("");
-    setNotice("");
+    setNotice(null);
     setInlineRefusal(null);
 
     try {
       await onConfirmPolicyOff(policyRequest.id);
       setConfirmingRequest(null);
-      setNotice(`Turned off ${names}.`);
+      setNotice({ text: `Turned off ${names}.` });
     } catch (err) {
       setConfirmingRequest(null);
       setError(formatPolicyCommandError(err));
@@ -431,16 +435,16 @@ export function AdminPoliciesPanel({
     const withdrawing = isRequester;
     setBusyAction("cancel");
     setError("");
-    setNotice("");
+    setNotice(null);
     setInlineRefusal(null);
 
     try {
       await onCancelPolicyOff(policyRequest.id);
-      setNotice(
-        withdrawing
+      setNotice({
+        text: withdrawing
           ? `Withdrew the request to turn off ${names}.`
           : `Declined ${policyRequest.requestedByName}'s request to turn off ${names}.`,
-      );
+      });
     } catch (err) {
       setError(formatPolicyCommandError(err));
     } finally {
@@ -450,13 +454,16 @@ export function AdminPoliciesPanel({
     }
   }
 
+  const visibleNotice =
+    notice && !(notice.hideWithOpenRequest && policyRequest) ? notice : null;
+
   return (
     <div className="bl-stack">
       <div role="status" aria-live="polite">
-        {notice ? (
+        {visibleNotice ? (
           <p className="bl-callout" data-tone="green">
             <Check aria-hidden="true" />
-            {notice}
+            {visibleNotice.text}
           </p>
         ) : null}
       </div>
@@ -478,7 +485,7 @@ export function AdminPoliciesPanel({
           busyAction={busyAction}
           onRequestConfirm={() => {
             setError("");
-            setNotice("");
+            setNotice(null);
             setConfirmingRequest(policyRequest.id);
           }}
           onCancelRequest={handleCancelRequest}
@@ -522,7 +529,9 @@ export function AdminPoliciesPanel({
             : needsSecondAdminHint
               ? "Turning a policy off needs another administrator to confirm. Add another administrator first."
               : otherRequestWaitingHint
-                ? "Another policy-off request is waiting. Confirm or cancel it first."
+                ? isRequester
+                  ? `Your request to turn off ${formatPolicyNames(requestedPolicies)} is waiting for another administrator. Withdraw it first to change this policy.`
+                  : "Another policy-off request is waiting. Confirm or cancel it first."
                 : isRequestedOff
                   ? "Turn-off requested — stays on until another administrator confirms."
                   : null;
@@ -681,7 +690,7 @@ export function ReadOnlyPoliciesPanel({
           return (
             <div key={item.key}>
               <dt>
-                <div>{item.label}</div>
+                <span className="bm-policy-label">{item.label}</span>
                 <span className="bl-note">{item.description}</span>
               </dt>
               <dd className="bm-policy-readonly-badges">

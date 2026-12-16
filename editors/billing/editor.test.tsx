@@ -802,6 +802,82 @@ describe("Billing Drive App Editor", () => {
     );
   });
 
+  it("keeps the Settings section and People/Policies tab across reload and writes tab changes to the URL (15b)", () => {
+    mockSelectedNode.mockReturnValue(undefined);
+    const base = makeActiveWorkspace();
+    mockWorkspace.mockReturnValue({
+      ...base,
+      me: { ...base.me, roles: ["admin"] },
+      directory: {
+        name: "Powerhouse",
+        active: true,
+        revision: 7,
+        members: [
+          {
+            address: base.me.address,
+            name: "Alice Chen",
+            roles: ["admin", "contributor"],
+          },
+          {
+            address: "0x3333333333333333333333333333333333333333",
+            name: "Claire Admin",
+            roles: ["admin"],
+          },
+        ],
+      },
+      policies: {
+        separateApproverAndPayer: true,
+        adminRoleChangesNeedAnotherAdmin: false,
+      },
+      can: [
+        "saveDirectory",
+        "setPolicies",
+        "directoryHistory",
+        "changeOwnRoles",
+        "requestPolicyOff",
+      ],
+    });
+    routeStore.reset({ page: "settings", tab: "policies" });
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    // A deep link or reload lands on Settings > People and access > Policies.
+    expect(mounted.container.textContent).toContain(
+      "Payment must be made by someone other than the approver",
+    );
+    expect(mounted.container.textContent).not.toContain("Members ·");
+
+    const click = (label: string) =>
+      act(() =>
+        mounted!.container
+          .findOne((el) => el.tagName === "BUTTON" && el.textContent === label)
+          ?.click(),
+      );
+
+    click("Organization");
+    expect(routeStore.params).toEqual({
+      page: "settings",
+      tab: "organization",
+    });
+
+    click("People and access");
+    expect(routeStore.params).toEqual({ page: "settings", tab: "people" });
+
+    click("Policies");
+    expect(routeStore.params).toEqual({ page: "settings", tab: "policies" });
+
+    // Reload: a fresh editor mounts with Policies still open.
+    mounted.unmount();
+    mounted = null;
+    mounted = mountReact(
+      <Editor document={makeDriveDocument()}>{null}</Editor>,
+    );
+    expect(mounted.container.textContent).toContain(
+      "Payment must be made by someone other than the approver",
+    );
+    expect(mounted.container.textContent).not.toContain("Members ·");
+  });
+
   it("opens a finance tab from a deep link and writes tab changes to the URL (C10)", () => {
     mockSelectedNode.mockReturnValue(undefined);
     const decided = summary("sub-d", "INV-DECIDED-URL", {

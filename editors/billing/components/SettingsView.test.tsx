@@ -87,4 +87,18 @@ describe("design tokens in private.css and billing.css (D15)", () => {
       /@media \(pointer: coarse\), \(max-width: 600px\) \{\s*\/\*[^*]*\*\/\s*\.billing button\.bm-switch\[role="switch"\]::after[^}]*height: 44px/,
     );
   });
+
+  it("keeps a locked on policy switch full contrast with muted tokens instead of disabled opacity (15b)", () => {
+    const billingCss = readFileSync("design-system/billing.css", "utf8");
+    const disabledOn = billingCss.match(
+      /button\.bm-switch\[role="switch"\][^{]*:disabled\[aria-checked="true"\]\s*\{([^}]*)\}/,
+    );
+    expect(disabledOn?.[1]).toMatch(/opacity:\s*1\b/);
+    expect(disabledOn?.[1]).toMatch(/background:\s*var\(--bl-muted\)/);
+    expect(disabledOn?.[1]).toMatch(/border-color:\s*var\(--bl-muted\)/);
+    const thumb = billingCss.match(
+      /button\.bm-switch\[role="switch"\][^{]*:disabled\[aria-checked="true"\][^{]*\.bm-switch-thumb\s*\{([^}]*)\}/,
+    );
+    expect(thumb?.[1]).toMatch(/background:\s*var\(--bl-surface\)/);
+  });
 });

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -271,6 +272,94 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
     expect(onReloadWorkspace).toHaveBeenCalledTimes(1);
   });
 
+  it("tells the requester to withdraw their own open request instead of confirm or cancel it (15b)", () => {
+    const bothOn = makePolicies({
+      separateApproverAndPayer: true,
+      adminRoleChangesNeedAnotherAdmin: true,
+    });
+    mounted = mountReact(
+      <AdminPoliciesPanel
+        policies={bothOn}
+        policyRequest={makePolicyRequest()}
+        revision={7}
+        me={ALICE}
+        can={["saveDirectory", "setPolicies", "cancelPolicyOff"]}
+        onSetPolicies={vi.fn(() => Promise.resolve())}
+        onCancelPolicyOff={vi.fn(() => Promise.resolve())}
+      />,
+    );
+
+    const text = mounted.container.textContent;
+    expect(text).toContain(
+      'Your request to turn off "Payment must be made by someone other than the approver" is waiting for another administrator. Withdraw it first to change this policy.',
+    );
+    expect(text).not.toContain("Another policy-off request is waiting.");
+
+    // Other administrators keep the confirm or cancel line.
+    mounted.rerender(
+      <AdminPoliciesPanel
+        policies={bothOn}
+        policyRequest={makePolicyRequest()}
+        revision={7}
+        me={BOB}
+        can={["confirmPolicyOff", "cancelPolicyOff"]}
+        onSetPolicies={vi.fn(() => Promise.resolve())}
+        onConfirmPolicyOff={vi.fn(() => Promise.resolve())}
+        onCancelPolicyOff={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    expect(mounted.container.textContent).toContain(
+      "Another policy-off request is waiting. Confirm or cancel it first.",
+    );
+    expect(mounted.container.textContent).not.toContain("Withdraw it first");
+  });
+
+  it("drops the asked-to-turn-off green banner once the waiting card shows the open request (15b)", async () => {
+    const onRequestPolicyOff = vi.fn(() => Promise.resolve());
+    const onReloadWorkspace = vi.fn(() => Promise.resolve());
+    const pair = (policyRequest: PolicyRequest | null) => (
+      <AdminPoliciesPanel
+        policies={makePolicies({
+          separateApproverAndPayer: true,
+          adminRoleChangesNeedAnotherAdmin: true,
+        })}
+        policyRequest={policyRequest}
+        revision={7}
+        me={ALICE}
+        can={[
+          "saveDirectory",
+          "setPolicies",
+          "requestPolicyOff",
+          "cancelPolicyOff",
+        ]}
+        onSetPolicies={vi.fn(() => Promise.resolve())}
+        onRequestPolicyOff={onRequestPolicyOff}
+        onCancelPolicyOff={vi.fn(() => Promise.resolve())}
+        onReloadWorkspace={onReloadWorkspace}
+      />
+    );
+    mounted = mountReact(pair(null));
+    act(() => {
+      mounted?.container
+        .findAll((el) => el.getAttribute("role") === "switch")[0]
+        ?.click();
+    });
+    await act(async () => {
+      findButton(mounted!, "Ask another administrator")?.click();
+      await Promise.resolve();
+    });
+    expect(mounted.container.textContent).toContain(
+      'Asked another administrator to turn off "Payment must be made by someone other than the approver".',
+    );
+
+    // After the reload shows the open request, the waiting card carries the
+    // same information and the green banner is dropped.
+    mounted.rerender(pair(makePolicyRequest()));
+    const text = mounted.container.textContent;
+    expect(text).toContain("Waiting for another administrator to confirm");
+    expect(text).not.toContain("Asked another administrator to turn off");
+  });
+
   it("closes confirmation when a refresh replaces the request", () => {
     const panel = (id: string) => (
       <AdminPoliciesPanel
@@ -381,6 +470,40 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
     expect(findButton(mounted, "Confirm")).toBeNull();
     expect(findButton(mounted, "Decline")).toBeNull();
     expect(findButton(mounted, "Withdraw")).toBeNull();
+  });
+
+  it("gives read-only policy names the admin heading style, secondary description style, and a flexible text column (15b)", () => {
+    mounted = mountReact(
+      <ReadOnlyPoliciesPanel
+        policies={makePolicies({
+          separateApproverAndPayer: true,
+          adminRoleChangesNeedAnotherAdmin: false,
+        })}
+        policyRequest={null}
+      />,
+    );
+    const labels = mounted.container.findAll((el) =>
+      el.className.includes("bm-policy-label"),
+    );
+    expect(labels.map((el) => el.textContent)).toEqual([
+      "Payment must be made by someone other than the approver",
+      "Only another admin can change your roles",
+    ]);
+    expect(
+      mounted.container.findOne(
+        (el) =>
+          el.className.includes("bl-note") &&
+          el.textContent.includes("accepted an invoice cannot schedule"),
+      ),
+    ).not.toBeNull();
+
+    const billingCss = readFileSync("design-system/billing.css", "utf8");
+    expect(billingCss).not.toMatch(
+      /\.billing \.bm-policy-readonly dt\s*\{[^}]*max-width:\s*58ch/,
+    );
+    expect(billingCss).toMatch(
+      /\.billing \.bm-policy-readonly > div\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\) auto/,
+    );
   });
 
   it("drives every button strictly from server `can` keys rather than client role checks", () => {

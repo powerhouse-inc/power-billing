@@ -21,7 +21,10 @@ import type { AccessTab } from "./AccessView.js";
 import { ReadOnlyPoliciesPanel } from "./PoliciesPanel.js";
 import { Button, Segment } from "./Primitives.js";
 
-type SettingsTab = "Private workspace" | "People and access" | "Organization";
+export type SettingsTab =
+  | "Private workspace"
+  | "People and access"
+  | "Organization";
 
 export function SettingsView({
   workspace,
@@ -37,6 +40,9 @@ export function SettingsView({
   onCancelPolicyOff,
   onLoadDirectoryHistory,
   onRefresh,
+  routeTab,
+  routeAccessTab,
+  onSettingsTabChange,
 }: {
   workspace: Workspace | null;
   address: string;
@@ -54,6 +60,14 @@ export function SettingsView({
     limit?: number;
   }) => Promise<DirectoryHistoryPage>;
   onRefresh: () => void | Promise<void>;
+  /** URL-backed Settings section. Omit to keep the tab inside this view. */
+  routeTab?: SettingsTab | null;
+  /** URL-backed People and access tab. */
+  routeAccessTab?: AccessTab;
+  onSettingsTabChange?: (next: {
+    tab: SettingsTab;
+    accessTab: AccessTab;
+  }) => void;
 }) {
   const hasDirectory = Boolean(workspace?.directory);
   const isFormerMember = Boolean(workspace?.me.former);
@@ -84,18 +98,35 @@ export function SettingsView({
           !workspace.me.roles.includes("contributor")
         ? "Organization"
         : "Private workspace";
-  const [tab, setTab] = useState<SettingsTab | null>(null);
-  const [accessInitialTab, setAccessInitialTab] = useState<AccessTab>("People");
+  const [localTab, setLocalTab] = useState<SettingsTab | null>(null);
+  const [localAccessTab, setLocalAccessTab] = useState<AccessTab>("People");
+  const controlledTab = routeTab !== undefined;
+  const controlledAccessTab = routeAccessTab !== undefined;
+  const selectedTab = routeTab !== undefined ? routeTab : localTab;
+  const selectedAccessTab = routeAccessTab ?? localAccessTab;
   const effectiveTab: SettingsTab =
-    tab && tabs.includes(tab)
-      ? tab
+    selectedTab && tabs.includes(selectedTab)
+      ? selectedTab
       : tabs.includes(defaultTab)
         ? defaultTab
         : tabs[0];
 
+  function changeTab(next: SettingsTab, nextAccessTab?: AccessTab) {
+    const accessTab: AccessTab =
+      next === "People and access" ? (nextAccessTab ?? "People") : "People";
+    if (!controlledTab) setLocalTab(next);
+    if (!controlledAccessTab) setLocalAccessTab(accessTab);
+    onSettingsTabChange?.({ tab: next, accessTab });
+  }
+
+  function changeAccessTab(next: AccessTab) {
+    if (!controlledTab) setLocalTab("People and access");
+    if (!controlledAccessTab) setLocalAccessTab(next);
+    onSettingsTabChange?.({ tab: "People and access", accessTab: next });
+  }
+
   function openPoliciesTab() {
-    setAccessInitialTab("Policies");
-    setTab("People and access");
+    changeTab("People and access", "Policies");
   }
 
   const tabControl =
@@ -107,10 +138,7 @@ export function SettingsView({
         badges={
           policyRequestWaitingForMe ? { "People and access": 1 } : undefined
         }
-        change={(next) => {
-          if (next === "People and access") setAccessInitialTab("People");
-          setTab(next);
-        }}
+        change={(next) => changeTab(next)}
       />
     ) : null;
 
@@ -119,13 +147,13 @@ export function SettingsView({
     return (
       <div className="bl-stack bl-settings">
         <AccessView
-          key={accessInitialTab}
           directory={workspace.directory}
           me={workspace.me.address}
           policies={workspace.policies ?? null}
           policyRequest={policyRequest}
           can={workspace.can}
-          initialTab={accessInitialTab}
+          tab={selectedAccessTab}
+          onTabChange={changeAccessTab}
           headerAccessory={tabControl}
           onCommit={onCommitDirectory}
           onSetPolicies={onSetPolicies}

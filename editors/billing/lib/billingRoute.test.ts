@@ -11,6 +11,8 @@ describe("Billing route in the URL (C10)", () => {
       page: null,
       reviewTab: "Waiting for review",
       paymentsTab: "Payment queue",
+      settingsTab: null,
+      settingsAccessTab: "People",
       open: null,
     });
     expect(
@@ -19,6 +21,8 @@ describe("Billing route in the URL (C10)", () => {
       page: "Review",
       reviewTab: "Decided by you",
       paymentsTab: "Payment queue",
+      settingsTab: null,
+      settingsAccessTab: "People",
       open: { kind: "submission", submissionId: "s1" },
     });
     expect(
@@ -70,6 +74,8 @@ describe("Billing route in the URL (C10)", () => {
         page: null,
         reviewTab: "Decided by you",
         paymentsTab: "Closed",
+        settingsTab: null,
+        settingsAccessTab: "People",
         open: null,
       }),
     ).toEqual({
@@ -79,5 +85,61 @@ describe("Billing route in the URL (C10)", () => {
       invoice: undefined,
       replaces: undefined,
     });
+  });
+
+  it("keeps the Settings section and People/Policies tab in the URL (15b)", () => {
+    expect(
+      readBillingRoute({ page: "settings", tab: "policies" }),
+    ).toMatchObject({
+      page: "Settings",
+      settingsTab: "People and access",
+      settingsAccessTab: "Policies",
+    });
+    expect(
+      readBillingRoute({ page: "settings", tab: "organization" }),
+    ).toMatchObject({
+      settingsTab: "Organization",
+      settingsAccessTab: "People",
+    });
+    expect(
+      readBillingRoute({ page: "settings", tab: "private-workspace" }),
+    ).toMatchObject({
+      settingsTab: "Private workspace",
+      settingsAccessTab: "People",
+    });
+    expect(
+      readBillingRoute({ page: "settings", tab: "changes" }),
+    ).toMatchObject({
+      settingsTab: "People and access",
+      settingsAccessTab: "Changes",
+    });
+    expect(
+      readBillingRoute({ page: "settings", tab: "role-permissions" }),
+    ).toMatchObject({
+      settingsTab: "People and access",
+      settingsAccessTab: "Role permissions",
+    });
+    expect(readBillingRoute({ page: "settings", tab: "bogus" })).toMatchObject({
+      settingsTab: null,
+      settingsAccessTab: "People",
+    });
+    expect(readBillingRoute({ page: "review", tab: "policies" })).toMatchObject(
+      {
+        settingsTab: null,
+        settingsAccessTab: "People",
+        reviewTab: "Waiting for review",
+      },
+    );
+
+    for (const search of [
+      { page: "settings", tab: "policies" },
+      { page: "settings", tab: "organization" },
+      { page: "settings", tab: "private-workspace" },
+      { page: "settings", tab: "people" },
+    ]) {
+      expect(
+        definedSearch(billingRouteSearch(readBillingRoute(search))),
+      ).toEqual(search);
+    }
   });
 });

@@ -9,7 +9,9 @@
  * `setSelectedNode(undefined, { search })` returns from an open drive
  * document to the app with them (Drive apps > Build the drive app).
  */
+import type { AccessTab } from "../components/AccessView.js";
 import type { PaymentsTab, ReviewTab } from "../components/InvoiceRegister.js";
+import type { SettingsTab } from "../components/SettingsView.js";
 import type { BillingPage } from "../types.js";
 
 export type BillingRouteItem =
@@ -21,6 +23,10 @@ export interface BillingRoute {
   page: BillingPage | null;
   reviewTab: ReviewTab;
   paymentsTab: PaymentsTab;
+  /** The Settings section in the URL, or null for its default section. */
+  settingsTab: SettingsTab | null;
+  /** The People and access tab within Settings. */
+  settingsAccessTab: AccessTab;
   open: BillingRouteItem | null;
 }
 
@@ -52,12 +58,75 @@ const PAGES_BY_SLUG = new Map(
 
 export const DEFAULT_REVIEW_TAB: ReviewTab = "Waiting for review";
 export const DEFAULT_PAYMENTS_TAB: PaymentsTab = "Payment queue";
+export const DEFAULT_SETTINGS_ACCESS_TAB: AccessTab = "People";
 const DECIDED_TAB = "decided";
 const CLOSED_TAB = "closed";
+const PRIVATE_WORKSPACE_TAB = "private-workspace";
+const ORGANIZATION_TAB = "organization";
+const PEOPLE_TAB = "people";
+const POLICIES_TAB = "policies";
+const CHANGES_TAB = "changes";
+const ROLE_PERMISSIONS_TAB = "role-permissions";
 
 function nonEmpty(value: string | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
+}
+
+function readSettingsTab(tab: string | undefined): {
+  settingsTab: SettingsTab | null;
+  settingsAccessTab: AccessTab;
+} {
+  switch (tab) {
+    case PRIVATE_WORKSPACE_TAB:
+      return {
+        settingsTab: "Private workspace",
+        settingsAccessTab: DEFAULT_SETTINGS_ACCESS_TAB,
+      };
+    case ORGANIZATION_TAB:
+      return {
+        settingsTab: "Organization",
+        settingsAccessTab: DEFAULT_SETTINGS_ACCESS_TAB,
+      };
+    case PEOPLE_TAB:
+      return { settingsTab: "People and access", settingsAccessTab: "People" };
+    case POLICIES_TAB:
+      return {
+        settingsTab: "People and access",
+        settingsAccessTab: "Policies",
+      };
+    case CHANGES_TAB:
+      return { settingsTab: "People and access", settingsAccessTab: "Changes" };
+    case ROLE_PERMISSIONS_TAB:
+      return {
+        settingsTab: "People and access",
+        settingsAccessTab: "Role permissions",
+      };
+    default:
+      return {
+        settingsTab: null,
+        settingsAccessTab: DEFAULT_SETTINGS_ACCESS_TAB,
+      };
+  }
+}
+
+function settingsTabSlug(route: BillingRoute): string | undefined {
+  if (route.page !== "Settings" || !route.settingsTab) return undefined;
+  if (route.settingsTab === "People and access") {
+    switch (route.settingsAccessTab) {
+      case "People":
+        return PEOPLE_TAB;
+      case "Policies":
+        return POLICIES_TAB;
+      case "Changes":
+        return CHANGES_TAB;
+      case "Role permissions":
+        return ROLE_PERMISSIONS_TAB;
+    }
+  }
+  return route.settingsTab === "Private workspace"
+    ? PRIVATE_WORKSPACE_TAB
+    : ORGANIZATION_TAB;
 }
 
 /** Reads the Billing route from the current query params. */
@@ -67,6 +136,13 @@ export function readBillingRoute(
   const page = PAGES_BY_SLUG.get(search.page ?? "") ?? null;
   const draftId = nonEmpty(search.draft);
   const submissionId = nonEmpty(search.invoice);
+  const settings =
+    page === "Settings"
+      ? readSettingsTab(search.tab)
+      : {
+          settingsTab: null,
+          settingsAccessTab: DEFAULT_SETTINGS_ACCESS_TAB,
+        };
   return {
     page,
     reviewTab:
@@ -77,6 +153,8 @@ export function readBillingRoute(
       page === "Payments" && search.tab === CLOSED_TAB
         ? "Closed"
         : DEFAULT_PAYMENTS_TAB,
+    settingsTab: settings.settingsTab,
+    settingsAccessTab: settings.settingsAccessTab,
     open: draftId
       ? {
           kind: "draft",
@@ -101,7 +179,7 @@ export function billingRouteSearch(
       ? DECIDED_TAB
       : route.page === "Payments" && route.paymentsTab === "Closed"
         ? CLOSED_TAB
-        : undefined;
+        : settingsTabSlug(route);
   return {
     page: route.page ? PAGE_SLUGS[route.page] : undefined,
     tab,
