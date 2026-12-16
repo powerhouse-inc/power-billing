@@ -36,7 +36,9 @@ export function readersOf(
   const organization = state.organization;
   if (!organization || organization.retired) return [];
   if (!record.documentId) return [];
-  if (record.phase === "PUBLISHING") return evidenceChecker(state, record);
+  if (record.phase === "PUBLISHING") {
+    return evidenceChecker(state, record, withoutDriveRead);
+  }
   if (record.phase !== "PUBLISHED") return [];
   const members = new Map(
     state.members.map((member) => [member.address.toLowerCase(), member]),
@@ -66,14 +68,18 @@ export function readersOf(
  * D4 "Invoice (record PUBLISHING) → contributor" (07f): the contributor
  * alone, while they hold the contributor role, and only when the claim
  * has evidence, because the evidence check reads it as them (D6 step 4).
- * Nobody else reads a document before PUBLISH. ABANDON or PUBLISH ends it.
+ * Nobody else reads a document before PUBLISH. ABANDON or PUBLISH ends it,
+ * and so does losing app-drive READ (B11): billing-api treats them as a
+ * former member then, who reads only published submissions (ADR 0008).
  */
 function evidenceChecker(
   state: WorkspaceState,
   record: SubmissionRecord,
+  withoutDriveRead: ReadonlySet<string>,
 ): string[] {
   if (record.evidence.length === 0) return [];
   const contributor = record.contributor.toLowerCase();
+  if (withoutDriveRead.has(contributor)) return [];
   const member = state.members.find(
     (m) => m.address.toLowerCase() === contributor,
   );
@@ -172,8 +178,9 @@ async function rowOf(
 
 /**
  * Revokes `users`' rows on the document, each only if it is still
- * billing-managed right before the delete (07e review M1). Any failure is an
- * AccessRemovalFailed.
+ * billing-managed right before the delete (07e review M1). A revoked row an
+ * earlier billing key granted is also counted in `legacy` (07e review L4).
+ * Any failure is an AccessRemovalFailed.
  */
 export async function revokeManaged(
   port: PermissionRows,
@@ -197,6 +204,9 @@ export async function revokeManaged(
       }
       await port.revokePermission(documentId, user);
       change.revoked.push(user);
+      if (row.grantedBy.toLowerCase() !== granter.marker.toLowerCase()) {
+        change.legacy.push(user);
+      }
     } catch (error) {
       throw new AccessRemovalFailed(documentId, error);
     }

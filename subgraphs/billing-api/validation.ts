@@ -463,7 +463,8 @@ export function invoiceSnapshot(
   };
 }
 
-const ATTACHMENT = /^attachment:\/\/v[0-9]+:[0-9a-f]{64}$/;
+// Only v1 refs (architecture: `attachment://v1:<sha256>`); documents.ts relies on it.
+const ATTACHMENT = /^attachment:\/\/v1:[0-9a-f]{64}$/;
 const EVIDENCE_KINDS: readonly EvidenceKind[] = [
   "baseInvoice",
   "timeTrackingReport",

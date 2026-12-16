@@ -602,3 +602,24 @@ describe("uploadEvidencePlan", () => {
     expect(result.uploadedRefsByItemId.size).toBe(0);
   });
 });
+
+describe("organization attachment refs (23 B6)", () => {
+  it("refuses to stat a ref of any version but v1, before any request", async () => {
+    const fetchImpl: OrgAttachmentFetch = vi.fn(() =>
+      Promise.resolve(new Response("Not found", { status: 404 })),
+    );
+    const service = createOrgAttachmentService({
+      baseUrl: "https://org.example",
+      getToken: () => Promise.resolve("org-jwt-token"),
+      fetchImpl,
+    });
+    for (const version of ["v0", "v2"]) {
+      await expect(
+        service.stat(`attachment://${version}:${HASH_A}` as never, {
+          documentId: "doc-1",
+        }),
+      ).rejects.toMatchObject({ name: "InvalidAttachmentRef" });
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});

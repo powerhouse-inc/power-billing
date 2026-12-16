@@ -10,7 +10,8 @@ import type { AttachmentRefString, EvidenceUploadPlan } from "./evidence.js";
 import { isAttachmentRef } from "./evidence.js";
 
 const BILLING_SUBGRAPH_SUFFIX = "/graphql/billing-api";
-const REF_PARSE_RE = /^attachment:\/\/v(\d+):([0-9a-f]{64})$/;
+/** Only v1 refs, as billing-api accepts; group 1 is the sha256. */
+const REF_PARSE_RE = /^attachment:\/\/v1:([0-9a-f]{64})$/;
 
 export type AttachmentService = NonNullable<
   Parameters<typeof setAttachmentService>[0]
@@ -95,12 +96,12 @@ function isSameOrigin(candidate: string, base: string): boolean {
 
 function parseHashFromRef(ref: string): string {
   const match = REF_PARSE_RE.exec(ref.trim());
-  if (!match?.[2]) {
+  if (!match?.[1]) {
     throw Object.assign(new Error(`Invalid attachment ref: ${ref}`), {
       name: "InvalidAttachmentRef",
     });
   }
-  return match[2];
+  return match[1];
 }
 
 function deriveExtension(fileName: string): string | null {
@@ -381,7 +382,7 @@ export function createOrgAttachmentService(
           typeof clientHash === "string"
         ) {
           // The ref comes from the locally computed hash, never from the server body.
-          const ref = `attachment://v1:${clientHash}` as AttachmentRefString;
+          const ref = `attachment://v1:${clientHash}`;
           throw makeAttachmentError(
             "AttachmentAlreadyExists",
             `Attachment already exists for hash: ${clientHash}`,

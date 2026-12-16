@@ -399,3 +399,89 @@ describe("07f: evidence must be on the Switchboard before review", () => {
     );
   });
 });
+
+// Ticket 23: the audit rows B10, B11 and B6 (billing-api hardening).
+describe("23: the contributor's PUBLISHING row and evidence refs", () => {
+  /** Alice's claim left PUBLISHING with her evidence row, then stale past the reservation. */
+  async function staleClaim() {
+    const t = await team();
+    t.documents.evidence.set(REF(2), "pending");
+    await t.command(ALICE, submitCommand("k1"));
+    const [record] = t.records();
+    expect(t.readers(record.documentId!)).toEqual([ALICE]);
+    advance(STALE);
+    advance(DAY);
+    return { t, record };
+  }
+
+  it("the row is gone before ABANDON_SUBMISSION is dispatched (B10)", async () => {
+    const { t, record } = await staleClaim();
+    const seen: boolean[] = [];
+    t.documents.beforeWorkspaceDispatch = (actions) => {
+      if (actions[0]?.type === "ABANDON_SUBMISSION") {
+        seen.push(t.documents.canHostRead(record.documentId!, ALICE));
+      }
+      return Promise.resolve();
+    };
+    ok(await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" })));
+    expect(seen).toEqual([false]);
+    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
+      "ABANDONED",
+    );
+  });
+
+  it("a row that cannot be revoked keeps the claim PUBLISHING; a later command abandons it (B10)", async () => {
+    const { t, record } = await staleClaim();
+    t.documents.failPermissionWrites = record.documentId!;
+    await t.command(BOB, submitCommand("b1", { invoiceNo: "B-1" }));
+    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
+      "PUBLISHING",
+    );
+    t.documents.failPermissionWrites = null;
+    advance(DAY);
+    ok(await t.command(BOB, submitCommand("b2", { invoiceNo: "B-2" })));
+    expect(t.records().find((r) => r.id === record.id)?.phase).toBe(
+      "ABANDONED",
+    );
+    expect(t.readers(record.documentId!)).toEqual([]);
+  });
+
+  it("revoking the contributor's app-drive READ drops the PUBLISHING row (B11)", async () => {
+    const t = await team();
+    t.documents.evidence.set(REF(2), "pending");
+    await t.command(ALICE, submitCommand("k1"));
+    const [record] = t.records();
+    expect(t.readers(record.documentId!)).toEqual([ALICE]);
+    t.host.revokeDriveRead(ALICE);
+    await t.api.sweep();
+    expect(t.readers(record.documentId!)).toEqual([]);
+    expect(await t.canFetch(ALICE, record.documentId!, REF(1))).toBe(
+      "AttachmentNotFound",
+    );
+  });
+
+  it("refuses an evidence ref of any version but v1 (B6)", async () => {
+    const t = await team();
+    for (const version of ["v0", "v2", "v10"]) {
+      const out = await t.command(
+        ALICE,
+        submitCommand(
+          `k-${version}`,
+          { invoiceNo: `INV-${version}` },
+          {
+            evidence: [
+              {
+                ref: `attachment://${version}:${"a".repeat(64)}`,
+                kind: "baseInvoice",
+                label: "Invoice.pdf",
+              },
+            ],
+          },
+        ),
+      );
+      expect(code(out), version).toBe("INVALID_INPUT");
+      expect(!out.ok && out.error.field, version).toBe("evidence.0.ref");
+    }
+    expect(t.records()).toEqual([]);
+  });
+});

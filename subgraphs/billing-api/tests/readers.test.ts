@@ -949,6 +949,46 @@ describe("ADR 0014: app-drive READ follows membership", () => {
     return { ...t, k, managedOn };
   }
 
+  it("a removal whose save fails gives the app-drive READ back (23 C13)", async () => {
+    const t = await bareDrive();
+    ok(
+      await t.command(OPERATOR, {
+        type: "bootstrap",
+        name: "Acme",
+        admin: { name: "Ada Admin", address: ADMIN },
+      }),
+    );
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART,
+          active: true,
+          revision: 1,
+        },
+      }),
+    );
+    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+    t.documents.beforeWorkspaceDispatch = (actions) =>
+      actions[0]?.type === "SAVE_DIRECTORY"
+        ? Promise.reject(new Error("Injected: SAVE_DIRECTORY was lost."))
+        : Promise.resolve();
+    const out = await t.command(ADMIN, {
+      type: "saveDirectory",
+      directory: {
+        name: "Acme",
+        members: ROLES_APART.filter((m) => m.address !== PAYER),
+        active: true,
+        revision,
+      },
+    });
+    expect(code(out)).toBe("UNAVAILABLE");
+    t.documents.beforeWorkspaceDispatch = undefined;
+    expect(t.documents.canHostRead(DRIVE, PAYER)).toBe(true);
+    expect(ok(await t.workspace(PAYER)).me.former).toBeFalsy();
+  });
+
   it("grants READ on bootstrap, setup save, and activation without operator grants, and never touches the ledger", async () => {
     const t = await bareDrive();
     expect(code(await t.workspace(ADMIN))).toBe("FORBIDDEN");
@@ -1362,5 +1402,161 @@ describe("ADR 0014: app-drive READ follows membership", () => {
     expect(code(await loser)).toBe("ALREADY_CONFIGURED");
     expect(t1.managedOn(DRIVE)).toEqual([ADMIN]);
     expect(t1.documents.canHostRead(DRIVE, STRANGER)).toBe(false);
+  });
+});
+
+// Ticket 23: the audit rows C4, C13 and C17 (billing-api hardening).
+describe("23: access changes that race, fail or clean up", () => {
+  /** Runs `during` once, right before SAVE_DIRECTORY is dispatched. */
+  function beforeSave(
+    t: Awaited<ReturnType<typeof team>>,
+    during: () => Promise<void>,
+  ) {
+    let fired = false;
+    t.documents.beforeWorkspaceDispatch = async (actions) => {
+      if (actions[0]?.type !== "SAVE_DIRECTORY" || fired) return;
+      fired = true;
+      await during();
+    };
+  }
+
+  it("a demotion revokes READ on an invoice submitted while the save was in flight (C4)", async () => {
+    const t = await team();
+    let raced: { id: string; documentId: string } | undefined;
+    // Alice's submit lands, and syncs its readers, after the save read the
+    // workspace and before SAVE_DIRECTORY.
+    beforeSave(t, async () => {
+      raced = await t.submit(ALICE, "INV-RACE");
+    });
+    await t.saveTeam(
+      ROLES_APART.map((m) =>
+        m.address === RITA2 ? { ...m, roles: ["contributor"] } : m,
+      ),
+    );
+    expect(t.readers(raced!.documentId)).toEqual(sorted(ALICE, REVIEWER));
+    expect(t.documents.canHostRead(raced!.documentId, RITA2)).toBe(false);
+  });
+
+  it("a removal revokes READ on an invoice accepted while the save was in flight (C4)", async () => {
+    const t = await team();
+    const { id, documentId } = await t.submit(ALICE, "INV-1");
+    beforeSave(t, async () => {
+      ok(await accept(t, id));
+    });
+    await t.saveTeam(ROLES_APART.filter((m) => m.address !== PAYER));
+    expect(t.record(id).status).toBe("ACCEPTED");
+    expect(t.documents.canHostRead(documentId, PAYER)).toBe(false);
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, RITA2));
+  });
+
+  it("a save whose write fails gives back the invoice READ it took away first (C13)", async () => {
+    const t = await team();
+    const { id, documentId } = await t.submit(ALICE, "INV-1");
+    ok(await accept(t, id));
+    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+    t.documents.beforeWorkspaceDispatch = (actions) =>
+      actions[0]?.type === "SAVE_DIRECTORY"
+        ? Promise.reject(new Error("Injected: SAVE_DIRECTORY was lost."))
+        : Promise.resolve();
+    const out = await t.command(ADMIN, {
+      type: "saveDirectory",
+      directory: {
+        name: "Acme",
+        members: ROLES_APART.filter((m) => m.address !== PAYER),
+        active: true,
+        revision,
+      },
+    });
+    expect(code(out)).toBe("UNAVAILABLE");
+    t.documents.beforeWorkspaceDispatch = undefined;
+    expect(ok(await t.workspace(ADMIN)).directory!.revision).toBe(revision);
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, RITA2, PAYER));
+  });
+
+  it("a save the reducer refuses gives back the invoice READ it took away first (C13)", async () => {
+    const t = await team();
+    const { id, documentId } = await t.submit(ALICE, "INV-1");
+    ok(await accept(t, id));
+    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+    // Another administrator's save, on another replica, lands between the
+    // read and the write.
+    const replica = setup(t.db);
+    beforeSave(t, async () => {
+      t.documents.beforeWorkspaceDispatch = undefined;
+      ok(
+        await replica.command(ADMIN, {
+          type: "saveDirectory",
+          directory: {
+            name: "Acme renamed",
+            members: ROLES_APART,
+            active: true,
+            revision,
+          },
+        }),
+      );
+    });
+    const out = await t.command(ADMIN, {
+      type: "saveDirectory",
+      directory: {
+        name: "Acme",
+        members: ROLES_APART.filter((m) => m.address !== PAYER),
+        active: true,
+        revision,
+      },
+    });
+    expect(code(out)).toBe("STALE_REVISION");
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, RITA2, PAYER));
+  });
+
+  it("a repair whose write fails gives back the READ it took away first (C13)", async () => {
+    const t = await team();
+    const { id, documentId } = await t.submit(ALICE, "INV-1");
+    t.documents.invoiceFault = "apply-later";
+    expect(
+      code(
+        await t.command(RITA2, {
+          type: "reject",
+          submissionId: id,
+          reason: "No",
+          final: false,
+        }),
+      ),
+    ).toBe("UNAVAILABLE");
+    advance(STALE);
+    await t.anotherCommand();
+    await t.documents.releaseHeldInvoiceJobs();
+    await t.api.sweep();
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER, RITA2));
+    t.documents.beforeWorkspaceDispatch = (actions) =>
+      actions.some((a: WorkspaceAction) => a.type === "SETTLE_LATE_TRANSITION")
+        ? Promise.reject(new Error("Injected: SETTLE_LATE_TRANSITION lost."))
+        : Promise.resolve();
+    // The settle is refused, so nothing moved: the readers stay as they were.
+    await t.command(BOB, submitCommand("bob-x", { invoiceNo: "B-X" }));
+    t.documents.beforeWorkspaceDispatch = undefined;
+    expect(t.record(id).status).toBe("ISSUED");
+    expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER, RITA2));
+  });
+
+  it("an orphan's rows under an earlier billing key count as legacy when the sweep strips them (C17)", async () => {
+    const t = await team({ managedGranters: () => Promise.resolve([OLD_KEY]) });
+    const orphan = await t.documents.createInvoice(
+      t.ref.ledgerDriveId,
+      "Invoice X · sub_orphan",
+      {},
+    );
+    t.documents.setHostRow(orphan, {
+      grants: [
+        {
+          address: ALICE,
+          permission: "READ",
+          grantedBy: OLD_KEY.toLowerCase(),
+        },
+        { address: BOB, permission: "READ", grantedBy: t.k },
+      ],
+    });
+    const report = await t.api.sweep();
+    expect(report).toMatchObject({ legacy: 1, revoked: 2, errors: 0 });
+    expect(t.documents.hostView(orphan)!.grants).toEqual([]);
   });
 });

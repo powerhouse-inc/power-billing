@@ -115,8 +115,9 @@ export class BillingApiSubgraph
         allowOpenPolicy,
         // The billing signing key K (design 07 A12), loaded once per process.
         loadSigner: () => loadBillingSigner(),
-        // The host key's did as BillingIndex recorded it: K must differ (07c SL2).
-        hostKeyDid: () => BillingIndex.hostKeyDid(this.relationalDb),
+        // The host key's did as BillingIndex recorded it: K must differ (07c
+        // SL2). An index without tables is not ready, not a missing K (C12).
+        hostKey: () => BillingIndex.hostKey(this.relationalDb),
         // READ rows an earlier billing key granted stay billing-api's (07e).
         managedGranters: async () =>
           (

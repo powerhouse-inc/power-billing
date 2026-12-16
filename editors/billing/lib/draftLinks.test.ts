@@ -70,3 +70,31 @@ describe("buildSubmissionPayload (14 M3)", () => {
     expect(body.query).not.toMatch(/\brpc\b/);
   });
 });
+
+describe("buildSubmissionPayload evidence refs (23 B6)", () => {
+  it("links only attachment://v1 receipts to their line item", () => {
+    const state = draftWithWallets();
+    state.lineItems = [
+      {
+        id: "li-1",
+        description: "Work",
+        quantity: 1,
+        currency: "USD",
+        taxPercent: 0,
+        unitPriceTaxExcl: 1,
+        unitPriceTaxIncl: 1,
+        totalPriceTaxExcl: 1,
+        totalPriceTaxIncl: 1,
+        lineItemTag: [],
+        receipts: [],
+      },
+    ];
+    const v1 = `attachment://v1:${"a".repeat(64)}`;
+    const v2 = `attachment://v2:${"b".repeat(64)}`;
+    const { invoice } = buildSubmissionPayload(state, [
+      { ref: v1, kind: "receipt", label: "a.pdf", lineItemId: "li-1" },
+      { ref: v2, kind: "receipt", label: "b.pdf", lineItemId: "li-1" },
+    ]);
+    expect(invoice.lineItems[0]?.receipts).toEqual([v1]);
+  });
+});
