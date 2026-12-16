@@ -99,7 +99,7 @@ export function buildSubmissionPayload(
     if (
       ev.kind === "receipt" &&
       ev.lineItemId &&
-      /^attachment:\/\/v\d+:[0-9a-f]{64}$/.test(ev.ref)
+      /^attachment:\/\/v1:[0-9a-f]{64}$/.test(ev.ref)
     ) {
       const ref = ev.ref as InvoiceLineItem["receipts"][number];
       const existing = receiptsByLineId.get(ev.lineItemId);

@@ -7,7 +7,8 @@ import type {
 } from "../../../billing/protocol.js";
 import { extractCandidateEvidence } from "./draftLinks.js";
 
-const ATTACHMENT_REF_RE = /^attachment:\/\/v(\d+):([0-9a-f]{64})$/;
+/** Only v1 refs: `attachment://v1:<sha256>` (architecture; billing-api refuses others). */
+const ATTACHMENT_REF_RE = /^attachment:\/\/v1:([0-9a-f]{64})$/;
 const MAX_LABEL_LENGTH = 120;
 
 export const ATTACHMENT_UNAVAILABLE_MESSAGE =
@@ -16,7 +17,7 @@ export const ATTACHMENT_UNAVAILABLE_MESSAGE =
 export const ATTACHMENT_TRANSIENT_ERROR_MESSAGE =
   "Could not load this file right now. Try again shortly.";
 
-export type AttachmentRefString = `attachment://v${number}:${string}`;
+export type AttachmentRefString = `attachment://v1:${string}`;
 
 export function isAttachmentRef(value: string): value is AttachmentRefString {
   return ATTACHMENT_REF_RE.test(value.trim());

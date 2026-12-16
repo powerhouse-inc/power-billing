@@ -40,6 +40,9 @@ export type WorkspaceCandidates =
   | { available: true; candidates: WorkspaceCandidate[] }
   | { available: false; reason: "SIGNER_MISSING" | "INDEX_NOT_READY" };
 
+/** The host key as the index recorded it; `ready: false` before its tables exist. */
+export type HostKey = { ready: false } | { ready: true; did: string | null };
+
 const NAMESPACE = "BillingIndex";
 const MAX_ID_LENGTH = 255;
 // Postgres: undefined_table, invalid_schema_name.
@@ -280,14 +283,25 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
    * null before any processor has run. billing-api refuses a K equal to it.
    */
   static async hostKeyDid(db: IRelationalDb<any>): Promise<string | null> {
+    const hostKey = await BillingIndex.hostKey(db);
+    return hostKey.ready ? hostKey.did : null;
+  }
+
+  /**
+   * The host key's did, told apart from an index that is not set up yet or
+   * is being rebuilt (its tables are missing): `ready: false` then, which
+   * billing-api answers as "not ready", not as a missing billing key (C12).
+   * `did: null` once set up: the host reported no key.
+   */
+  static async hostKey(db: IRelationalDb<any>): Promise<HostKey> {
     try {
       const row = await BillingIndex.query(NAMESPACE, db)
         .selectFrom("billing_index_host_key")
         .select("did")
         .executeTakeFirst();
-      return row?.did ?? null;
+      return { ready: true, did: row?.did ?? null };
     } catch (error) {
-      if (isMissingRelation(error)) return null;
+      if (isMissingRelation(error)) return { ready: false };
       throw error;
     }
   }

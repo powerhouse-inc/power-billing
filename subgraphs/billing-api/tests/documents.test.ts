@@ -974,7 +974,7 @@ describe("billing API: security review fixes (07c SM1, SM2, SL1, SL2, SL6)", () 
 
   it("SL2: refuses to sign with K when the host key is unknown or equal to K", async () => {
     const unknown = setup(undefined, {
-      hostKeyDid: () => Promise.resolve(null),
+      hostKey: () => Promise.resolve({ ready: true, did: null }),
     });
     expect(code(await unknown.command(OPERATOR, BOOTSTRAP))).toBe(
       "UNAVAILABLE",
@@ -982,14 +982,45 @@ describe("billing API: security review fixes (07c SM1, SM2, SL1, SL2, SL6)", () 
     expect(unknown.documents.documentsOfType()).toEqual([]);
 
     const kDid = (await K()).did;
-    const same = setup(undefined, { hostKeyDid: () => Promise.resolve(kDid) });
+    const same = setup(undefined, {
+      hostKey: () => Promise.resolve({ ready: true, did: kDid }),
+    });
     expect(code(await same.command(OPERATOR, BOOTSTRAP))).toBe("UNAVAILABLE");
     expect(same.documents.documentsOfType()).toEqual([]);
 
     const other = setup(undefined, {
-      hostKeyDid: () => Promise.resolve("did:key:zHost"),
+      hostKey: () => Promise.resolve({ ready: true, did: "did:key:zHost" }),
     });
     expect(code(await other.command(OPERATOR, BOOTSTRAP))).toBe("OK");
+  });
+
+  it("23 C12: an index not set up yet, or rebuilding, is not ready; never a missing signing key", async () => {
+    const t = setup(undefined, {
+      hostKey: () => Promise.resolve({ ready: false }),
+    });
+    const out = await t.command(OPERATOR, BOOTSTRAP);
+    expect(code(out)).toBe("UNAVAILABLE");
+    expect(!out.ok && out.error.message).toMatch(/not ready/);
+    expect(!out.ok && out.error.message).not.toMatch(/signing key/);
+    expect(t.documents.documentsOfType()).toEqual([]);
+    const view = await t.workspace(ADMIN);
+    expect(code(view)).toBe("UNAVAILABLE");
+    expect(!view.ok && view.error.message).toMatch(/not ready/);
+  });
+
+  it("23 C12: the write-through entry still serves while the index rebuilds", async () => {
+    let ready = true;
+    const t = setup(undefined, {
+      indexLagWindowMs: 60_000,
+      hostKey: () =>
+        Promise.resolve(
+          ready ? { ready: true, did: "did:key:zHost" } : { ready: false },
+        ),
+    });
+    t.documents.indexLag = true;
+    ok(await t.command(OPERATOR, BOOTSTRAP));
+    ready = false;
+    expect(ok(await t.workspace(ADMIN)).phase).toBe("setup");
   });
 
   it("SL6: the write-through entry serves only during the lag window", async () => {

@@ -15,7 +15,12 @@ import {
   readBillingResponse,
   type Command,
 } from "../../../billing/protocol.js";
-import { asGraphQL, BillingFailure } from "../errors.js";
+import {
+  asGraphQL,
+  assertActionsApplied,
+  BillingFailure,
+  parseWorkspaceReducerError,
+} from "../errors.js";
 import { execute } from "./graphql.js";
 import {
   ADMIN,
@@ -354,5 +359,52 @@ describe("errors on the wire", () => {
       }
       expect(result.errors).toHaveLength(1);
     }
+  });
+});
+
+// Ticket 23, audit row C16 (07c L3): reducer text reaches a caller only when
+// it is one of the model's own errors, parsed by the model's own parser.
+describe("23: reducer errors (C16)", () => {
+  it("reads the model's `CODE [field]: text` with its field", () => {
+    expect(
+      parseWorkspaceReducerError("INVALID_INPUT [members.0.name]: Too long."),
+    ).toEqual({
+      code: "INVALID_INPUT",
+      message: "Too long.",
+      field: "members.0.name",
+    });
+    expect(parseWorkspaceReducerError("LAST_ADMIN: Keep one.")).toEqual({
+      code: "LAST_ADMIN",
+      message: "Keep one.",
+    });
+  });
+
+  it("never echoes text it cannot parse, even with a declared code", () => {
+    const raw = "Invalid input: expected string at members.0.secret=0xabc";
+    const parsed = parseWorkspaceReducerError(raw, "INVALID_INPUT");
+    expect(parsed?.code).toBe("INVALID_INPUT");
+    expect(parsed?.message).not.toContain("0xabc");
+    expect(parsed?.message).not.toContain("Invalid input");
+    expect(parseWorkspaceReducerError(raw)).toBeNull();
+  });
+
+  it("a code the workspace model does not declare is not a workspace error", () => {
+    expect(parseWorkspaceReducerError("UNAUTHENTICATED: who?")).toBeNull();
+  });
+
+  it("assertActionsApplied fails with the safe message, not the reducer's", () => {
+    const raw = "Zod: input.members[0].address=0xdeadbeef is not a wallet";
+    let thrown: unknown;
+    try {
+      assertActionsApplied(
+        [{ kind: "reducer-error", message: raw, code: "INVALID_INPUT" }],
+        1,
+      );
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(BillingFailure);
+    expect((thrown as BillingFailure).code).toBe("INVALID_INPUT");
+    expect((thrown as BillingFailure).message).not.toContain("0xdeadbeef");
   });
 });

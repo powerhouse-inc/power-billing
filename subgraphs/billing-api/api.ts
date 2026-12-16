@@ -379,8 +379,12 @@ export type BillingApiOptions = {
   /**
    * The Switchboard host key's did, as BillingIndex recorded it. When given,
    * K is used only if this answers a did and K differs from it (07c SL2).
+   * `ready: false`: the index is not set up yet or is being rebuilt, which
+   * answers "not ready", not "no signing key" (C12).
    */
-  hostKeyDid?: () => Promise<string | null>;
+  hostKey?: () => Promise<
+    { ready: false } | { ready: true; did: string | null }
+  >;
   /**
    * How long a workspace this process just bootstrapped is served from its
    * write-through entry while the index has not listed it (default 2 min).
@@ -454,6 +458,13 @@ export type BillingApiOptions = {
 
 const SIGNER_UNAVAILABLE =
   "Billing needs its signing key on this Switchboard. Ask the operator.";
+
+/** INDEX_NOT_READY: no processor has set the index up yet, or it is rebuilding (C12). */
+const INDEX_NOT_READY =
+  "The billing workspace index is not ready yet. Try again shortly.";
+
+const isIndexNotReady = (error: unknown) =>
+  error instanceof BillingFailure && error.message === INDEX_NOT_READY;
 
 /**
  * Review 16 H1/H2: the host records prove the workspace was tampered with or
@@ -653,14 +664,23 @@ export function createBillingApi(
   async function billingSigner(): Promise<BillingSigner> {
     if (!options.loadSigner) return fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
     let signer: BillingSigner;
+    let notReady = false;
     try {
       signer = await options.loadSigner();
-      if (options.hostKeyDid) {
+      if (options.hostKey) {
         // K must differ from the host key, which signs every generic write.
-        const hostDid = await options.hostKeyDid();
-        if (!hostDid || hostDid === signer.did) throw new Error("host key");
+        const hostKey = await options.hostKey();
+        if (!hostKey.ready) {
+          // Not a missing K: the index has not recorded the host key yet.
+          notReady = true;
+          throw new Error("index not ready");
+        }
+        if (!hostKey.did || hostKey.did === signer.did) {
+          throw new Error("host key");
+        }
       }
     } catch {
+      if (notReady) return fail("UNAVAILABLE", INDEX_NOT_READY);
       // Never pass the loader's error on: it may describe the key.
       return fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
     }
@@ -728,11 +748,18 @@ export function createBillingApi(
     request: BillingRequest,
   ): Promise<{ ref: WorkspaceRef; fromCache: boolean } | null> {
     const appDriveId = caller.driveId;
-    // Persisted processor rows can outlive the process that loaded K.
-    const lookup = await documents.findWorkspace(
-      appDriveId,
-      (await granter()).managed,
-    );
+    // Persisted processor rows can outlive the process that loaded K. An
+    // index without tables is not ready (C12): the lag entry may still serve.
+    let managed: readonly string[] | null = null;
+    try {
+      managed = (await granter()).managed;
+    } catch (error) {
+      if (!isIndexNotReady(error)) throw error;
+    }
+    const lookup: Awaited<ReturnType<typeof documents.findWorkspace>> =
+      managed === null
+        ? { kind: "unavailable", reason: "INDEX_NOT_READY" }
+        : await documents.findWorkspace(appDriveId, managed);
     const cached = knownWorkspaces.get(appDriveId);
     // The entry covers processor lag only for a while after bootstrap (SL6).
     const lagging = !!cached && now().getTime() < cached.graceUntil;
@@ -787,7 +814,7 @@ export function createBillingApi(
           );
         }
         if (cached && lagging) return { ref: cached.ref, fromCache: true };
-        fail("UNAVAILABLE", "The billing workspace index is not ready yet.");
+        fail("UNAVAILABLE", INDEX_NOT_READY);
       }
     }
   }
@@ -1245,25 +1272,49 @@ export function createBillingApi(
     const removed = state.members
       .map((m) => m.address.toLowerCase())
       .filter((address) => !remaining.has(address));
-    if (removed.length) {
-      verified.delete(caller.driveId);
-      try {
-        await documents.revokeReaders(caller.driveId, removed, await granter());
-      } catch (error) {
-        options.onUnexpected?.(error);
-        fail("UNAVAILABLE", ACCESS_NOT_REMOVED);
+    // What was taken away before the write: drive rows only, every record
+    // while narrowBefore runs (it may stop part way), then `changed`.
+    let narrowed: readonly string[] | null = [];
+    let repaired: WorkspaceState;
+    let changed: string[];
+    try {
+      if (removed.length) {
+        verified.delete(caller.driveId);
+        try {
+          await documents.revokeReaders(
+            caller.driveId,
+            removed,
+            await granter(),
+          );
+        } catch (error) {
+          options.onUnexpected?.(error);
+          fail("UNAVAILABLE", ACCESS_NOT_REMOVED);
+        }
       }
+      repaired = await repairDue(caller, ref, state, request);
+      // Roles and membership decide every reader (design 07 D4): who loses
+      // access loses it before the directory changes (07e review M3), and
+      // only the records whose readers change are written (M4).
+      narrowed = null;
+      changed = await narrowBefore(ref, repaired, [save], null);
+      narrowed = changed;
+      assertActionsApplied(
+        await documents.dispatchWorkspace(ref.workspaceId, [save], request),
+        1,
+      );
+    } catch (error) {
+      // C13: the save did not happen (or its answer was lost). Give back
+      // what was taken away first, from a fresh read either way.
+      if (removed.length || narrowed === null || narrowed.length) {
+        await syncReaders(ref, narrowed, request, {
+          appDriveId: caller.driveId,
+        });
+      }
+      throw error;
     }
-    const repaired = await repairDue(caller, ref, state, request);
-    // Roles and membership decide every reader (design 07 D4): who loses
-    // access loses it before the directory changes (07e review M3), and only
-    // the records whose readers change are written (M4).
-    const changed = await narrowBefore(ref, repaired, [save], null);
-    assertActionsApplied(
-      await documents.dispatchWorkspace(ref.workspaceId, [save], request),
-      1,
-    );
-    await syncAfter(ref, changed, request, caller.driveId);
+    // C4: a submit or decision that landed after `repaired` was read and
+    // synced its readers under the old directory is synced again too.
+    await syncAfter(ref, changed, request, caller.driveId, repaired);
     return { workspace: await workspaceFor(caller, request) };
   }
 
@@ -1666,14 +1717,16 @@ export function createBillingApi(
           ],
           chain,
         );
-        await completeTransition(
-          ref,
-          record.id,
-          pending.transitionId,
-          { applied: true, fields },
-          target,
-          caller,
-          request,
+        await restoringOnFailure(ref, record.id, request, () =>
+          completeTransition(
+            ref,
+            record.id,
+            pending.transitionId,
+            { applied: true, fields },
+            target,
+            caller,
+            request,
+          ),
         );
       } else if (stale) {
         await completeTransition(
@@ -1793,9 +1846,15 @@ export function createBillingApi(
         }
       } else {
         await narrowBefore(ref, current.state, [repair], chain);
-        assertActionsApplied(
-          await documents.dispatchWorkspace(ref.workspaceId, [repair], request),
-          1,
+        await restoringOnFailure(ref, record.id, request, async () =>
+          assertActionsApplied(
+            await documents.dispatchWorkspace(
+              ref.workspaceId,
+              [repair],
+              request,
+            ),
+            1,
+          ),
         );
         await reread();
       }
@@ -2471,7 +2530,10 @@ export function createBillingApi(
 
   /**
    * Best effort: a record left PUBLISHING is hidden and resolved by a retry
-   * or by repair (07e). The contributor's PUBLISHING row goes with it (07f).
+   * or by repair (07e). The contributor's PUBLISHING row (07f) is revoked
+   * before ABANDON_SUBMISSION, as every change that ends access (B10). When
+   * it cannot be, the claim is not abandoned: it stays PUBLISHING, where the
+   * row is still the contributor's, for a retry or repair to settle.
    */
   async function abandon(
     caller: Caller,
@@ -2480,20 +2542,23 @@ export function createBillingApi(
     request: BillingRequest,
     reason = "The invoice document could not be issued.",
   ): Promise<void> {
+    const action = BillingWorkspace.actions.abandonSubmission({
+      id,
+      reason,
+      actor: caller.address,
+      at: now().toISOString(),
+    });
+    try {
+      const state = await documents.readWorkspace(ref.workspaceId, request);
+      await narrowBefore(ref, state, [action], [id]);
+    } catch (error) {
+      // narrowBefore reported its own cause.
+      if (!(error instanceof BillingFailure)) options.onUnexpected?.(error);
+      return;
+    }
     try {
       assertActionsApplied(
-        await documents.dispatchWorkspace(
-          ref.workspaceId,
-          [
-            BillingWorkspace.actions.abandonSubmission({
-              id,
-              reason,
-              actor: caller.address,
-              at: now().toISOString(),
-            }),
-          ],
-          request,
-        ),
+        await documents.dispatchWorkspace(ref.workspaceId, [action], request),
         1,
       );
     } catch (error) {
@@ -2620,9 +2685,18 @@ export function createBillingApi(
     ref: WorkspaceRef,
     ids: readonly string[] | null,
     request: BillingRequest,
-    optionsForSync: { pass?: SweepPass; appDriveId?: string } = {},
+    optionsForSync: {
+      pass?: SweepPass;
+      appDriveId?: string;
+      since?: WorkspaceState;
+    } = {},
   ): Promise<ReaderTotals> {
-    const { pass, appDriveId } = optionsForSync;
+    const { pass, appDriveId, since } = optionsForSync;
+    // Records as `since` held them: any other record (new or changed since)
+    // is synced as well (C4).
+    const seenBefore = since
+      ? new Map(since.submissions.map((s) => [s.id, JSON.stringify(s)]))
+      : null;
     const totals = noTotals();
     let by: ReaderGranter;
     let state: WorkspaceState;
@@ -2689,7 +2763,10 @@ export function createBillingApi(
       return totals;
     }
     const inScope = (s: SubmissionRecord) =>
-      s.documentId != null && (ids === null || ids.includes(s.id));
+      s.documentId != null &&
+      (ids === null ||
+        ids.includes(s.id) ||
+        (seenBefore !== null && seenBefore.get(s.id) !== JSON.stringify(s)));
     /** The readers each record had when it was considered. */
     const considered = new Map<string, string>();
     const apply = async (records: readonly SubmissionRecord[]) => {
@@ -2777,15 +2854,19 @@ export function createBillingApi(
     return changed;
   }
 
-  /** The readers of `ids` after a write; a revocation that did not finish is not OK (M3). */
+  /**
+   * The readers of `ids` after a write, and of every record that is not as
+   * `since` held it (C4); a revocation that did not finish is not OK (M3).
+   */
   async function syncAfter(
     ref: WorkspaceRef,
     ids: readonly string[],
     request: BillingRequest,
     appDriveId?: string,
+    since?: WorkspaceState,
   ): Promise<void> {
-    if (ids.length === 0 && !appDriveId) return;
-    const totals = await syncReaders(ref, ids, request, { appDriveId });
+    if (ids.length === 0 && !appDriveId && !since) return;
+    const totals = await syncReaders(ref, ids, request, { appDriveId, since });
     if (totals.removalErrors > 0) fail("UNAVAILABLE", ACCESS_REMOVAL_PENDING);
   }
 
@@ -3028,6 +3109,25 @@ export function createBillingApi(
   }
 
   /** The readers of every version in `id`'s correction chain (07e), from a fresh read. */
+  /**
+   * Runs the workspace write that follows a `narrowBefore`; when it fails,
+   * gives the chain of `id` back the readers a fresh read admits, then
+   * rethrows (C13), as `decide` does for a lost BEGIN.
+   */
+  async function restoringOnFailure(
+    ref: WorkspaceRef,
+    id: string,
+    request: BillingRequest,
+    write: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await write();
+    } catch (error) {
+      await syncChain(ref, id, request);
+      throw error;
+    }
+  }
+
   async function syncChain(
     ref: WorkspaceRef,
     id: string,
@@ -3165,6 +3265,7 @@ export function createBillingApi(
               report.documents += 1;
               report.revoked += change.revoked.length;
               report.foreign += change.foreign.length;
+              report.legacy += change.legacy.length;
               verified.set(`orphan:${id}`, { key: "", at: now().getTime() });
             } catch (error) {
               options.onUnexpected?.(error);

@@ -94,9 +94,11 @@ function makeFile(name: string, content: string, type: string): File {
 }
 
 describe("evidence helpers", () => {
-  it("validates attachment://vN:<64-hex> refs strictly", () => {
+  it("validates attachment://v1:<64-hex> refs strictly (23 B6)", () => {
     expect(isAttachmentRef(REF_A)).toBe(true);
-    expect(isAttachmentRef(`attachment://v2:${HASH_B}`)).toBe(true);
+    expect(isAttachmentRef(`attachment://v2:${HASH_B}`)).toBe(false);
+    expect(isAttachmentRef(`attachment://v0:${HASH_B}`)).toBe(false);
+    expect(isAttachmentRef(`attachment://v10:${HASH_B}`)).toBe(false);
     expect(isAttachmentRef("attachment://v1:short")).toBe(false);
     expect(isAttachmentRef(`attachment://v1:${"G".repeat(64)}`)).toBe(false);
     expect(isAttachmentRef("https://example.com/file.pdf")).toBe(false);

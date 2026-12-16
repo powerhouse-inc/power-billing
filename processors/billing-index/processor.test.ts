@@ -555,6 +555,19 @@ describe("BillingIndex host key and housekeeping", () => {
     expect(await BillingIndex.hostKeyDid(db!)).toBeNull();
   });
 
+  // Ticket 23, C12: a missing index is "not ready", not "no host key".
+  it("tells an index that is not set up from one whose host reports no key (C12)", async () => {
+    db = createTestRelationalDb();
+    expect(await BillingIndex.hostKey(db)).toEqual({ ready: false });
+    await createIndex({ database: db });
+    expect(await BillingIndex.hostKey(db)).toEqual({
+      ready: true,
+      did: HOST.app.key,
+    });
+    await createIndex({ host: null });
+    expect(await BillingIndex.hostKey(db)).toEqual({ ready: true, did: null });
+  });
+
   // Final review 14, L5: without the host key's did the index cannot tell K
   // from a copy of the host key, so it trusts nothing rather than K blindly.
   it("trusts no key when the host reports none, and says why (14 L5)", async () => {

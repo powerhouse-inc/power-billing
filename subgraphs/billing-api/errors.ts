@@ -17,29 +17,27 @@ import {
   type BillingError,
   type BillingErrorCode,
 } from "../../billing/protocol.js";
+import { parseWorkspaceError } from "../../document-models/billing-workspace/v1/errors.js";
 import type { ActionOutcome } from "./documents.js";
 
-const WORKSPACE_ERROR_PATTERN = /^([A-Z_]+)(?: \[([^\]]+)\])?: ([\s\S]*)$/;
+/** What a caller reads when the reducer's own text is not one of its errors. */
+export const WORKSPACE_REFUSED = "The billing workspace refused this change.";
 
 /**
- * Parses a Billing Workspace reducer error message (`CODE: text` or
- * `CODE [field]: text`, falling back to `fallbackCode` when present) into a
- * protocol `BillingError`, or null when the error is not a declared code.
+ * Parses a Billing Workspace reducer error message with the model's own
+ * parser (`CODE: text` or `CODE [field]: text`, 07c L3) into a protocol
+ * `BillingError`. A message the model did not format (for example an input
+ * that failed validation) is never passed on: with a declared
+ * `fallbackCode` it answers that code with a fixed message, otherwise null.
  */
 export function parseWorkspaceReducerError(
   error: string,
   fallbackCode?: string,
 ): BillingError | null {
-  const match = WORKSPACE_ERROR_PATTERN.exec(error);
-  if (match) {
-    const [, code, , message] = match;
-    const field = match.at(2);
-    if (isBillingErrorCode(code)) {
-      return field === undefined ? { code, message } : { code, message, field };
-    }
-  }
+  const parsed = parseWorkspaceError(error);
+  if (parsed) return parsed;
   if (fallbackCode && isBillingErrorCode(fallbackCode)) {
-    return { code: fallbackCode, message: error };
+    return { code: fallbackCode, message: WORKSPACE_REFUSED };
   }
   return null;
 }
