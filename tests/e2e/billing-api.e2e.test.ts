@@ -599,9 +599,13 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         "alice",
       );
       expect(out.submission!.status).toBe("REJECTED");
+      // The returner is named so the contributor's draft can show who
+      // returned it (ticket 21).
       expect(out.submission!.rejection).toEqual({
         reason: "Quantity should be 8 hours, not 10.",
         final: false,
+        by: S.addresses.fiona.toLowerCase(),
+        byName: "Fiona",
       });
       expect((await ws("fiona")).review.some((r) => r.id === ids.first)).toBe(
         false,

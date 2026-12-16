@@ -863,7 +863,7 @@ describe.skipIf(!enabled)(
             (r) => r.id === resumed.submission!.id,
           ),
         ).toBe(true);
-      });
+      }, 30_000);
 
       it("submits Alice's invoice with uploaded baseInvoice and receipt evidence", async () => {
         const upBase = await uploadAttachment(

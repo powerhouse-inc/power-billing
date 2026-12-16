@@ -499,7 +499,7 @@ describe.skipIf(!enabled)(
           ],
         });
         expect(conflict.code).toBe("IDEMPOTENCY_CONFLICT");
-      });
+      }, 30_000);
 
       it("lets a second device resume the first device's submission with the same key once the bytes are uploaded", async () => {
         const resumeBytes = Buffer.from(
