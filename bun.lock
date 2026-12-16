@@ -6,6 +6,7 @@
       "name": "billing",
       "dependencies": {
         "@powerhousedao/invoice": "2.0.1",
+        "@react-pdf/renderer": "4.9.2",
         "lucide-react": "1.92.0",
       },
       "devDependencies": {

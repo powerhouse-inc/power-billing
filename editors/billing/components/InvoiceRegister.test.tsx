@@ -70,6 +70,34 @@ function register(
 }
 
 describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former member)", () => {
+  it("offers no Export PDF on list rows: only the opened invoice's detail view has it (ticket 40)", () => {
+    for (const page of ["My invoices", "Review", "Payments"] as const) {
+      const mounted = mount(
+        register({
+          page,
+          entries: [
+            row(
+              page === "My invoices"
+                ? "contributor"
+                : page === "Review"
+                  ? "review"
+                  : "payments",
+              {
+                id: `sub-${page}`,
+                invoiceNo: "INV-301",
+                status: page === "Payments" ? "ACCEPTED" : "ISSUED",
+              },
+            ),
+          ],
+          isFinancePage: page !== "My invoices",
+        }),
+      );
+      expect(mounted.container.textContent).toContain("INV-301");
+      expect(mounted.container.textContent).not.toContain("Export PDF");
+      mounted.unmount();
+    }
+  });
+
   it("shows Correction · round N, Returned by you, return reason, and change note in Review and switches to Decided by you", () => {
     const correction = row("review", {
       id: "sub-corr-2",
