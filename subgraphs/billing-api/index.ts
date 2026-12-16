@@ -14,6 +14,10 @@ import {
 } from "@powerhousedao/reactor-api";
 import { BillingIndex } from "../../processors/billing-index/index.js";
 import {
+  repairDispatch,
+  type RepairDispatch,
+} from "../../processors/billing-index/dispatch.js";
+import {
   loadBillingSigner,
   trustedBillingDids,
 } from "../../processors/billing-index/signer.js";
@@ -22,7 +26,9 @@ import { createBillingApi, type BillingHost } from "./api.js";
 import {
   createSwitchboardDocuments,
   type BillingRequest,
+  type SwitchboardDocumentsDeps,
 } from "./documents.js";
+import { createRepairWriter } from "./repair-writer.js";
 import {
   billingSchemaEntries,
   type BillingResolverTarget,
@@ -54,6 +60,15 @@ export class BillingApiSubgraph
   }
   #sweepTimer: ReturnType<typeof setInterval> | undefined;
   #sweeping: Promise<void> | undefined;
+  /**
+   * The background repair's requests (ADR 0018): host reads, as the sweep
+   * reads, and writes through the processor's dispatch. Only `#runSweep`
+   * makes one; no caller's request can reach this map.
+   */
+  readonly #repairClients = new WeakMap<
+    BillingRequest,
+    ReturnType<SwitchboardDocumentsDeps["clientsOf"]>
+  >();
 
   /** The service, opened on first use (relationalDb is assigned by the host). */
   billing(): BillingApi {
@@ -66,7 +81,9 @@ export class BillingApiSubgraph
         getPermissionService: () => this.documentPermissionService,
         // The host's own reads: workspace lookups run outside any caller's view.
         hostRead: () => this.readClient,
-        clientsOf: (request) => this.clientsOf(this.#contexts.get(request)),
+        clientsOf: (request) =>
+          this.#repairClients.get(request) ??
+          this.clientsOf(this.#contexts.get(request)),
         // As the request's caller. A request no resolver registered fails
         // loudly rather than read as whatever it carries (07f review M2).
         attachmentsFor: (request) => {
@@ -133,8 +150,9 @@ export class BillingApiSubgraph
 
   /**
    * The reader sweep (design 07 D4, D7; 07e): once at setup, then on a timer.
-   * Setup may write host permission rows but no documents, so the sweep only
-   * grants and revokes READ and flags records for the next command to repair.
+   * It grants and revokes READ as the host. Once the billing index processor
+   * has handed over its dispatch, it also repairs interrupted steps of idle
+   * organizations through it (ADR 0018); before that it only reports them.
    */
   override async onSetup(): Promise<void> {
     await super.onSetup();
@@ -157,19 +175,42 @@ export class BillingApiSubgraph
     if (this.#sweeping) return;
     // Inside the chain, so a synchronous throw is caught too (07e review L6).
     this.#sweeping = Promise.resolve()
-      .then(() => this.billing().sweep())
+      .then(() => {
+        const dispatch = repairDispatch();
+        return this.billing().sweep(
+          dispatch ? { repair: this.#repairRequest(dispatch) } : {},
+        );
+      })
       .then((report) => {
         // Foreign rows, rows under an earlier key and deferred checks are
         // operator health too, every sweep they persist (07e review L3, L4).
-        const { workspaces: _w, documents: _d, ...counts } = report;
+        const { repairs, ...totals } = report;
+        const { workspaces: _w, documents: _d, ...counts } = totals;
         if (Object.values(counts).some((count) => count > 0)) {
-          console.info("[billing-api] reader sweep", report);
+          console.info("[billing-api] reader sweep", totals);
+        }
+        // What was due and what was repaired, per workspace (ADR 0018).
+        for (const workspace of repairs) {
+          console.info("[billing-api] repair", workspace);
         }
       })
       .catch((error: unknown) => console.error("[billing-api]", error))
       .finally(() => {
         this.#sweeping = undefined;
       });
+  }
+
+  /** A request for one sweep's repair writes, through `dispatch` (ADR 0018). */
+  #repairRequest(dispatch: RepairDispatch): BillingRequest {
+    const request: BillingRequest = {};
+    this.#repairClients.set(request, {
+      read: this.clientsOf(undefined).read,
+      write: createRepairWriter({
+        dispatch,
+        jobStatus: (jobId) => this.readClient.getJobStatus(jobId),
+      }),
+    });
+    return request;
   }
 
   /** Switchboard's permission checks, as the service's host seam. */

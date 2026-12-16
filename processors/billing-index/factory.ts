@@ -4,6 +4,7 @@ import type {
   ProcessorFilter,
 } from "@powerhousedao/reactor-browser";
 import type { PHDocumentHeader } from "document-model";
+import { shareRepairDispatch } from "./dispatch.js";
 import { BillingIndex } from "./processor.js";
 
 /** The dids the index trusts, given the host key's did. Throws without K. */
@@ -22,6 +23,8 @@ export function createBillingIndexFactoryBuilder(
   loadTrustedDids: LoadTrustedDids,
 ): ProcessorFactoryBuilder {
   return (module: IProcessorHostModule) => {
+    // ADR 0018: billing-api's background repair writes through this.
+    shareRepairDispatch(module);
     // Once per host: K must differ from the host key (design 07 A12).
     const hostDid = module.host?.key;
     // Without the host key's did the index cannot tell K from a copy of the
