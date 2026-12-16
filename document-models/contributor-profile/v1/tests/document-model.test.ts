@@ -19,6 +19,7 @@ describe("Contributor Profile v1 profile", () => {
       address: null,
       contactInfo: null,
       country: null,
+      currency: null,
       paymentRouting: null,
       updatedAt: null,
     });
@@ -43,6 +44,7 @@ describe("Contributor Profile v1 profile", () => {
         email: "alice@example.com",
       },
       country: "NL",
+      currency: "EUR",
       paymentRouting: {
         bank: {
           name: "Example Bank",
@@ -74,7 +76,7 @@ describe("Contributor Profile v1 profile", () => {
           memo: "Invoice payment",
         },
         wallet: {
-          rpc: "https://rpc.example",
+          rpc: "https://ethereum-rpc.publicnode.com",
           chainName: "Ethereum",
           chainId: "1",
           address: "0x1111111111111111111111111111111111111111",
@@ -84,16 +86,32 @@ describe("Contributor Profile v1 profile", () => {
     });
   });
 
-  it("replaces the profile and records the new update time", () => {
+  it("saves an optional default currency and replaces the profile", () => {
     const document = apply(
       utils.createDocument(),
       save(),
-      save({ name: "Alice Studio", at: LATER, paymentRouting: null }),
+      save({
+        name: "Alice Studio",
+        currency: "USD",
+        at: LATER,
+        paymentRouting: null,
+      }),
     );
     expect(lastOperation(document)?.error).toBeUndefined();
     expect(document.state.global.name).toBe("Alice Studio");
+    expect(document.state.global.currency).toBe("USD");
     expect(document.state.global.paymentRouting).toBeNull();
     expect(document.state.global.updatedAt).toBe(LATER);
+  });
+
+  it("saves an old profile action without a currency as null", () => {
+    const { currency: _currency, ...oldInput } = save().input;
+    const document = apply(
+      utils.createDocument(),
+      actions.saveProfile({ ...oldInput, at: AT }),
+    );
+    expect(lastOperation(document)?.error).toBeUndefined();
+    expect(document.state.global.currency).toBeNull();
   });
 
   it("trims text, lowercases the wallet address, and turns blank fields into null", () => {
@@ -112,6 +130,7 @@ describe("Contributor Profile v1 profile", () => {
         },
         contactInfo: { tel: "", email: "  " },
         country: "",
+        currency: "",
         paymentRouting: {
           bank: {
             name: "",
@@ -152,6 +171,7 @@ describe("Contributor Profile v1 profile", () => {
       address: null,
       contactInfo: null,
       country: null,
+      currency: null,
       paymentRouting: {
         bank: null,
         wallet: {
@@ -197,6 +217,21 @@ describe("Contributor Profile v1 profile", () => {
         },
       },
       "Enter a 0x wallet address.",
+    ],
+    ["country", { country: "UnitedStates" }, "Choose a country."],
+    ["currency", { currency: "BTC" }, "Choose a supported currency."],
+    [
+      "walletChainId",
+      {
+        paymentRouting: {
+          wallet: {
+            chainName: "Ethereum",
+            chainId: "1",
+            rpc: "https://rpc.example",
+          },
+        },
+      },
+      "Choose a supported chain.",
     ],
   ] as const)("refuses the invalid field %s", (field, overrides, message) => {
     const document = apply(

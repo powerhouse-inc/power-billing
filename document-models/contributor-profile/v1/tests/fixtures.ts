@@ -34,6 +34,7 @@ export const PROFILE = {
   },
   contactInfo: { tel: "+31 20 555 0100", email: "alice@example.com" },
   country: "NL",
+  currency: "EUR",
   paymentRouting: {
     bank: {
       name: "Example Bank",
@@ -65,7 +66,7 @@ export const PROFILE = {
       },
     },
     wallet: {
-      rpc: "https://rpc.example",
+      rpc: "https://ethereum-rpc.publicnode.com",
       chainName: "Ethereum",
       chainId: "1",
       address: "0x1111111111111111111111111111111111111111",

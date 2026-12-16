@@ -90,6 +90,7 @@ export const SaveProfileInput = ph.input("SaveProfileInput", {
     address: ph.ref(ProfileAddressInput),
     contactInfo: ph.ref(ProfileContactInfoInput),
     country: ph.String(),
+    currency: ph.String(),
     paymentRouting: ph.ref(ProfilePaymentRoutingInput),
     at: ph.DateTime({ required: true }),
   },
@@ -116,6 +117,7 @@ export const contributorProfile = contributorProfileModel.module("profile", {
         state.address = value.address;
         state.contactInfo = value.contactInfo;
         state.country = value.country;
+        state.currency = value.currency;
         state.paymentRouting = value.paymentRouting;
         state.updatedAt = input.at;
       },
