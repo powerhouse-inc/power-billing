@@ -209,6 +209,11 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
         continue;
       }
       if (operation.deniedReason !== undefined) continue;
+      // Only the global scope runs the workspace reducer; the same action
+      // stored on another scope configures, re-anchors and retires nothing.
+      if (context.scope !== "global" || operation.action.scope !== "global") {
+        continue;
+      }
       const signerDid = await verifiedSignerOf(entry);
       if (type === "BOOTSTRAP") {
         const row = candidateRow(entry, signerDid ?? "");
@@ -561,14 +566,15 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
         return { available: false, reason: "SIGNER_MISSING" };
       }
       // Pre-31e rows have no input verdict. Never present an upgrade as
-      // an empty drive before the required full replay.
+      // an empty drive before the required full replay, whichever key
+      // signed them: a re-anchored organization's first row may name a
+      // key that is no longer listed.
       if (
         await query
           .selectFrom("billing_candidates")
           .select("ordinal")
           .where("app_drive_id", "=", appDriveId)
           .where("configures", "is", null)
-          .where("signer_did", "in", trust.signers)
           .executeTakeFirst()
       ) {
         return { available: false, reason: "INDEX_NOT_READY" };
