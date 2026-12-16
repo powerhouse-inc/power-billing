@@ -109,7 +109,8 @@ describe("deriveRoleViewModel", () => {
     );
     expect(guest.mode).toBe("unconfigured");
     expect(guest.canViewInvoices).toBe(false);
-    expect(guest.defaultPage).toBe("Set up");
+    expect(guest.defaultPage).toBe("Drafts");
+    expect(guest.allowedPages).toEqual(["Drafts", "Settings"]);
   });
 
   it("routes setup phase to setup for admins and pending-setup (with private drafts) for others", () => {
@@ -144,7 +145,7 @@ describe("deriveRoleViewModel", () => {
     expect(vm.shellLocked).toBe(true);
   });
 
-  it("locks shell search and agent during bootstrap, setup, unconfigured, and admin-only; unlocks when invoices or private drafts are available (D3)", () => {
+  it("locks shell search and agent during bootstrap, setup, and admin-only; unlocks when invoices or private drafts are available (D3)", () => {
     expect(
       deriveRoleViewModel(
         makeWorkspace({ phase: "unconfigured", canBootstrap: true }),
@@ -158,7 +159,7 @@ describe("deriveRoleViewModel", () => {
       deriveRoleViewModel(
         makeWorkspace({ phase: "unconfigured", canBootstrap: false }),
       ).shellLocked,
-    ).toBe(true);
+    ).toBe(false);
     expect(
       deriveRoleViewModel(
         makeWorkspace({ phase: "active", roles: ["contributor"] }),

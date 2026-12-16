@@ -321,11 +321,11 @@ const RELEASED_BY_REPAIR =
 
 /** A revocation that a state change needs could not be written first (07e review M3). */
 const ACCESS_NOT_REMOVED =
-  "Access to an invoice could not be updated, so nothing was changed. Try again shortly.";
+  "Access could not be updated, so nothing was changed in the workspace. Try again shortly.";
 
 /** A revocation after the write failed: the change stands, the access removal is pending. */
 const ACCESS_REMOVAL_PENDING =
-  "The change was saved, but removing someone's access to an invoice did not finish. It is retried automatically; reload before changing more.";
+  "The change was saved, but removing access did not finish. Billing will retry automatically. Reload before changing more.";
 
 /** Refusals of the two policies and their command, shown as they are (07i). */
 export const POLICY_MESSAGES = {
@@ -387,7 +387,7 @@ export type BillingApiOptions = {
    * After that the index decides (07c SL6).
    */
   indexLagWindowMs?: number;
-  /** How long a bootstrap, or a submit of the same key, waits for the one before it (default 30 s). */
+  /** How long a drive access change, or a submit of the same key, waits for the one before it (default 30 s). */
   bootstrapLockTimeoutMs?: number;
   /**
    * How long an invoice job may stay unanswered before the next command on
@@ -491,7 +491,8 @@ export function createBillingApi(
   // Workspaces this process created: the only ones it may retire with K.
   const createdHere = new Set<string>();
   const lockTimeoutMs = options.bootstrapLockTimeoutMs ?? 30_000;
-  const bootstrapLocks = new Map<string, Promise<void>>();
+  // A sweep must not restore a revoked drive grant between removal and SAVE_DIRECTORY.
+  const driveLocks = new Map<string, Promise<void>>();
   // One submit per record id at a time in this process; across replicas the
   // workspace reducers arbitrate (ATTACH_INVOICE keeps the first document).
   const submitLocks = new Map<string, Promise<void>>();
@@ -509,11 +510,11 @@ export function createBillingApi(
    */
   const sentJobs = new Map<string, string[]>();
 
-  function withBootstrapLock<T>(
+  function withDriveLock<T>(
     appDriveId: string,
     run: () => Promise<T>,
   ): Promise<T> {
-    return withLock(bootstrapLocks, appDriveId, run);
+    return withLock(driveLocks, appDriveId, run);
   }
 
   async function withLock<T>(
@@ -539,8 +540,8 @@ export function createBillingApi(
       if (timedOut) {
         fail(
           "UNAVAILABLE",
-          locks === bootstrapLocks
-            ? "Another setup for this drive is still running. Try again shortly."
+          locks === driveLocks
+            ? "Another access change for this drive is still running. Try again shortly."
             : "This submission is still being published. Try again shortly.",
         );
       }
@@ -896,7 +897,9 @@ export function createBillingApi(
       case "bootstrap":
         return bootstrap(caller, command, request);
       case "saveDirectory":
-        return saveDirectory(caller, command.directory, request);
+        return withDriveLock(caller.driveId, () =>
+          saveDirectory(caller, command.directory, request),
+        );
       case "setPolicies":
         return setPolicies(caller, command, request);
       case "directoryHistory":
@@ -1076,7 +1079,7 @@ export function createBillingApi(
     if (!caller.hostAdmin) {
       fail("FORBIDDEN", "Only a listed Switchboard operator can start setup.");
     }
-    await withBootstrapLock(caller.driveId, async () => {
+    return withDriveLock(caller.driveId, async () => {
       const at = now().toISOString();
       const bootstrapInput = (ledgerDriveId: string) => ({
         appDriveId: caller.driveId,
@@ -1127,10 +1130,9 @@ export function createBillingApi(
         indexed = await documents.findWorkspace(caller.driveId, managed);
       } catch (error) {
         options.onUnexpected?.(error);
-        return;
       }
       if (
-        indexed.kind === "found" &&
+        indexed?.kind === "found" &&
         indexed.workspace.workspaceId !== created.workspaceId
       ) {
         // On failure the entry stays, so the next mutation retries (SM2).
@@ -1149,8 +1151,25 @@ export function createBillingApi(
         }
         fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
       }
+      // Resolve the trusted winner even during index lag. Never grant from
+      // the proposed administrator or a losing bootstrap.
+      const loaded = await loadWorkspace(caller, request);
+      if (!loaded) {
+        fail("UNAVAILABLE", "Billing cannot verify the new workspace yet.");
+      }
+      if (loaded.ref.workspaceId !== created.workspaceId) {
+        fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
+      }
+      await syncAfter(loaded.ref, [], request, caller.driveId);
+      return {
+        workspace: workspaceView(
+          caller.driveId,
+          loaded.state,
+          viewerOf(caller, loaded.state),
+          caller.hostAdmin,
+        ),
+      };
     });
-    return { workspace: await workspaceFor(caller, request) };
   }
 
   async function saveDirectory(
@@ -1205,7 +1224,6 @@ export function createBillingApi(
       const gap = activationGap(next.members);
       if (gap) fail("SETUP_INCOMPLETE", gap);
     }
-    const repaired = await repairDue(caller, ref, state, request);
     const save = BillingWorkspace.actions.saveDirectory({
       expectedRevision: next.revision,
       name: next.name,
@@ -1218,6 +1236,25 @@ export function createBillingApi(
       actor: caller.address,
       at: now().toISOString(),
     });
+    // Check the reducer before removing access. Even unrelated repair can
+    // write operations, so revoke departing members' drive rows first.
+    const preview = dryRunWorkspace(state, save);
+    const remaining = new Set(
+      preview.members.map((m) => m.address.toLowerCase()),
+    );
+    const removed = state.members
+      .map((m) => m.address.toLowerCase())
+      .filter((address) => !remaining.has(address));
+    if (removed.length) {
+      verified.delete(caller.driveId);
+      try {
+        await documents.revokeReaders(caller.driveId, removed, await granter());
+      } catch (error) {
+        options.onUnexpected?.(error);
+        fail("UNAVAILABLE", ACCESS_NOT_REMOVED);
+      }
+    }
+    const repaired = await repairDue(caller, ref, state, request);
     // Roles and membership decide every reader (design 07 D4): who loses
     // access loses it before the directory changes (07e review M3), and only
     // the records whose readers change are written (M4).
@@ -1226,7 +1263,7 @@ export function createBillingApi(
       await documents.dispatchWorkspace(ref.workspaceId, [save], request),
       1,
     );
-    await syncAfter(ref, changed, request);
+    await syncAfter(ref, changed, request, caller.driveId);
     return { workspace: await workspaceFor(caller, request) };
   }
 
@@ -2583,8 +2620,9 @@ export function createBillingApi(
     ref: WorkspaceRef,
     ids: readonly string[] | null,
     request: BillingRequest,
-    pass?: SweepPass,
+    optionsForSync: { pass?: SweepPass; appDriveId?: string } = {},
   ): Promise<ReaderTotals> {
+    const { pass, appDriveId } = optionsForSync;
     const totals = noTotals();
     let by: ReaderGranter;
     let state: WorkspaceState;
@@ -2597,8 +2635,52 @@ export function createBillingApi(
       totals.removalErrors += 1;
       return totals;
     }
+    const applyRows = async (
+      documentId: string,
+      readers: string[],
+      key: string,
+    ) => {
+      if (pass && checkedRecently(documentId, key)) return;
+      if (!spend(pass)) return;
+      try {
+        const change = await documents.setReaders(documentId, readers, by);
+        totals.documents += 1;
+        totals.granted += change.granted.length;
+        totals.revoked += change.revoked.length;
+        totals.foreign += change.foreign.length;
+        totals.legacy += change.legacy.length;
+        verified.set(documentId, { key, at: now().getTime() });
+      } catch (error) {
+        verified.delete(documentId);
+        options.onUnexpected?.(error);
+        totals.errors += 1;
+        if (error instanceof AccessRemovalFailed) totals.removalErrors += 1;
+      }
+    };
+    // Only bootstrap, directory saves and the sweep manage the drive.
+    // Grant before asking the host who can read invoices. Repeat on the
+    // second read if a directory save on another replica raced this pass.
+    let driveKey: string | undefined;
+    const syncDrive = async () => {
+      if (!appDriveId) return;
+      const org = state.organization;
+      if (
+        !org ||
+        org.appDriveId !== appDriveId ||
+        org.ledgerDriveId !== ref.ledgerDriveId ||
+        org.retired
+      ) {
+        throw new Error("Cannot verify the app drive for this workspace.");
+      }
+      const members = state.members.map((m) => m.address.toLowerCase()).sort();
+      const key = members.join(",");
+      if (key === driveKey) return;
+      driveKey = key;
+      await applyRows(appDriveId, members, key);
+    };
     let lacking: ReadonlySet<string>;
     try {
+      await syncDrive();
       lacking = await withoutDriveRead(state);
     } catch (error) {
       options.onUnexpected?.(error);
@@ -2616,27 +2698,13 @@ export function createBillingApi(
         const readers = readersOf(state, record, lacking);
         const key = readers.join(",");
         considered.set(record.id, key);
-        if (pass && checkedRecently(documentId, key)) continue;
-        if (!spend(pass)) continue;
-        try {
-          const change = await documents.setReaders(documentId, readers, by);
-          totals.documents += 1;
-          totals.granted += change.granted.length;
-          totals.revoked += change.revoked.length;
-          totals.foreign += change.foreign.length;
-          totals.legacy += change.legacy.length;
-          verified.set(documentId, { key, at: now().getTime() });
-        } catch (error) {
-          verified.delete(documentId);
-          options.onUnexpected?.(error);
-          totals.errors += 1;
-          if (error instanceof AccessRemovalFailed) totals.removalErrors += 1;
-        }
+        await applyRows(documentId, readers, key);
       }
     };
     await apply(state.submissions.filter(inScope));
     try {
       state = await documents.readWorkspace(ref.workspaceId, request);
+      await syncDrive();
       lacking = await withoutDriveRead(state);
     } catch (error) {
       options.onUnexpected?.(error);
@@ -2714,9 +2782,10 @@ export function createBillingApi(
     ref: WorkspaceRef,
     ids: readonly string[],
     request: BillingRequest,
+    appDriveId?: string,
   ): Promise<void> {
-    if (ids.length === 0) return;
-    const totals = await syncReaders(ref, ids, request);
+    if (ids.length === 0 && !appDriveId) return;
+    const totals = await syncReaders(ref, ids, request, { appDriveId });
     if (totals.removalErrors > 0) fail("UNAVAILABLE", ACCESS_REMOVAL_PENDING);
   }
 
@@ -3052,7 +3121,11 @@ export function createBillingApi(
         if (lookup.kind !== "found") continue;
         const ref = lookup.workspace;
         report.workspaces += 1;
-        add(await syncReaders(ref, null, request, pass));
+        add(
+          await withDriveLock(appDriveId, () =>
+            syncReaders(ref, null, request, { pass, appDriveId }),
+          ),
+        );
 
         // Orphans (07e review M2): the workspace is read after the ledger
         // list, and again after the rows, before anything is revoked. A grant

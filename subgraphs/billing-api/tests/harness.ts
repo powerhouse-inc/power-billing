@@ -45,7 +45,8 @@ export const PAYER = wallet(5);
 export const STRANGER = wallet(6);
 
 export type FakeHost = BillingHost & {
-  readers: Map<string, Set<string>>;
+  initialReaders: Map<string, Set<string>>;
+  revokeDriveRead: (address: string) => void;
   admins: Set<string>;
   policy: string;
   hasPermissionService: boolean;
@@ -60,7 +61,7 @@ export const forbidden = () =>
   });
 
 /** Drives by canonical id; a slug resolves to drive-1. Readers per drive. */
-export function fakeHost(): FakeHost {
+export function fakeHost(docs: FakeBillingDocuments): FakeHost {
   const readers = new Map<string, Set<string>>([
     [DRIVE, new Set([ADMIN, ALICE, BOB, REVIEWER, PAYER, OPERATOR])],
     [OTHER_DRIVE, new Set([ADMIN, ALICE, BOB, REVIEWER, PAYER, OPERATOR])],
@@ -70,7 +71,14 @@ export function fakeHost(): FakeHost {
     id === DRIVE_SLUG ? DRIVE : readers.has(id) || id === "note-1" ? id : null;
   const caller = (r: BillingRequest) => r.user?.address?.toLowerCase();
   const host: FakeHost = {
-    readers,
+    initialReaders: readers,
+    revokeDriveRead(address) {
+      docs.setHostRow(DRIVE, {
+        grants: docs
+          .hostView(DRIVE)!
+          .grants.filter((g) => g.address !== address),
+      });
+    },
     admins,
     policy: "DOCUMENT_PERMISSIONS",
     hasPermissionService: true,
@@ -80,7 +88,13 @@ export function fakeHost(): FakeHost {
       const doc = canonical(id);
       const who = caller(request);
       if (who && admins.has(who)) return Promise.resolve();
-      if (!doc || !who || !(readers.get(doc)?.has(who) ?? id === "note-1")) {
+      if (
+        !doc ||
+        !who ||
+        !(docs.hostView(doc)
+          ? docs.canHostRead(doc, who)
+          : (readers.get(doc)?.has(who) ?? id === "note-1"))
+      ) {
         return Promise.reject(forbidden());
       }
       return Promise.resolve();
@@ -123,16 +137,20 @@ export function setup(
     docs = createFakeBillingDocuments(database);
     documentsByDb.set(database, docs);
   }
-  const host = fakeHost();
+  const host = fakeHost(docs);
   // The host decides app-drive READ for the reader sync as for a caller (14
   // L6). A replica (`setup(t.db)`) shares the first setup's drive grants.
   if (!wiredDriveReaders.has(docs)) {
     wiredDriveReaders.add(docs);
+    docs.initialDriveGrants = (drive) =>
+      [...(host.initialReaders.get(drive) ?? [])].map((address) => ({
+        address,
+        permission: "READ",
+        grantedBy: OPERATOR,
+      }));
     docs.driveReaders = (drive, address) => {
       const who = address.toLowerCase();
-      return (
-        host.admins.has(who) || (host.readers.get(drive)?.has(who) ?? false)
-      );
+      return host.admins.has(who) || docs.canHostRead(drive, who);
     };
   }
   const api = createBillingApi(docs, {

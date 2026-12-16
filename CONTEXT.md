@@ -71,7 +71,7 @@ _Avoid_: Changes log, audit log, audit trail
 ### Drives and documents
 
 **App drive**:
-The drive members open in Connect to use Billing; it holds member read access and no billing documents.
+The protected drive members open in Connect to use Billing. Billing grants read access from the directory and removes its grant when membership ends. The drive holds no billing documents.
 _Avoid_: Organization drive, billing drive
 
 **Ledger drive**:
@@ -95,6 +95,9 @@ The part of the Billing workspace that records every submission, its owner, repl
 _Avoid_: Submission list, register
 
 ### Private drafts
+
+**Private workspace**:
+The signed-in person's drafts and storage settings. It works without organization access on a local Billing drive. Drafts stay on the device unless the person chooses a personal Switchboard for new drafts.
 
 **Private draft**:
 A contributor's invoice kept outside the organization in their own private storage, with its full history; only the fields and evidence the contributor chooses are published on submission.

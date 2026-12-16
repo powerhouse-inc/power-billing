@@ -379,6 +379,10 @@ export class FakeElement extends FakeNode {
     this.removeAttribute("open");
   }
 
+  scrollTo() {
+    // The test DOM has no layout or scroll position.
+  }
+
   focus() {
     if (this.ownerDocument) this.ownerDocument.activeElement = this;
   }

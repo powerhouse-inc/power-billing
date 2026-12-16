@@ -47,7 +47,6 @@ type Members = typeof ROLES_APART;
 
 async function team(options: Parameters<typeof setup>[1] = {}) {
   const t = setup(undefined, options);
-  t.host.readers.get(DRIVE)!.add(RITA2);
   ok(
     await t.command(OPERATOR, {
       type: "bootstrap",
@@ -388,7 +387,7 @@ describe("07e: readers follow status, roles and membership", () => {
       })),
     );
     advance(RECHECK);
-    expect(await t.api.sweep()).toMatchObject({ legacy: 0, documents: 1 });
+    expect(await t.api.sweep()).toMatchObject({ legacy: 0, documents: 2 });
   });
 });
 
@@ -474,6 +473,9 @@ describe("07e: the setup sweep", () => {
     }
     advance(RECHECK);
     expect((await t.api.sweep()).deferred).toBeGreaterThan(0);
+    // The first pass spends its one check on the app drive.
+    expect(t.readers(first.documentId)).toEqual([]);
+    await t.api.sweep();
     expect(t.readers(first.documentId)).toEqual(sorted(ALICE, REVIEWER, RITA2));
     expect(t.readers(second.documentId)).toEqual([]);
     await t.api.sweep();
@@ -868,15 +870,17 @@ describe("07e fix pass: removal before the change, and never a silent OK (M1, M3
     const second = await t.submit(BOB, "INV-2");
     const reads = t.documents.permissionReads.length;
     // Alice leaves: she keeps READ on her own invoice as its owner (ADR 0008)
-    // and had none on Bob's, so no document's readers change.
+    // and had none on Bob's, so only the drive needs a check.
     await t.saveTeam(ROLES_APART.filter((m) => m.address !== ALICE));
-    expect(t.documents.permissionReads.slice(reads)).toEqual([]);
+    expect(new Set(t.documents.permissionReads.slice(reads))).toEqual(
+      new Set([DRIVE]),
+    );
     // Rex leaves: both invoices lose a reviewer.
     await t.saveTeam(
       ROLES_APART.filter((m) => m.address !== ALICE && m.address !== RITA2),
     );
     expect(new Set(t.documents.permissionReads.slice(reads))).toEqual(
-      new Set([first.documentId, second.documentId]),
+      new Set([DRIVE, first.documentId, second.documentId]),
     );
     expect(t.readers(first.documentId)).toEqual(sorted(ALICE, REVIEWER));
   });
@@ -892,8 +896,8 @@ describe("14 L6: host READ follows billing-api when app-drive READ is revoked", 
     expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER, RITA2));
 
     // The directory still lists both; only the drive grants are revoked.
-    t.host.readers.get(DRIVE)!.delete(RITA2);
-    t.host.readers.get(DRIVE)!.delete(ALICE);
+    t.host.revokeDriveRead(RITA2);
+    t.host.revokeDriveRead(ALICE);
     expect(code(await t.workspace(RITA2))).toBe("FORBIDDEN");
     expect(ok(await t.workspace(ALICE)).mine.map((s) => s.id)).toEqual([id]);
 
@@ -903,8 +907,8 @@ describe("14 L6: host READ follows billing-api when app-drive READ is revoked", 
     await t.anotherCommand();
     expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER));
 
-    t.host.readers.get(DRIVE)!.add(RITA2);
-    await t.anotherCommand();
+    // After the recheck interval Billing restores missing member grants first.
+    advance(RECHECK);
     await t.api.sweep();
     expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER, RITA2));
   });
@@ -912,7 +916,7 @@ describe("14 L6: host READ follows billing-api when app-drive READ is revoked", 
   it("revokes existing invoice READ before removal even if drive READ was revoked first", async () => {
     const t = await team();
     const { documentId } = await t.submit(ALICE, "INV-1");
-    t.host.readers.get(DRIVE)!.delete(RITA2);
+    t.host.revokeDriveRead(RITA2);
     expect(t.documents.canHostRead(documentId, RITA2)).toBe(true);
     await t.saveTeam(ROLES_APART.filter((m) => m.address !== RITA2));
     expect(t.documents.canHostRead(documentId, RITA2)).toBe(false);
@@ -921,8 +925,442 @@ describe("14 L6: host READ follows billing-api when app-drive READ is revoked", 
   it("a decision never grants READ to a member without app-drive READ", async () => {
     const t = await team();
     const { id, documentId } = await t.submit(ALICE, "INV-1");
-    t.host.readers.get(DRIVE)!.delete(PAYER);
+    t.host.revokeDriveRead(PAYER);
     ok(await t.command(REVIEWER, { type: "accept", submissionId: id }));
     expect(t.readers(documentId)).toEqual(sorted(ALICE, REVIEWER));
+  });
+});
+
+describe("ADR 0014: app-drive READ follows membership", () => {
+  const NEW_MEMBER = wallet(9);
+
+  async function bareDrive(options: Parameters<typeof setup>[1] = {}) {
+    const t = setup(undefined, options);
+    t.host.initialReaders.set(DRIVE, new Set());
+    const k = (await testBillingSigner()).did.toLowerCase();
+    const managedOn = (documentId: string) =>
+      (t.documents.hostView(documentId)?.grants ?? [])
+        .filter((g) => g.grantedBy === k)
+        .map((g) => {
+          expect(g.permission).toBe("READ");
+          return g.address;
+        })
+        .sort();
+    return { ...t, k, managedOn };
+  }
+
+  it("grants READ on bootstrap, setup save, and activation without operator grants, and never touches the ledger", async () => {
+    const t = await bareDrive();
+    expect(code(await t.workspace(ADMIN))).toBe("FORBIDDEN");
+
+    ok(
+      await t.command(OPERATOR, {
+        type: "bootstrap",
+        name: "Acme",
+        admin: { name: "Ada Admin", address: ADMIN },
+      }),
+    );
+    expect(t.managedOn(DRIVE)).toEqual([ADMIN]);
+    expect(ok(await t.workspace(ADMIN)).phase).toBe("setup");
+    expect(code(await t.workspace(ALICE))).toBe("FORBIDDEN");
+
+    const [ref] = await t.documents.liveWorkspaces(DRIVE);
+    expect(t.documents.hostView(ref.ledgerDriveId)?.grants).toEqual([]);
+    expect(t.documents.hostView(ref.workspaceId)?.grants).toEqual([]);
+
+    // Members added during setup get app-drive READ before activation.
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: [
+            { address: ADMIN, name: "Ada Admin", roles: ["admin"] },
+            { address: ALICE, name: "Alice", roles: ["contributor"] },
+            { address: REVIEWER, name: "Rita", roles: ["reviewer"] },
+          ],
+          active: false,
+          revision: 1,
+        },
+      }),
+    );
+    expect(t.managedOn(DRIVE)).toEqual(sorted(ADMIN, ALICE, REVIEWER));
+    expect(ok(await t.workspace(ALICE)).phase).toBe("setup");
+    expect(code(await t.workspace(PAYER))).toBe("FORBIDDEN");
+
+    // Activation grants newly added members too; ledger stays ungranted.
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART,
+          active: true,
+          revision: 2,
+        },
+      }),
+    );
+    expect(t.managedOn(DRIVE)).toEqual(
+      sorted(ADMIN, ALICE, BOB, REVIEWER, RITA2, PAYER),
+    );
+    expect(ok(await t.workspace(PAYER)).phase).toBe("active");
+    expect(t.documents.hostView(ref.ledgerDriveId)?.grants).toEqual([]);
+    expect(t.documents.hostView(ref.workspaceId)?.grants).toEqual([]);
+  });
+
+  it("revokes app-drive READ before SAVE_DIRECTORY; former members keep ADR 0008 invoice access without drive READ", async () => {
+    const t = await bareDrive();
+    ok(
+      await t.command(OPERATOR, {
+        type: "bootstrap",
+        name: "Acme",
+        admin: { name: "Ada Admin", address: ADMIN },
+      }),
+    );
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART,
+          active: true,
+          revision: 1,
+        },
+      }),
+    );
+    const sub = ok(
+      await t.command(ALICE, submitCommand("k-1", { invoiceNo: "INV-1" })),
+    ).submission!;
+    ok(await t.command(RITA2, { type: "accept", submissionId: sub.id }));
+    const paymentId = ok(
+      await t.command(PAYER, {
+        type: "schedulePayment",
+        submissionId: sub.id,
+        processorRef: "wire-1",
+      }),
+    ).submission!.payments[0].id;
+    ok(
+      await t.command(PAYER, {
+        type: "recordPayment",
+        submissionId: sub.id,
+        paymentId,
+        txRef: "0xtx1",
+      }),
+    );
+
+    let driveReadAtDispatch: Record<string, boolean> | null = null;
+    t.documents.beforeWorkspaceDispatch = (actions) => {
+      if (actions[0]?.type === "SAVE_DIRECTORY") {
+        driveReadAtDispatch = {
+          alice: t.documents.canHostRead(DRIVE, ALICE),
+          rita2: t.documents.canHostRead(DRIVE, RITA2),
+        };
+      }
+      return Promise.resolve();
+    };
+    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART.filter(
+            (m) => m.address !== ALICE && m.address !== RITA2,
+          ),
+          active: true,
+          revision,
+        },
+      }),
+    );
+
+    expect(driveReadAtDispatch).toEqual({ alice: false, rita2: false });
+    expect(t.documents.canHostRead(DRIVE, ALICE)).toBe(false);
+    expect(t.documents.canHostRead(DRIVE, RITA2)).toBe(false);
+    expect(code(await t.workspace(RITA2))).toBe("FORBIDDEN");
+
+    // ADR 0008: Alice lost app-drive READ, yet keeps her own published invoice
+    // through billing-api with the canonical drive id and host READ on that invoice.
+    const former = ok(await t.workspace(ALICE));
+    expect(former.me.former).toBe(true);
+    expect(former.directory).toBeNull();
+    expect(former.mine.map((s) => s.id)).toEqual([sub.id]);
+    expect(t.documents.canHostRead(sub.documentId!, ALICE)).toBe(true);
+    expect(
+      code(
+        await t.command(ALICE, submitCommand("k-2", { invoiceNo: "INV-2" })),
+      ),
+    ).toBe("FORBIDDEN");
+    ok(
+      await t.command(ALICE, {
+        type: "confirmReceipt",
+        submissionId: sub.id,
+        paymentId,
+        amount: 5000,
+      }),
+    );
+  });
+
+  it("refuses removal with UNAVAILABLE and writes nothing when revoking app-drive READ fails", async () => {
+    const t = await bareDrive();
+    ok(
+      await t.command(OPERATOR, {
+        type: "bootstrap",
+        name: "Acme",
+        admin: { name: "Ada Admin", address: ADMIN },
+      }),
+    );
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART,
+          active: true,
+          revision: 1,
+        },
+      }),
+    );
+    const [ref] = await t.documents.liveWorkspaces(DRIVE);
+    const opsBefore = t.documents.operationLog(ref.workspaceId).length;
+    const revision = ok(await t.workspace(ADMIN)).directory!.revision;
+
+    t.documents.failPermissionWrites = DRIVE;
+    const refused = await t.command(ADMIN, {
+      type: "saveDirectory",
+      directory: {
+        name: "Acme",
+        members: ROLES_APART.filter((m) => m.address !== BOB),
+        active: true,
+        revision,
+      },
+    });
+    expect(code(refused)).toBe("UNAVAILABLE");
+    expect(!refused.ok && refused.error.message).toContain(
+      "nothing was changed",
+    );
+    expect(t.documents.operationLog(ref.workspaceId)).toHaveLength(opsBefore);
+    expect(ok(await t.workspace(ADMIN)).directory!.revision).toBe(revision);
+    expect(t.documents.canHostRead(DRIVE, BOB)).toBe(true);
+
+    t.documents.failPermissionWrites = null;
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART.filter((m) => m.address !== BOB),
+          active: true,
+          revision,
+        },
+      }),
+    );
+    expect(t.documents.canHostRead(DRIVE, BOB)).toBe(false);
+  });
+
+  it("never overwrites or revokes operator manual grants on the app drive", async () => {
+    const t = await bareDrive();
+    t.host.initialReaders.set(DRIVE, new Set([STRANGER, BOB]));
+    ok(
+      await t.command(OPERATOR, {
+        type: "bootstrap",
+        name: "Acme",
+        admin: { name: "Ada Admin", address: ADMIN },
+      }),
+    );
+    const operatorWrite = {
+      address: PAYER,
+      permission: "WRITE" as const,
+      grantedBy: OPERATOR,
+    };
+    t.documents.setHostRow(DRIVE, {
+      grants: [...t.documents.hostView(DRIVE)!.grants, operatorWrite],
+    });
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART,
+          active: true,
+          revision: 1,
+        },
+      }),
+    );
+    const expectedForeign = [
+      { address: STRANGER, permission: "READ" as const, grantedBy: OPERATOR },
+      { address: BOB, permission: "READ" as const, grantedBy: OPERATOR },
+      operatorWrite,
+    ];
+    expect(t.documents.hostView(DRIVE)!.grants).toEqual(
+      expect.arrayContaining(expectedForeign),
+    );
+    expect(t.managedOn(DRIVE)).toEqual(sorted(ADMIN, ALICE, REVIEWER, RITA2));
+
+    // Removing BOB and PAYER leaves all operator grants untouched.
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART.filter(
+            (m) => m.address !== BOB && m.address !== PAYER,
+          ),
+          active: true,
+          revision: 2,
+        },
+      }),
+    );
+    expect(t.documents.hostView(DRIVE)!.grants).toEqual(
+      expect.arrayContaining(expectedForeign),
+    );
+    advance(RECHECK);
+    expect(await t.api.sweep()).toMatchObject({ foreign: 3, errors: 0 });
+    expect(t.documents.hostView(DRIVE)!.grants).toEqual(
+      expect.arrayContaining(expectedForeign),
+    );
+  });
+
+  it("reconciles app-drive drift and previous-key rows in the sweep, idempotently", async () => {
+    const t = await bareDrive({
+      managedGranters: () => Promise.resolve([OLD_KEY]),
+    });
+    ok(
+      await t.command(OPERATOR, {
+        type: "bootstrap",
+        name: "Acme",
+        admin: { name: "Ada Admin", address: ADMIN },
+      }),
+    );
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART,
+          active: true,
+          revision: 1,
+        },
+      }),
+    );
+    const staleOld = wallet(8);
+    // Simulate drift: ALICE lost READ, BOB is on OLD_KEY, STRANGER and staleOld are stale.
+    t.documents.setHostRow(DRIVE, {
+      grants: [
+        { address: ADMIN, permission: "READ", grantedBy: t.k },
+        { address: BOB, permission: "READ", grantedBy: OLD_KEY.toLowerCase() },
+        { address: REVIEWER, permission: "READ", grantedBy: t.k },
+        { address: RITA2, permission: "READ", grantedBy: t.k },
+        { address: PAYER, permission: "READ", grantedBy: t.k },
+        { address: STRANGER, permission: "READ", grantedBy: t.k },
+        {
+          address: staleOld,
+          permission: "READ",
+          grantedBy: OLD_KEY.toLowerCase(),
+        },
+      ],
+    });
+    advance(RECHECK);
+    expect(await t.api.sweep()).toMatchObject({
+      granted: 2,
+      revoked: 2,
+      legacy: 2,
+      errors: 0,
+    });
+    expect(t.managedOn(DRIVE)).toEqual(
+      sorted(ADMIN, ALICE, BOB, REVIEWER, RITA2, PAYER),
+    );
+
+    const writes = t.documents.permissionWrites.length;
+    expect(await t.api.sweep()).toMatchObject({
+      granted: 0,
+      revoked: 0,
+      legacy: 0,
+      errors: 0,
+    });
+    advance(RECHECK);
+    expect(await t.api.sweep()).toMatchObject({
+      granted: 0,
+      revoked: 0,
+      legacy: 0,
+      errors: 0,
+    });
+    expect(t.documents.permissionWrites).toHaveLength(writes);
+  });
+
+  it("repairs a failed app-drive grant on the next sweep without waiting for the recheck interval", async () => {
+    const errors: unknown[] = [];
+    const t = await bareDrive({ onUnexpected: (e) => errors.push(e) });
+    ok(
+      await t.command(OPERATOR, {
+        type: "bootstrap",
+        name: "Acme",
+        admin: { name: "Ada Admin", address: ADMIN },
+      }),
+    );
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: ROLES_APART,
+          active: true,
+          revision: 1,
+        },
+      }),
+    );
+    // Grant fails after SAVE_DIRECTORY succeeds; verified cache is cleared so the sweep retries at once.
+    t.documents.failPermissionWrites = DRIVE;
+    ok(
+      await t.command(ADMIN, {
+        type: "saveDirectory",
+        directory: {
+          name: "Acme",
+          members: [
+            ...ROLES_APART,
+            { address: NEW_MEMBER, name: "New", roles: ["contributor"] },
+          ],
+          active: true,
+          revision: 2,
+        },
+      }),
+    );
+    expect(t.documents.canHostRead(DRIVE, NEW_MEMBER)).toBe(false);
+    expect(errors.length).toBeGreaterThan(0);
+
+    t.documents.failPermissionWrites = null;
+    expect(await t.api.sweep()).toMatchObject({ granted: 1, errors: 0 });
+    expect(t.documents.canHostRead(DRIVE, NEW_MEMBER)).toBe(true);
+    expect(ok(await t.workspace(NEW_MEMBER)).me.roles).toEqual(["contributor"]);
+  });
+
+  it("never grants app-drive READ from a losing concurrent bootstrap", async () => {
+    const t1 = await bareDrive();
+    const t2 = setup(t1.db);
+    t2.host.initialReaders.set(DRIVE, new Set());
+    let firstDone!: () => void;
+    const firstWaiting = new Promise<void>((resolve) => {
+      firstDone = resolve;
+    });
+    let secondStarted = false;
+    t1.documents.onCreateLedger = async () => {
+      if (secondStarted) return;
+      secondStarted = true;
+      await firstWaiting;
+    };
+    const loser = t1.command(OPERATOR, {
+      type: "bootstrap",
+      name: "Loser Org",
+      admin: { name: "Stranger", address: STRANGER },
+    });
+    const winner = await t2.command(OPERATOR, {
+      type: "bootstrap",
+      name: "Winner Org",
+      admin: { name: "Ada Admin", address: ADMIN },
+    });
+    ok(winner);
+    firstDone();
+    expect(code(await loser)).toBe("ALREADY_CONFIGURED");
+    expect(t1.managedOn(DRIVE)).toEqual([ADMIN]);
+    expect(t1.documents.canHostRead(DRIVE, STRANGER)).toBe(false);
   });
 });

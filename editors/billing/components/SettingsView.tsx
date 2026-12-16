@@ -74,7 +74,9 @@ export function SettingsView({
     ? ["People and access", "Private workspace", "Organization"]
     : isFormerMember
       ? ["Organization"]
-      : ["Private workspace", "Organization"];
+      : workspace?.phase === "active" && workspace.me.roles.length > 0
+        ? ["Private workspace", "Organization"]
+        : ["Private workspace"];
 
   const [tab, setTab] = useState<SettingsTab>(
     hasDirectory

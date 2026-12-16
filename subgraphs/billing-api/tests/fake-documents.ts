@@ -144,6 +144,8 @@ export type FakeBillingDocuments = BillingDocuments & {
    * harness points it at the fake host's drive readers. Default: everyone.
    */
   driveReaders: (appDriveId: string, address: string) => boolean;
+  /** Existing operator rows when the app drive first enters the fake store. */
+  initialDriveGrants: (appDriveId: string) => FakeGrant[];
   /** Host permission writes made by `setReaders`, in order ("+addr@doc", "-addr@doc"). */
   permissionWrites: string[];
   /** Host permission row reads, by document id (the sweep's work bound). */
@@ -582,6 +584,7 @@ export function createFakeBillingDocuments(
     refusedQueryWrites: 0,
     invoiceFault: null,
     driveReaders: () => true,
+    initialDriveGrants: () => [],
     permissionWrites: [],
     permissionReads: [],
     failPermissionWrites: null,
@@ -637,6 +640,16 @@ export function createFakeBillingDocuments(
     async createLedger(appDriveId, _orgName, request) {
       assertWritable(request);
       if (fake.onCreateLedger) await fake.onCreateLedger(appDriveId);
+      if (!hosts.has(appDriveId)) {
+        addHost({
+          id: appDriveId,
+          documentType: DRIVE_TYPE,
+          parentId: null,
+          protected: true,
+          owner: null,
+          grants: fake.initialDriveGrants(appDriveId),
+        });
+      }
       const ledgerDriveId = nextId("ledger");
       const workspaceId = nextId("ws");
       addHost({

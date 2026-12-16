@@ -207,18 +207,18 @@ Keep an old did in `BILLING_SIGNER_PREVIOUS_DIDS` for two reasons:
 1. A host operator signs in to Connect with Renown using a wallet listed in `ADMINS`, adds the organization's app drive (`https://<host>/d/<drive-slug>`), and opens it in Billing.
 2. While no organization is configured, `billingWorkspace` returns `phase: "unconfigured"` and `me.canBootstrap: true` only for a host operator. Billing shows **Bootstrap**.
 3. Enter the organization name and the first Billing administrator, using a different wallet from `ADMINS` in production. Bootstrap creates a protected, ownerless ledger drive and a protected, ownerless `billing/workspace` document inside it, with no relationship to the app drive.
-4. Grant the Billing administrator and members `READ` on the app drive (see [Manage host permissions](#manage-host-permissions)).
-5. The Billing administrator opens **Access**, adds members with their roles (`admin`, `contributor`, `reviewer`, `payments`), and activates the organization. Activation requires all four roles to be assigned and requires each contributor to have a different reviewer and a different payment operator.
+4. Give the first administrator the app-drive URL. Billing grants them `READ` during bootstrap. No manual grant is needed.
+5. The Billing administrator opens **Settings > People and access**, adds members with their roles (`admin`, `contributor`, `reviewer`, `payments`), and activates the organization. Activation requires all four roles to be assigned and requires each contributor to have a different reviewer and a different payment operator.
 
 ## Manage access, policies, and directory history
 
 ### Access model
 
-Two permission layers govern Billing. Host operators grant `READ` on the app drive. `billing-api` manages `READ` rows on published invoice documents automatically and never grants `WRITE` or `ADMIN`.
+`billing-api` manages `READ` on the app drive and on individual invoices. It never grants `WRITE` or `ADMIN`.
 
 | Document                                                                                           | Protection                                                                      | Owner         | Grants                                                                                                                                                                                                                            |
 | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| App drive                                                                                          | Protected (`DEFAULT_PROTECTION=true` or explicit; not checked by `billing-api`) | Host operator | Members: `READ` (granted by host operator, never `WRITE`). Holds no billing documents.                                                                                                                                            |
+| App drive                                                                                          | Protected (`DEFAULT_PROTECTION=true` or explicit; not checked by `billing-api`) | Host operator | Billing grants members `READ` automatically. Keep the drive empty.                                                                                                                                                                |
 | Ledger drive                                                                                       | Explicit `true` before creation                                                 | None          | None. No parent and no link to the app drive.                                                                                                                                                                                     |
 | Billing workspace                                                                                  | Explicit `true` before creation                                                 | None          | None. Only `child` parent is the ledger drive.                                                                                                                                                                                    |
 | Published invoice (`PUBLISHING` with evidence)                                                     | Explicit `true` before creation                                                 | None          | Contributor only, while they hold the `contributor` role, so the evidence check runs as them.                                                                                                                                     |
@@ -231,22 +231,9 @@ Administrators by role alone receive no invoice `READ` grants. Host operators in
 
 ### Manage host permissions
 
-Under `DEFAULT_PROTECTION=true`, a signed-in member cannot open the app drive without a `READ` grant. As a host operator in `/explorer` (sending your bearer token):
+[ADR 0014](docs/adr/0014-app-drive-read-follows-membership.md) replaces manual member grants. Bootstrap gives the first administrator access. Every directory save grants app-drive `READ` to all current members, even before activation. Share the app-drive URL with them. For an existing directory, save it again or wait for the background sweep.
 
-```graphql
-mutation Grant($drive: String!, $member: String!) {
-  grantDocumentPermission(
-    documentIdOrSlug: $drive
-    userAddress: $member
-    permission: READ
-  ) {
-    documentId
-    userAddress
-    permission
-  }
-}
-```
-
+- Keep the app drive empty. Readers can see its metadata, read child documents and sync its collection. Never link the ledger or workspace to it. Never grant members `WRITE` or `ADMIN`.
 - Keep the app drive protected. `billing-api` checks `assertCanRead` on the app drive, but it never checks whether the app drive itself is protected. If `DEFAULT_PROTECTION` is unset or `false` and the app drive has no explicit protection row, any authenticated wallet passes `assertCanRead`, learns the organization's `phase`, and revoking a removed member's app-drive `READ` grant has no effect. Keep `DEFAULT_PROTECTION=true`, or set explicit protection with `setDocumentProtection(documentIdOrSlug: $drive, protected: true)` on `/graphql/auth` (or `/graphql`). Check protection as a host operator:
 
   ```graphql
@@ -261,14 +248,16 @@ mutation Grant($drive: String!, $member: String!) {
 
   Confirm that `protected` is `true`.
 
-- Grant `READ` on the app drive and nothing more. Never grant `WRITE` to members. Generic write paths (`/graphql/r` `execute`, or `/graphql/invoice` if `DOCUMENT_MODEL_SUBGRAPHS_ENABLED` is not `false`) check host grants, not Billing roles.
-- Inspect and revoke app-drive grants with `documentAccess`, `revokeDocumentPermission`, and `canExecuteOperation`.
-- When an administrator removes a member from the directory, also revoke that member's `READ` grant on the app drive. Revoking app-drive `READ` causes `billing-api` to drop that member's billing-managed `READ` grants on every published invoice except their own submissions at the next sync (reader sweep or command). Removing the member from the directory in **Access** is still the step that ends their Billing roles. Under ADR 0008, a former member who owns published invoices can still read their own submissions, confirm receipt, and report a payment problem through `billing-api` even without app-drive `READ`. They need the trusted Billing endpoint and canonical app-drive ID, since discovery and slug resolution require drive access. They cannot submit new invoices or see anything else in the organization.
-- Do not add manual grants on published invoice documents. `reactor-api` has no conditional write on permission rows (`grantPermission` upserts and `revokePermission` deletes regardless of `grantedBy`). `billing-api` re-reads each user's row right before writing or deleting it and leaves other granters' rows untouched. A manual grant that lands during that last database round trip can still be replaced by Billing's `READ` or deleted, which only narrows access. The reader sweep logs other granters' rows as `foreign`.
+- Inspect `documentAccess` as a host operator. Billing marks its rows with the billing key's DID in `grantedBy`. It also recognizes previous trusted keys. It leaves manual rows alone. Avoid manual grants on invoices and concurrent edits to the same permission row. Powerhouse 6.3 cannot make a grant or revoke conditional on the granter. Billing checks again just before writing, but a manual edit during the final database call can still be overwritten or deleted.
+- A signed-in person without a Billing role can use **Drafts** and **Settings > Private workspace** on a readable drive. If Switchboard returns 404, Connect blocks that drive before Billing loads. For private work, create a local drive in standalone Connect and choose **Billing** as the drive app.
 
 ### Revocations and permission cache
 
-`billing-api` removes `READ` access before dispatching the workspace change that ends it. If removal fails, the command answers `UNAVAILABLE` and writes nothing to the workspace. If a post-write revocation fails, the command also answers `UNAVAILABLE`, and the reader sweep retries automatically.
+Remove members in **Settings > People and access**. Deleting a grant alone does not end membership. A directory save or sweep restores missing member grants. Check for manual access after removal. Revoke any manual row with `revokeDocumentPermission` and check for inherited access and host privileges.
+
+Former members keep their own published invoices (ADR 0008). With the trusted Billing endpoint and canonical app-drive id they can read those invoices, confirm receipt and report a payment problem. They cannot submit or see other organization data. Drive discovery and slug lookup still require drive access.
+
+`billing-api` removes its app-drive and invoice `READ` grants before dispatching the workspace change that ends them. If removal fails, the command answers `UNAVAILABLE` and writes nothing to the workspace. If a post-write revocation fails, the command also answers `UNAVAILABLE`, and the reader sweep retries automatically. It also repairs missed grants after a crash or a failed grant.
 
 In a multi-replica deployment, Switchboard caches document permissions for 30 s by default (`DOCUMENT_PERMISSION_CACHE_TTL_MS`). Another replica may still serve a revoked reader through generic paths for up to that TTL.
 
@@ -295,7 +284,7 @@ Administrators see a read-only **Changes** list (**directory history**) built by
 | Switchboard host identity and keys                                                                               | `.ph/`           | `PH_USER_DATA_DIR` moves the `.ph` root               | Dedicated service identity (`PH_RENOWN_PRIVATE_KEY` or persistent `.ph/`)         |
 
 - **Back up the reactor store.** All primary Billing state lives in documents inside the reactor store, along with Switchboard's document permission and protection tables.
-- **Read-model resets do not lose billing state.** Clearing the read-model store (for example deleting `.ph/read-storage` or dropping read-model tables and rebuilding `BillingIndex`) does not lose the directory, policies, or published invoices. `BillingIndex` rebuilds from the reactor store, and `billing-api` reconciles invoice `READ` grants on setup and during the reader sweep.
+- **Read-model resets do not lose billing state.** Clearing the read-model store (for example deleting `.ph/read-storage` or dropping read-model tables and rebuilding `BillingIndex`) does not lose the directory, policies, or published invoices. `BillingIndex` rebuilds from the reactor store, and `billing-api` reconciles app-drive and invoice `READ` grants on setup and during the reader sweep.
 - **Do not run `ph run switchboard reset` on a PGlite host with real data.** That command deletes both local PGlite folders, including `.ph/reactor-storage`. It refuses Postgres stores.
 - **Set both Postgres URLs together.** `DATABASE_URL` moves only the read-model store, leaving documents in `.ph/reactor-storage`. Set `PH_REACTOR_DATABASE_URL` alongside `DATABASE_URL`, or set `PH_SWITCHBOARD_DATABASE_URL` for both.
 
@@ -336,7 +325,7 @@ Switchboard's `attachments` plugin (`@powerhousedao/switchboard/plugins/attachme
 
 A subgraph has no document write client outside a request (`06-subgraphs/03-read-and-write-documents.md`). Because of that limit:
 
-- The sweep writes **only host permission rows**. For each trusted workspace, it syncs `READ` rows on published invoices, strips billing-managed rows from orphan documents in the ledger drive (and from the ledger drive and Billing workspace themselves), and checks previously `FAILED` decisions for drift against the invoice document. It also checks held `failed` decisions with no drift: it flags a dead hold for the next repair pass, and logs a live hold once per process as `HELD_DECISION` (see [Resolve a held decision](#resolve-a-held-decision-held_decision)).
+- The sweep writes **only host permission rows**. For each trusted workspace, it syncs `READ` rows on the app drive and published invoices, strips billing-managed rows from orphan documents in the ledger drive (and from the ledger drive and Billing workspace themselves), and checks previously `FAILED` decisions for drift against the invoice document. It also checks held `failed` decisions with no drift: it flags a dead hold for the next repair pass, and logs a live hold once per process as `HELD_DECISION` (see [Resolve a held decision](#resolve-a-held-decision-held_decision)).
 - **Directory saves, invoice submissions and authorized invoice decisions trigger document repair after validation.** Reads and policy changes do not trigger it. Stale `PUBLISHING` claims, stale in-flight decisions, late `ACCEPT`, `REJECT`, or payment actions that landed after a `FAILED` completion, and dead held decisions flagged by the sweep are eligible for repair. The default pass handles up to five records and backs off unsuccessful repairs for ten minutes. A dead held decision is also cleared during an authorized decision on its record. A live held decision stays held until its job is refused, FAILED, or lost in a restart.
 - **Idle organizations.** Until a repair pass runs on that workspace, an accepted invoice whose decision timed out stays out of the payment operators' queue, and a stale `PUBLISHING` claim keeps holding its invoice number and one slot of the contributor's 50-submission waiting cap. This is acceptable for staging. For production hosts with idle organizations, move repair into a processor that writes through `module.dispatch` signed with the billing key.
 

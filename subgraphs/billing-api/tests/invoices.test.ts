@@ -858,8 +858,8 @@ describe("A5: former members keep a narrow view (ADR 0008)", () => {
       t,
       TEAM.filter((m) => m.address !== ALICE),
     );
-    t.host.readers.get(DRIVE)!.delete(ALICE);
-    t.host.readers.get(DRIVE)!.delete(BOB);
+    t.host.revokeDriveRead(ALICE);
+    t.host.revokeDriveRead(BOB);
     return { ...t, paymentId };
   }
 
@@ -961,7 +961,6 @@ const FIONA = wallet(7);
 const STALE = 10 * 60_000 + 1;
 
 async function withFiona(t: Team) {
-  t.host.readers.get(DRIVE)!.add(FIONA);
   await saveTeam(t, [
     ...TEAM,
     { address: FIONA, name: "Fiona Finance", roles: ["payments"] },
@@ -1088,7 +1087,7 @@ describe("H1: the version a correction replaces is shown only to its readers", (
         { address: FIONA, name: "Fiona Finance", roles: ["payments"] },
       ].filter((m) => m.address !== ALICE),
     );
-    t.host.readers.get(DRIVE)!.delete(ALICE);
+    t.host.revokeDriveRead(ALICE);
     const former = ok(
       await t.command(ALICE, {
         type: "getSubmission",
@@ -1223,7 +1222,7 @@ describe("07k H1: the version that replaced one is named only to its readers", (
       t,
       TEAM.filter((m) => m.address !== ALICE),
     );
-    t.host.readers.get(DRIVE)!.delete(ALICE);
+    t.host.revokeDriveRead(ALICE);
     expect((await firstVersion(t, ALICE)).replacedBy).toBe(t.correction);
   });
 });
@@ -1650,7 +1649,6 @@ describe("14 M1: a late decision is always recorded as itself", () => {
   const RITA = wallet(8);
 
   async function withRita(t: Team) {
-    t.host.readers.get(DRIVE)!.add(RITA);
     await saveTeam(t, [
       ...TEAM,
       { address: RITA, name: "Rita Reviewer", roles: ["reviewer"] },
@@ -1955,7 +1953,6 @@ describe("14 M1: a late decision is always recorded as itself", () => {
     const restarted = setup(t.db, {
       processStartedAt: () => Date.parse(nowIso()),
     });
-    restarted.host.readers.get(DRIVE)!.add(RITA);
     ok(await restarted.command(RITA, rejectBy(t)));
     expect(
       (await lastOf(t, "DISMISS_FAILED_TRANSITION"))?.action.input,

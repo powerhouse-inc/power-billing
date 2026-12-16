@@ -33,6 +33,7 @@ export type WorkspaceScreenMode =
 
 export interface RoleViewModel {
   mode: WorkspaceScreenMode;
+  privateOnly: boolean;
   roles: readonly Role[];
   isAdmin: boolean;
   isContributor: boolean;
@@ -47,7 +48,7 @@ export interface RoleViewModel {
   canCreateDraft: boolean;
   /** True when the user can submit private drafts to the active organization workspace. */
   canSubmitToOrg: boolean;
-  /** True when search, Ctrl/⌘+K, sync status, and Ask the agent must be hidden (bootstrap, setup, unconfigured, admin-only). */
+  /** True when search, Ctrl/⌘+K, sync status, and Ask the agent must be hidden (bootstrap, setup, admin-only). */
   shellLocked: boolean;
   navSections: NavSection[];
   defaultPage: BillingPage;
@@ -103,6 +104,8 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
     mode = isMember ? "active" : "no-access";
   }
 
+  const privateOnly =
+    mode === "no-access" || mode === "pending-setup" || mode === "unconfigured";
   const navSections: NavSection[] = [];
   if (mode === "former") {
     navSections.push({
@@ -130,14 +133,10 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
         items: financeItems,
       });
     }
-  } else if (
-    mode === "bootstrap" ||
-    mode === "setup" ||
-    mode === "unconfigured"
-  ) {
+  } else if (mode === "bootstrap" || mode === "setup") {
     // The setup flow is a page of its own, so Settings never hides it.
     navSections.push({ items: ["Set up"] });
-  } else if (mode === "no-access" || mode === "pending-setup") {
+  } else if (privateOnly) {
     // Even without org access, users retain access to their own private drafts & storage settings
     navSections.push({
       title: "Private workspace",
@@ -156,30 +155,23 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
     else if (isReviewer) defaultPage = "Review";
     else if (isPayments) defaultPage = "Payments";
     else defaultPage = "Settings";
-  } else if (mode === "no-access" || mode === "pending-setup") {
+  } else if (privateOnly) {
     defaultPage = "Drafts";
-  } else if (
-    mode === "bootstrap" ||
-    mode === "setup" ||
-    mode === "unconfigured"
-  ) {
+  } else if (mode === "bootstrap" || mode === "setup") {
     defaultPage = "Set up";
   }
 
-  const canCreateDraft =
-    (mode === "active" && isContributor) ||
-    mode === "no-access" ||
-    mode === "pending-setup";
+  const canCreateDraft = (mode === "active" && isContributor) || privateOnly;
 
   const canSubmitToOrg = mode === "active" && isContributor;
   const shellLocked =
     mode === "bootstrap" ||
     mode === "setup" ||
-    mode === "unconfigured" ||
     (mode === "active" && !canViewInvoices);
 
   return {
     mode,
+    privateOnly,
     roles,
     isAdmin,
     isContributor,
@@ -485,11 +477,7 @@ export function buildWorkspaceCollections(params: {
     };
   }
 
-  const includePrivateDrafts =
-    !viewModel ||
-    viewModel.isContributor ||
-    viewModel.mode === "no-access" ||
-    viewModel.mode === "pending-setup";
+  const includePrivateDrafts = !viewModel || viewModel.canCreateDraft;
 
   const draftEntries: DraftBillingEntry[] = includePrivateDrafts
     ? drafts.map((doc) =>
@@ -509,9 +497,7 @@ export function buildWorkspaceCollections(params: {
     : [];
 
   const includeMineSubmissions =
-    Boolean(workspace) &&
-    (Boolean(viewModel?.isContributor) ||
-      (viewModel?.mode === "active" && viewModel.canViewInvoices));
+    viewModel?.mode === "active" && viewModel.canViewInvoices;
 
   const mineEntries: SubmissionBillingEntry[] =
     workspace && includeMineSubmissions
@@ -531,7 +517,7 @@ export function buildWorkspaceCollections(params: {
   const contributorEntries: BillingEntry[] = [...draftEntries, ...mineEntries];
 
   const reviewEntries: SubmissionBillingEntry[] =
-    workspace && viewModel?.isReviewer
+    workspace && viewModel?.mode === "active" && viewModel.isReviewer
       ? workspace.review.map((s) =>
           submissionToBillingEntry({
             submission: s,
@@ -542,7 +528,7 @@ export function buildWorkspaceCollections(params: {
       : [];
 
   const decidedEntries: SubmissionBillingEntry[] =
-    workspace && viewModel?.isReviewer
+    workspace && viewModel?.mode === "active" && viewModel.isReviewer
       ? (workspace.decided ?? []).map((s) =>
           submissionToBillingEntry({
             submission: s,
@@ -553,7 +539,7 @@ export function buildWorkspaceCollections(params: {
       : [];
 
   const paymentEntries: SubmissionBillingEntry[] =
-    workspace && viewModel?.isPayments
+    workspace && viewModel?.mode === "active" && viewModel.isPayments
       ? workspace.payments.map((s) =>
           submissionToBillingEntry({
             submission: s,
@@ -564,7 +550,7 @@ export function buildWorkspaceCollections(params: {
       : [];
 
   const closedPaymentEntries: SubmissionBillingEntry[] =
-    workspace && viewModel?.isPayments
+    workspace && viewModel?.mode === "active" && viewModel.isPayments
       ? (workspace.closedPayments ?? []).map((s) =>
           submissionToBillingEntry({
             submission: s,

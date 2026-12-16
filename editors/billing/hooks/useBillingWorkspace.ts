@@ -66,6 +66,7 @@ interface LocateState {
   driveId: string;
   url: string | null;
   done: boolean;
+  failed: boolean;
 }
 
 /**
@@ -87,6 +88,7 @@ export function useBillingWorkspace({
     driveId: "",
     url: null,
     done: false,
+    failed: false,
   });
 
   const syncedChannelUrl = useMemo(
@@ -101,16 +103,17 @@ export function useBillingWorkspace({
 
     async function locate() {
       let resolvedUrl: string | null = null;
+      let failed = false;
       try {
         if (switchboards && driveId) {
           const entry = await switchboards.locate(driveId, controller.signal);
           resolvedUrl = entry?.graphqlUrl ?? null;
         }
       } catch {
-        resolvedUrl = null;
+        failed = true;
       }
       if (!cancelled) {
-        setLocateState({ driveId, url: resolvedUrl, done: true });
+        setLocateState({ driveId, url: resolvedUrl, done: true, failed });
       }
     }
 
@@ -391,12 +394,20 @@ export function useBillingWorkspace({
   }, [sessionKey]);
 
   const isCurrentSession = wsState.sessionKey === sessionKey;
+  // A local Billing drive has no organization endpoint. A failed lookup,
+  // malformed remote or rejected override must still surface its error.
+  const local =
+    !locating &&
+    !locateState.failed &&
+    !locatedUrl &&
+    !billingLocalApiOverride &&
+    !remotes.some((remote) => remote.meta.collectionId.driveId === driveId);
   const derivedError: BillingError | null = !address
     ? {
         code: "UNAUTHENTICATED",
         message: "Sign in with Renown to access Billing.",
       }
-    : locating
+    : locating || local
       ? null
       : !client
         ? endpointResolution.ok

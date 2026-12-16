@@ -15,3 +15,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0011. A dedicated billing key anchors each organization's workspace](0011-workspace-trust-anchor.md)
 - [0012. The device keeps only trust ids in browser storage](0012-device-trust-ids-in-browser-storage.md)
 - [0013. Turning a policy off needs a second administrator](0013-turning-a-policy-off-needs-a-second-admin.md)
+- [0014. App-drive READ follows membership](0014-app-drive-read-follows-membership.md)

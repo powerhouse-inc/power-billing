@@ -75,15 +75,7 @@ vi.mock("./private/index.js", () => ({
     create: vi.fn(),
     links: new Map(),
     recordSubmission: vi.fn(),
-    settings: {
-      mode: "device" as const,
-      endpoint: null,
-      status: "idle" as const,
-      error: null,
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-      switchToDeviceOnly: vi.fn(),
-    },
+    settings: <span>Device-only storage settings</span>,
   }),
 }));
 
@@ -174,8 +166,47 @@ describe("Billing Drive App Editor", () => {
     const guest = renderToStaticMarkup(
       <Editor document={makeDriveDocument()}>{null}</Editor>,
     );
-    expect(guest).toContain("Billing setup required");
+    expect(guest).toContain("New invoice");
+    expect(guest).not.toContain('aria-label="Set up"');
   });
+
+  it.each(["local", "no-access", "pending-setup"])(
+    "offers only private drafts and private settings in %s mode",
+    (mode) => {
+      const workspace = makeActiveWorkspace();
+      if (mode === "no-access") {
+        workspace.me = { ...workspace.me, roles: [] };
+        workspace.organization = null;
+      }
+      if (mode === "pending-setup") workspace.phase = "setup";
+      mockWorkspace.mockReturnValue(mode === "local" ? null : workspace);
+      mounted = mountReact(
+        <Editor document={makeDriveDocument()}>{null}</Editor>,
+      );
+      const root = mounted.container;
+      expect(
+        root.findOne((el) => el.getAttribute("aria-label") === "Drafts"),
+      ).not.toBeNull();
+      expect(root.textContent).toContain("New invoice");
+      expect(
+        root.findOne((el) => el.getAttribute("role") === "alert"),
+      ).toBeNull();
+      for (const name of ["My invoices", "Review", "Payments", "Set up"]) {
+        expect(
+          root.findOne((el) => el.getAttribute("aria-label") === name),
+        ).toBeNull();
+      }
+      act(() =>
+        root
+          .findOne((el) => el.getAttribute("aria-label") === "Settings")
+          ?.click(),
+      );
+      expect(root.textContent).toContain("Device-only storage settings");
+      expect(root.textContent).not.toContain("People and access");
+      expect(root.textContent).not.toContain("Organization");
+      expect(mockRunCommand).not.toHaveBeenCalled();
+    },
+  );
 
   it("renders children (the open document's editor) inside the Billing shell and hides Billing's own views", () => {
     mockSelectedNode.mockReturnValue({

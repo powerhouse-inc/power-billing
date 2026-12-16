@@ -178,6 +178,34 @@ describe("useBillingWorkspace auto refresh", () => {
     vi.useRealTimers();
   });
 
+  it("opens a local drive without an organization error or API requests", async () => {
+    mocks.locate.mockResolvedValue(undefined);
+    mounted = mountWorkspace(ALICE).mounted;
+    await flushMicrotasks();
+    expect(current).toMatchObject({
+      workspace: null,
+      endpointUrl: null,
+      error: null,
+      loading: false,
+    });
+    await current.refresh();
+    expect((await current.runCommand({ type: "directoryHistory" })).ok).toBe(
+      false,
+    );
+    expect(mocks.fetchWorkspace).not.toHaveBeenCalled();
+    expect(mocks.executeCommand).not.toHaveBeenCalled();
+  });
+
+  it("still reports a rejected remote URL and sends it no requests", async () => {
+    mocks.locate.mockResolvedValue({
+      graphqlUrl: "http://insecure.example/graphql",
+    });
+    mounted = mountWorkspace(ALICE).mounted;
+    await flushMicrotasks();
+    expect(current.error?.code).toBe("UNAVAILABLE");
+    expect(mocks.fetchWorkspace).not.toHaveBeenCalled();
+  });
+
   it("does not restore an outdated workspace after a newer authentication refusal", async () => {
     mounted = mountWorkspace(ALICE).mounted;
     await flushMicrotasks();

@@ -138,6 +138,9 @@ function AuthenticatedBillingApp({
     [billingWs.workspace],
   );
 
+  const privateOnly = viewModel?.privateOnly ?? true;
+  const canCreateDraft = viewModel?.canCreateDraft ?? !billingWs.loading;
+
   const defaultPage: BillingPage = viewModel?.defaultPage ?? "Drafts";
   const allowedPages: readonly BillingPage[] = viewModel?.allowedPages ?? [
     "Drafts",
@@ -176,9 +179,10 @@ function AuthenticatedBillingApp({
   const openSubmissionId =
     openItem?.kind === "submission" ? openItem.submissionId : null;
   const runCommand = billingWs.runCommand;
-  const detailScope = billingWs.workspace
-    ? JSON.stringify([billingWs.endpointUrl, billingWs.workspace.me.roles])
-    : undefined;
+  const detailScope =
+    !privateOnly && billingWs.workspace
+      ? JSON.stringify([billingWs.endpointUrl, billingWs.workspace.me.roles])
+      : undefined;
 
   useEffect(() => {
     if (!openSubmissionId || !detailScope) return;
@@ -547,15 +551,16 @@ function AuthenticatedBillingApp({
 
   const orgName = billingWs.workspace?.organization?.name || "Organization";
   const meName = billingWs.workspace?.me.name || displayName;
-  const scopeLabel = billingWs.workspace
-    ? viewModel?.isFormerMember
-      ? `${displayName} · Former member`
-      : viewModel?.hasFinanceAccess && !viewModel.isContributor
-        ? `${orgName} · Finance`
-        : viewModel?.hasFinanceAccess && viewModel.isContributor
-          ? `${meName} · Personal & ${orgName} Finance`
-          : `${meName} · Personal workspace`
-    : `${displayName} · Private workspace`;
+  const scopeLabel =
+    !privateOnly && billingWs.workspace
+      ? viewModel?.isFormerMember
+        ? `${displayName} · Former member`
+        : viewModel?.hasFinanceAccess && !viewModel.isContributor
+          ? `${orgName} · Finance`
+          : viewModel?.hasFinanceAccess && viewModel.isContributor
+            ? `${meName} · Personal & ${orgName} Finance`
+            : `${meName} · Personal workspace`
+      : `${displayName} · Private workspace`;
 
   const navSections = viewModel?.navSections ?? [
     { title: "Private workspace", items: ["Drafts"] },
@@ -624,7 +629,7 @@ function AuthenticatedBillingApp({
           lastKnownTitle: openDraftLastKnownTitle,
           privateClosed: Boolean(privateWs.error),
         })
-      : openItem?.kind === "submission"
+      : !privateOnly && openItem?.kind === "submission"
         ? activeDetail?.invoiceNo || "Submission"
         : currentPage === "Set up"
           ? viewModel?.mode === "setup"
@@ -664,7 +669,9 @@ function AuthenticatedBillingApp({
           organizationName={orgName}
           endpointUrl={billingWs.endpointUrl}
           canSubmitToOrg={viewModel?.canSubmitToOrg ?? false}
-          linkedSubmission={draftLinks.get(openItem.draftId) ?? null}
+          linkedSubmission={
+            privateOnly ? null : (draftLinks.get(openItem.draftId) ?? null)
+          }
           rejectedSubmissions={rejectedResubmittable}
           initialReplacesId={openItem.replacesSubmissionId}
           returnedBy={openItem.returnedBy ?? null}
@@ -679,7 +686,7 @@ function AuthenticatedBillingApp({
     }
 
     // 3. Open published submission detail wrapped in Billing page shell
-    if (openItem?.kind === "submission") {
+    if (!privateOnly && openItem?.kind === "submission") {
       if (detailLoading && !activeDetail) {
         return (
           <div className="bl-empty">
@@ -795,30 +802,7 @@ function AuthenticatedBillingApp({
       );
     }
 
-    // 7. Unconfigured (non-operator)
-    if (viewModel?.mode === "unconfigured") {
-      return (
-        <div className="bl-stack bl-settings-narrow">
-          <h1 tabIndex={-1}>Billing setup required</h1>
-          <div className="bl-panel bl-stack">
-            <p>
-              This organization drive has not been configured for Billing yet.
-              Ask a listed Switchboard operator to assign an administrator.
-            </p>
-            <p className="bl-note">
-              You can still configure your private workspace under Settings.
-            </p>
-            <div>
-              <Button onClick={() => handleNavigate("Settings")}>
-                Open Settings
-              </Button>
-            </div>
-          </div>
-        </div>
-      );
-    }
-
-    // 8. Admin-only in active mode (sees NO invoices; redirect cleanly to Settings)
+    // 7. Admin-only in active mode (sees NO invoices; redirect cleanly to Settings)
     if (viewModel?.mode === "active" && !viewModel.canViewInvoices) {
       return (
         <SettingsView
@@ -839,7 +823,7 @@ function AuthenticatedBillingApp({
       );
     }
 
-    // 9. Invoice register (active contributor/finance OR private drafts fallback on no-access/pending-setup/error)
+    // 8. Invoice register (active contributor/finance OR private drafts fallback on no-access/pending-setup/error)
     return (
       <>
         {billingWs.error ? (
@@ -874,6 +858,14 @@ function AuthenticatedBillingApp({
                 )}
               </div>
             </div>
+          </div>
+        ) : null}
+
+        {viewModel?.mode === "unconfigured" ? (
+          <div className="bl-callout" data-tone="blue">
+            <LockKeyhole aria-hidden="true" />
+            This organization has not set up Billing yet. You can work on
+            private drafts here.
           </div>
         ) : null}
 
@@ -950,11 +942,11 @@ function AuthenticatedBillingApp({
             isFinancePage
           }
           notice={notice}
-          canCreateDraft={viewModel?.canCreateDraft ?? true}
+          canCreateDraft={canCreateDraft}
           creatingDraft={creatingDraft}
           loading={billingWs.loading || privateWs.loading}
           onOpen={handleOpenEntry}
-          onOpenSubmission={handleOpenSubmission}
+          onOpenSubmission={privateOnly ? undefined : handleOpenSubmission}
           onCreateDraft={() => void handleCreateDraft()}
         />
       </>
@@ -973,9 +965,9 @@ function AuthenticatedBillingApp({
       isSyncedStorage={isSyncedStorage}
       scopeLabel={scopeLabel}
       locked={shellLocked}
-      hasContributorAccess={viewModel?.isContributor ?? false}
-      hasFinanceAccess={viewModel?.hasFinanceAccess ?? false}
-      canCreateDraft={viewModel?.canCreateDraft ?? false}
+      hasContributorAccess={viewModel?.canSubmitToOrg ?? false}
+      hasFinanceAccess={!privateOnly && !!viewModel?.hasFinanceAccess}
+      canCreateDraft={canCreateDraft}
       creatingDraft={creatingDraft}
       settingsAlert={hasPendingPolicyRequestForAdmin(billingWs.workspace)}
       onNavigate={handleNavigate}

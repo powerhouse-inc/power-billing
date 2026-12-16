@@ -61,6 +61,7 @@ const enabled =
 describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
   let S: RunState;
   let endpoint: string;
+  let driveSlugUrl: string | null = null;
 
   beforeAll(() => {
     S = JSON.parse(
@@ -226,11 +227,13 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
       expect(res.status).toBe(200);
       const drive = (await res.json()) as {
         id: string;
+        slug?: string;
         graphqlEndpoint: string;
         meta?: { preferredEditor?: string };
       };
       expect(drive.id).toBe(S.driveId);
       expect(drive.meta?.preferredEditor).toBe("billing");
+      if (drive.slug) driveSlugUrl = `${S.origin}/d/${drive.slug}`;
       const gql = new URL(drive.graphqlEndpoint);
       expect(gql.origin).toBe(new URL(S.driveUrl).origin);
       expect(gql.pathname).toMatch(/\/r$/);
@@ -816,6 +819,110 @@ describe.skipIf(!enabled)("Billing API end to end (real identities)", () => {
         processorRef: "rex-1",
       });
       expect(out.submission!.status).toBe("PAYMENTSCHEDULED");
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  describe("automatic app-drive READ for members (ADR 0014)", () => {
+    const driveUrls = () =>
+      driveSlugUrl && driveSlugUrl !== S.driveUrl
+        ? [S.driveUrl, driveSlugUrl]
+        : [S.driveUrl];
+
+    it("grants app-drive READ when an admin adds a contributor with no operator grant", async () => {
+      for (const url of driveUrls()) {
+        const before = await fetch(url, {
+          redirect: "error",
+          headers: { authorization: `Bearer ${S.tokens.nina}` },
+        });
+        expect(before.status, `before add GET ${url}`).toBe(404);
+      }
+      const beforeWs = await workspace("nina");
+      expect(beforeWs.ok).toBe(false);
+      if (!beforeWs.ok) expect(beforeWs.error.code).toBe("FORBIDDEN");
+
+      directory = await currentDirectory();
+      const added = await step("admin", {
+        type: "saveDirectory",
+        directory: {
+          ...directory,
+          members: [
+            ...directory.members,
+            {
+              address: S.addresses.nina,
+              name: "Nina",
+              roles: ["contributor"],
+            },
+          ],
+        },
+      });
+      directory = added.workspace.directory!;
+
+      for (const url of driveUrls()) {
+        const res = await fetch(url, {
+          redirect: "error",
+          headers: { authorization: `Bearer ${S.tokens.nina}` },
+        });
+        expect(res.status, `after add GET ${url}`).toBe(200);
+        const drive = (await res.json()) as { id: string };
+        expect(drive.id).toBe(S.driveId);
+      }
+
+      const ninaWs = await ws("nina");
+      expect(ninaWs.phase).toBe("active");
+      expect(ninaWs.me.roles).toEqual(["contributor"]);
+
+      const submitted = await ok("nina", {
+        type: "submit",
+        submissionKey: "nina-draft:1",
+        invoice: invoice("NINA-001", 3, {
+          issuer: { name: "Nina Studio", country: "US" },
+        }),
+        evidence: [],
+      });
+      ids.nina = submitted.submission!.id;
+      expect(submitted.submission!.status).toBe("ISSUED");
+    });
+
+    it("revokes app-drive READ on removal (404 again) while keeping ADR 0008 former-member access", async () => {
+      directory = await currentDirectory();
+      const removed = await step("admin", {
+        type: "saveDirectory",
+        directory: {
+          ...directory,
+          members: directory.members.filter(
+            (m) => m.address.toLowerCase() !== S.addresses.nina.toLowerCase(),
+          ),
+        },
+      });
+      directory = removed.workspace.directory!;
+
+      for (const url of driveUrls()) {
+        const after = await fetch(url, {
+          redirect: "error",
+          headers: { authorization: `Bearer ${S.tokens.nina}` },
+        });
+        expect(after.status, `after removal GET ${url}`).toBe(404);
+      }
+
+      const submitAgain = await refused("nina", {
+        type: "submit",
+        submissionKey: "nina-draft:2",
+        invoice: invoice("NINA-002", 1, {
+          issuer: { name: "Nina Studio", country: "US" },
+        }),
+        evidence: [],
+      });
+      expect(submitAgain.code).toBe("FORBIDDEN");
+
+      // ADR 0008: former member still reaches her own published invoice via canonical driveId.
+      const former = await ws("nina");
+      expect(former.me.former).toBe(true);
+      expect(former.mine.map((s) => s.id)).toEqual([ids.nina]);
+      expect(
+        (await ok("nina", { type: "getSubmission", submissionId: ids.nina }))
+          .submission!.invoiceNo,
+      ).toBe("NINA-001");
     });
   });
 });
