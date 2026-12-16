@@ -22,7 +22,6 @@ import { GuardedConnectDocument } from "../private/editor-guards.js";
 import type { BillingEntry, BillingPage } from "../types.js";
 import { BillingAssistant, Mark } from "./BillingAssistant.js";
 import type { Exchange } from "./BillingAssistant.js";
-import { BillingIcon } from "./BillingIcon.js";
 import { Dialog } from "./Primitives.js";
 import { SearchDialog } from "./SearchDialog.js";
 import type { SearchAction } from "./SearchDialog.js";
@@ -289,7 +288,6 @@ export function BillingShell({
       {!mobile ? (
         <aside className="ba-side" aria-label="Billing sidebar">
           <div className="ba-brand">
-            <BillingIcon size={24} className="ba-brand-icon" />
             <strong>Billing</strong>
             <button
               type="button"
