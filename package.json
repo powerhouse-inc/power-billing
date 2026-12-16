@@ -1,6 +1,6 @@
 {
   "name": "@powerhousedao/billing",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "license": "AGPL-3.0-only",
   "publishConfig": {
     "access": "public"
@@ -88,7 +88,7 @@
   },
   "dependencies": {
     "@powerhousedao/document-engineering": "1.40.5",
-    "@powerhousedao/invoice": "2.0.1",
+    "@powerhousedao/invoice": "2.0.2",
     "@react-pdf/renderer": "4.9.2",
     "countries-list": "3.4.1",
     "graphql-ws": "6.0.7",
