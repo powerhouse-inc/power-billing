@@ -12,6 +12,14 @@ import type {
   CommandOutput,
   Workspace,
 } from "../../../billing/protocol.js";
+import {
+  deriveBillingSubscriptionsEndpoint,
+  subscribeBillingChanges,
+  type BillingSubscriptionHandlers,
+} from "./billingSubscription.js";
+
+export { deriveBillingSubscriptionsEndpoint };
+export type { BillingSubscriptionHandlers };
 
 const BILLING_SUBGRAPH_SUFFIX = "/graphql/billing-api";
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -291,6 +299,22 @@ export class BillingApiClient {
   ): Promise<BillingResult<CommandOutput>> {
     const { field, ...body } = billingCommandRequest(driveId, command);
     return this.request<CommandOutput>(body, field, signal);
+  }
+
+  /**
+   * Opens a live `billingChanged(driveId)` subscription over `graphql-ws` at
+   * the same Switchboard host with the same bearer token provider (ADR 0023).
+   */
+  subscribeChanges(
+    driveId: string,
+    handlers: BillingSubscriptionHandlers,
+  ): () => void {
+    return subscribeBillingChanges({
+      endpoint: this.endpoint,
+      driveId,
+      getToken: this.getToken,
+      ...handlers,
+    });
   }
 
   private async request<TResult>(

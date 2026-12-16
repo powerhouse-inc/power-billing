@@ -167,6 +167,8 @@ export function setup(
       api.workspace({ driveId }, request, host),
     resolveCommand: (driveId, command, request) =>
       api.command({ driveId, command }, request, host),
+    subscribeChanged: (driveId, request) =>
+      api.subscribe({ driveId }, request, host),
   });
   // A query: the fake refuses its writes, as Switchboard does (07c SM2).
   const workspace = async (who: string | undefined, driveId = DRIVE) => {

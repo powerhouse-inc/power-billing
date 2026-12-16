@@ -12,6 +12,8 @@ import {
   type SubgraphArgs,
   type SubgraphSchemaEntry,
 } from "@powerhousedao/reactor-api";
+import { BillingWorkspace } from "../../document-models/billing-workspace/index.js";
+import { Invoice } from "../../document-models/invoice/index.js";
 import { BillingIndex } from "../../processors/billing-index/index.js";
 import {
   repairDispatch,
@@ -21,7 +23,11 @@ import {
   loadBillingSigner,
   trustedBillingDids,
 } from "../../processors/billing-index/signer.js";
-import type { CommandOutput, Workspace } from "../../billing/protocol.js";
+import type {
+  BillingChangeEvent,
+  CommandOutput,
+  Workspace,
+} from "../../billing/protocol.js";
 import { createBillingApi, type BillingHost } from "./api.js";
 import {
   createSwitchboardDocuments,
@@ -60,6 +66,8 @@ export class BillingApiSubgraph
   }
   #sweepTimer: ReturnType<typeof setInterval> | undefined;
   #sweeping: Promise<void> | undefined;
+  #reactorUnsubscribes: (() => void)[] = [];
+  readonly #invoiceLedgerCache = new Map<string, string>();
   /**
    * The background repair's requests (ADR 0018): host reads, as the sweep
    * reads, and writes through the processor's dispatch. Only `#runSweep`
@@ -161,6 +169,7 @@ export class BillingApiSubgraph
    */
   override async onSetup(): Promise<void> {
     await super.onSetup();
+    this.#subscribeReactorChanges();
     this.#runSweep();
     const every =
       Number(process.env.BILLING_READER_SWEEP_MS) || DEFAULT_SWEEP_MS;
@@ -171,8 +180,76 @@ export class BillingApiSubgraph
   override async onDisconnect(): Promise<void> {
     clearInterval(this.#sweepTimer);
     this.#sweepTimer = undefined;
+    for (const unsubscribe of this.#reactorUnsubscribes) {
+      unsubscribe();
+    }
+    this.#reactorUnsubscribes = [];
+    this.#invoiceLedgerCache.clear();
+    this.#api?.dispose();
     await this.#sweeping;
     await super.onDisconnect();
+  }
+
+  /**
+   * Watches reactor document events for verified `billing/workspace` and
+   * `powerhouse/invoice` changes so sweep repairs, late invoice jobs, and
+   * other in-process writes also wake `billingChanged` subscribers (ADR 0023).
+   */
+  #subscribeReactorChanges(): void {
+    const read = this.readClient;
+    if (typeof read.subscribe !== "function") return;
+    const unsubWorkspace = read.subscribe(
+      { type: BillingWorkspace.documentModel.global.id },
+      (event) => {
+        const api = this.#api;
+        if (!api) return;
+        for (const doc of event.documents) {
+          api.notifyWorkspaceDocument(doc.header.id);
+        }
+        if (event.context?.childId) {
+          api.notifyWorkspaceDocument(event.context.childId);
+        }
+      },
+    );
+    const unsubInvoice = read.subscribe(
+      { type: Invoice.documentModel.global.id },
+      (event) => {
+        const api = this.#api;
+        if (!api || !api.hasTrackedLedgers()) return;
+        const ids = new Set<string>();
+        for (const doc of event.documents) ids.add(doc.header.id);
+        if (event.context?.childId) ids.add(event.context.childId);
+        for (const invoiceId of ids) {
+          void this.#notifyInvoiceLedger(invoiceId);
+        }
+      },
+    );
+    this.#reactorUnsubscribes.push(unsubWorkspace, unsubInvoice);
+  }
+
+  async #notifyInvoiceLedger(invoiceId: string): Promise<void> {
+    const api = this.#api;
+    if (!api || !api.hasTrackedLedgers()) return;
+    const cached = this.#invoiceLedgerCache.get(invoiceId);
+    if (cached) {
+      api.notifyLedgerDocument(cached);
+      return;
+    }
+    try {
+      const page =
+        await this.readClient.getIncomingRelationshipEdges(invoiceId);
+      const ledgerId = page.results.find(
+        (edge) => edge.relationshipType === "child",
+      )?.sourceId;
+      if (!ledgerId) return;
+      if (this.#invoiceLedgerCache.size >= 500) {
+        this.#invoiceLedgerCache.clear();
+      }
+      this.#invoiceLedgerCache.set(invoiceId, ledgerId);
+      api.notifyLedgerDocument(ledgerId);
+    } catch {
+      // Best-effort secondary notification source; never throw into event loop.
+    }
   }
 
   /** One sweep at a time; never throws (setup must not fail on it). */
@@ -252,6 +329,15 @@ export class BillingApiSubgraph
       request,
       this.host(request),
     );
+  }
+
+  /** `billingChanged`: data-free live change stream for members and former members. */
+  subscribeChanged(
+    driveId: string,
+    request: Context,
+  ): Promise<AsyncIterable<BillingChangeEvent>> {
+    this.#contexts.set(request, request);
+    return this.billing().subscribe({ driveId }, request, this.host(request));
   }
 
   static override getSchema(

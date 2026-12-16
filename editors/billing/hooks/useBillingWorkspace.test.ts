@@ -27,6 +27,13 @@ const mocks = vi.hoisted(() => ({
       ) => Promise<BillingResult<CommandOutput>>
     >(),
   locate: vi.fn(),
+  subscribeChanges:
+    vi.fn<
+      (
+        driveId: string,
+        handlers: { onChange: () => void; onComplete?: () => void },
+      ) => () => void
+    >(),
 }));
 
 vi.mock("@powerhousedao/reactor-browser", () => {
@@ -49,6 +56,12 @@ vi.mock("../lib/billingClient.js", async (importOriginal) => {
       }
       executeCommand(driveId: string, command: unknown, signal?: AbortSignal) {
         return mocks.executeCommand(driveId, command, signal);
+      }
+      subscribeChanges(
+        driveId: string,
+        handlers: { onChange: () => void; onComplete?: () => void },
+      ) {
+        return mocks.subscribeChanges(driveId, handlers);
       }
     },
   };
@@ -163,6 +176,8 @@ describe("useBillingWorkspace auto refresh", () => {
     mocks.fetchWorkspace.mockReset();
     mocks.executeCommand.mockReset();
     mocks.locate.mockReset();
+    mocks.subscribeChanges.mockReset();
+    mocks.subscribeChanges.mockReturnValue(() => undefined);
     mocks.fetchWorkspace.mockResolvedValue({
       ok: true,
       data: makeWorkspace(),
@@ -457,5 +472,103 @@ describe("useBillingWorkspace auto refresh", () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
     expect(mocks.fetchWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("reloads the workspace on live change events and respects in-flight requests", async () => {
+    const stop = vi.fn();
+    let handlers: { onChange: () => void; onComplete?: () => void } | null =
+      null;
+    mocks.subscribeChanges.mockImplementation((_driveId, h) => {
+      handlers = h;
+      return stop;
+    });
+
+    const session = mountWorkspace(ALICE);
+    mounted = session.mounted;
+    await flushMicrotasks();
+
+    expect(mocks.subscribeChanges).toHaveBeenCalledTimes(1);
+    expect(mocks.subscribeChanges).toHaveBeenCalledWith(
+      DRIVE_ID,
+      expect.any(Object),
+    );
+    expect(mocks.fetchWorkspace).toHaveBeenCalledTimes(1);
+    mocks.fetchWorkspace.mockClear();
+
+    // Live event reloads workspace immediately.
+    await act(async () => {
+      handlers?.onChange();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mocks.fetchWorkspace).toHaveBeenCalledTimes(1);
+    mocks.fetchWorkspace.mockClear();
+
+    // Respect the in-flight request rule: while a refresh is running, a live
+    // event does not start a second concurrent fetch, and triggers one
+    // follow-up fetch once the in-flight request settles.
+    let release!: () => void;
+    mocks.fetchWorkspace.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = () => resolve({ ok: true, data: makeWorkspace() });
+      }),
+    );
+    let pending!: Promise<void>;
+    act(() => {
+      pending = current.refresh();
+    });
+    expect(mocks.fetchWorkspace).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      handlers?.onChange();
+    });
+    // Still only the one in-flight request.
+    expect(mocks.fetchWorkspace).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      release();
+      await pending;
+    });
+    await flushMicrotasks();
+    expect(mocks.fetchWorkspace).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes the live subscription on sign-out, account switch, and unmount", async () => {
+    const stops: ReturnType<typeof vi.fn>[] = [];
+    mocks.subscribeChanges.mockImplementation(() => {
+      const stop = vi.fn();
+      stops.push(stop);
+      return stop;
+    });
+
+    const session = mountWorkspace(ALICE);
+    mounted = session.mounted;
+    await flushMicrotasks();
+    expect(stops).toHaveLength(1);
+    expect(stops[0]).not.toHaveBeenCalled();
+
+    // Sign-out closes the active subscription.
+    session.mounted.rerender(
+      createElement(Harness, { ready: true, address: undefined }),
+    );
+    await flushMicrotasks();
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+
+    // Signing in as another account opens a new subscription.
+    const BOB = "0x2222222222222222222222222222222222222222";
+    const bobWorkspace = makeWorkspace();
+    bobWorkspace.me.address = BOB;
+    mocks.fetchWorkspace.mockResolvedValue({ ok: true, data: bobWorkspace });
+    session.mounted.rerender(
+      createElement(Harness, { ready: true, address: BOB }),
+    );
+    await flushMicrotasks();
+    expect(stops).toHaveLength(2);
+    expect(stops[1]).not.toHaveBeenCalled();
+
+    // Unmount closes the second subscription.
+    session.mounted.unmount();
+    mounted = null;
+    expect(stops[1]).toHaveBeenCalledTimes(1);
   });
 });

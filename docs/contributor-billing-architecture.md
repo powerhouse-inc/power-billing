@@ -137,6 +137,10 @@ Two optional organization policies live in the Billing workspace, both off by de
 
 Every member reads the policies. Administrators change them and view a read-only **directory history** built by replaying the workspace's `BOOTSTRAP`, `SAVE_DIRECTORY`, `SET_POLICIES`, `REQUEST_POLICY_OFF`, `CONFIRM_POLICY_OFF` and `CANCEL_POLICY_OFF` operations (ADRs 0010 and 0013).
 
+### Live updates
+
+`billing-api` serves a data-free `billingChanged(driveId)` subscription over Switchboard's `/graphql/subscriptions` WebSocket endpoint (`graphql-ws`, [ADR 0023](adr/0023-live-updates-via-data-free-subscription.md)). Events carry only `{ seq, at }` (no invoice or organization data) and coalesce bursts per drive into a 300 ms window; open subscriptions are bounded to 5 per caller (`LIMIT_REACHED`). Only current members (any role, with app-drive `READ`) and former members with published submissions (ADR 0008) may subscribe, re-checked before every event so removed members stop receiving events immediately and former members only learn when their own submissions change. The hub is `subgraphs/billing-api/live.ts`; the client is `editors/billing/lib/billingSubscription.ts`. Events come from mutating Billing API commands, background sweep repairs, and in-process reactor document events for verified `billing/workspace` and ledger `powerhouse/invoice` documents. `useBillingWorkspace` reloads `billingWorkspace` on each event (never overlapping an in-flight request), reconnects with capped exponential backoff, subscribes again when the server ends the stream, stops on `FORBIDDEN` or `UNAUTHENTICATED`, closes on sign-out, account switch, or unmount, and keeps the 15 s focus/visibility and 60 s periodic refresh as fallback (which also covers writes handled by another Switchboard replica).
+
 ## Implementation map
 
 | Path                                     | Responsibility                                                                                                                                                                                                                                                                                              |

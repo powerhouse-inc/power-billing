@@ -154,11 +154,14 @@ export function useBillingWorkspace({
   const session = useRef<{ key: string; signal: AbortSignal } | null>(null);
   const sequence = useRef(0);
   const applied = useRef(0);
+  const pendingLiveRefreshRef = useRef(false);
   useLayoutEffect(() => {
     applied.current = ++sequence.current;
+    pendingLiveRefreshRef.current = false;
     const controller = new AbortController();
     session.current = { key: sessionKey, signal: controller.signal };
     return () => {
+      pendingLiveRefreshRef.current = false;
       session.current = null;
       controller.abort();
     };
@@ -236,25 +239,45 @@ export function useBillingWorkspace({
     [address, client, driveId, sessionKey, applyWorkspace],
   );
 
+  const refetchRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const canAutoRefreshRef = useRef(false);
+
+  const finishInFlight = useCallback(() => {
+    requestsInFlightRef.current -= 1;
+    if (
+      requestsInFlightRef.current === 0 &&
+      pendingLiveRefreshRef.current &&
+      canAutoRefreshRef.current &&
+      session.current?.key === sessionKey
+    ) {
+      pendingLiveRefreshRef.current = false;
+      void refetchRef.current();
+    }
+  }, [sessionKey]);
+
   useEffect(() => {
     if (locating || !address || !client) return;
     const controller = new AbortController();
     requestsInFlightRef.current += 1;
     void fetchAndApply(controller.signal).finally(() => {
-      requestsInFlightRef.current -= 1;
+      finishInFlight();
     });
     return () => controller.abort();
-  }, [locating, address, client, fetchAndApply]);
+  }, [locating, address, client, fetchAndApply, finishInFlight]);
 
-  /** A re-read after a command, counted so auto refresh waits for it. */
+  /** A re-read after a command or live change event, counted so requests never overlap. */
   const refetch = useCallback(async () => {
     requestsInFlightRef.current += 1;
     try {
       await fetchAndApply();
     } finally {
-      requestsInFlightRef.current -= 1;
+      finishInFlight();
     }
-  }, [fetchAndApply]);
+  }, [fetchAndApply, finishInFlight]);
+
+  useEffect(() => {
+    refetchRef.current = refetch;
+  }, [refetch]);
 
   const refresh = useCallback(async () => {
     if (locating) return;
@@ -263,10 +286,10 @@ export function useBillingWorkspace({
     try {
       await fetchAndApply();
     } finally {
-      requestsInFlightRef.current -= 1;
       setRefreshing(false);
+      finishInFlight();
     }
-  }, [locating, fetchAndApply]);
+  }, [locating, fetchAndApply, finishInFlight]);
 
   const runCommand = useCallback(
     async (command: Command): Promise<BillingResult<CommandOutput>> => {
@@ -299,7 +322,7 @@ export function useBillingWorkspace({
         try {
           return await client.executeCommand(driveId, command, signal);
         } finally {
-          requestsInFlightRef.current -= 1;
+          finishInFlight();
         }
       })();
       if (signal.aborted) {
@@ -350,6 +373,7 @@ export function useBillingWorkspace({
       refetch,
       sessionKey,
       applyWorkspace,
+      finishInFlight,
     ],
   );
 
@@ -358,7 +382,6 @@ export function useBillingWorkspace({
     refreshRef.current = refresh;
   }, [refresh]);
 
-  const canAutoRefreshRef = useRef(false);
   useEffect(() => {
     canAutoRefreshRef.current =
       !locating && Boolean(address) && Boolean(client);
@@ -422,6 +445,30 @@ export function useBillingWorkspace({
 
   const workspace =
     address && client && isCurrentSession ? wsState.workspace : null;
+  const eligibleForLiveUpdates = Boolean(
+    !locating &&
+    address &&
+    client &&
+    workspace &&
+    (workspace.me.roles.length > 0 || workspace.me.former === true),
+  );
+
+  useEffect(() => {
+    if (!eligibleForLiveUpdates || !client) return;
+    const triggerLiveRefresh = () => {
+      if (!canAutoRefreshRef.current) return;
+      if (session.current?.key !== sessionKey) return;
+      if (requestsInFlightRef.current > 0) {
+        pendingLiveRefreshRef.current = true;
+        return;
+      }
+      void refetchRef.current();
+    };
+    return client.subscribeChanges(driveId, {
+      onChange: triggerLiveRefresh,
+      onComplete: triggerLiveRefresh,
+    });
+  }, [eligibleForLiveUpdates, client, driveId, sessionKey]);
   const lastRefreshedAt =
     address && client && isCurrentSession ? wsState.lastRefreshedAt : null;
   const error = derivedError;

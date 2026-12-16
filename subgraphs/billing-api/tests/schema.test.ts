@@ -29,8 +29,10 @@ import {
 import { describe, expect, it } from "vitest";
 import type { ABSENT_WHEN_NULL } from "../../../billing/protocol.js";
 import {
+  BILLING_CHANGED_SUBSCRIPTION,
   BILLING_WORKSPACE_QUERY,
   COMMAND_INPUT_SHAPES,
+  type BillingChangeEvent,
   type InputShape,
   billingCommandField,
   billingCommandRequest,
@@ -46,6 +48,7 @@ import {
   type Workspace,
 } from "../../../billing/protocol.js";
 import type {
+  BillingApiChangeEvent,
   BillingApiCommandInputs,
   BillingApiCommandOutput,
   BillingApiDirectoryHistoryPage,
@@ -123,6 +126,7 @@ export type SchemaDrift = [
     >
   >,
   Expect<Mirrors<CommandOutput, OutputOf<typeof BillingApiCommandOutput>>>,
+  Expect<Mirrors<BillingChangeEvent, OutputOf<typeof BillingApiChangeEvent>>>,
   Expect<Equal<InputsMirror[CommandType], true>>,
   Expect<Equal<keyof typeof BillingApiCommandInputs, CommandType>>,
 ];
@@ -214,6 +218,16 @@ describe("billing-api schema", () => {
     expect(
       String(schema.getQueryType()!.getFields().billingWorkspace.type),
     ).toBe("BillingApiWorkspace!");
+    const subscriptions = schema.getSubscriptionType()!.getFields();
+    expect(Object.keys(subscriptions)).toEqual(["billingChanged"]);
+    expect(String(subscriptions.billingChanged.type)).toBe(
+      "BillingApiChangeEvent!",
+    );
+    expect(
+      subscriptions.billingChanged.args.map(
+        (a) => `${a.name}: ${String(a.type)}`,
+      ),
+    ).toEqual(["driveId: String!"]);
   });
 
   it("names every type BillingApi*, so no other subgraph's type collides", () => {
@@ -223,6 +237,7 @@ describe("billing-api schema", () => {
         ![
           "Query",
           "Mutation",
+          "Subscription",
           "String",
           "Boolean",
           "Int",
@@ -245,6 +260,16 @@ describe("billing-api schema", () => {
       missing(
         reachable(schema.getType("BillingApiWorkspace")!),
         selected(schema, BILLING_WORKSPACE_QUERY),
+      ),
+    ).toEqual([]);
+  });
+
+  it("the billingChanged subscription validates and selects every field", () => {
+    expect(validate(schema, parse(BILLING_CHANGED_SUBSCRIPTION))).toEqual([]);
+    expect(
+      missing(
+        reachable(schema.getType("BillingApiChangeEvent")!),
+        selected(schema, BILLING_CHANGED_SUBSCRIPTION),
       ),
     ).toEqual([]);
   });
@@ -302,6 +327,7 @@ describe("billing-api schema", () => {
   it("only counts and revisions are Int; every other number is Float", () => {
     expect(fieldsOf("Int")).toEqual(
       [
+        "BillingApiChangeEvent.seq",
         "BillingApiDirectory.revision",
         "BillingApiDirectoryHistoryInput.limit",
         "BillingApiDirectoryInput.revision",
@@ -351,6 +377,7 @@ describe("billing-api schema", () => {
         received.push(command);
         return Promise.resolve({ duplicate: false } as CommandOutput);
       },
+      subscribeChanged: () => Promise.reject(new Error("unused")),
     });
     const { query, variables, field } = billingCommandRequest("drive-1", {
       type: "confirmReceipt",
