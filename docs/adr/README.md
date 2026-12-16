@@ -17,3 +17,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0013. Turning a policy off needs a second administrator](0013-turning-a-policy-off-needs-a-second-admin.md)
 - [0014. App-drive READ follows membership](0014-app-drive-read-follows-membership.md)
 - [0015. The Agent is a local, read-only helper in v1](0015-the-agent-is-a-local-helper-in-v1.md)
+- [0016. A contributor keeps one private profile in the private workspace](0016-my-profile-in-the-private-workspace.md)

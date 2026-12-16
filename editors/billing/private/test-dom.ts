@@ -305,6 +305,10 @@ export class FakeElement extends FakeNode {
     this.setAttribute("type", value);
   }
 
+  get options(): FakeElement[] {
+    return this.findAll((el) => el.tagName === "OPTION");
+  }
+
   get disabled(): boolean {
     return this.attributes.has("disabled");
   }
@@ -338,6 +342,14 @@ export class FakeElement extends FakeNode {
     if (this.ownerDocument) this.ownerDocument.activeElement = this;
   }
 
+  attachEvent() {
+    // No-op stub for React's non-DOM input-event polyfill path under Node Vitest
+  }
+
+  detachEvent() {
+    // No-op stub for React's non-DOM input-event polyfill path under Node Vitest
+  }
+
   blur() {
     if (this.ownerDocument?.activeElement === this) {
       this.ownerDocument.activeElement = this.ownerDocument.body;
@@ -346,8 +358,33 @@ export class FakeElement extends FakeNode {
 
   click() {
     if (this.disabled) return;
+    if (this.tagName === "INPUT" && this.type === "checkbox") {
+      this.checked = !this.checked;
+    } else if (this.tagName === "INPUT" && this.type === "radio") {
+      this.checked = true;
+    }
     this.dispatchEvent(
       new FakeMouseEvent("click", { bubbles: true, cancelable: true }),
+    );
+  }
+
+  setInputValue(next: string) {
+    this.focus();
+    this.dispatchEvent(
+      new FakeEvent("focusin", { bubbles: true, cancelable: false }),
+    );
+    this.dispatchEvent(
+      new FakeEvent("focus", { bubbles: false, cancelable: false }),
+    );
+    this.value = String(next);
+    this.dispatchEvent(
+      new FakeEvent("input", { bubbles: true, cancelable: false }),
+    );
+    this.dispatchEvent(
+      new FakeEvent("keyup", { bubbles: true, cancelable: false }),
+    );
+    this.dispatchEvent(
+      new FakeEvent("change", { bubbles: true, cancelable: false }),
     );
   }
 
@@ -433,6 +470,13 @@ function installFakeDom(): FakeDocument {
     navigator: { userAgent: "vitest-fake-dom" },
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
+    dispatchEvent: () => true,
+    getSelection: () => ({
+      anchorNode: null,
+      anchorOffset: 0,
+      focusNode: null,
+      focusOffset: 0,
+    }),
   };
   win.window = win;
   doc.defaultView = win;

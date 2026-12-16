@@ -35,6 +35,9 @@ import type {
 import { PrivateWorkspaceSettings } from "./PrivateWorkspaceSettings.js";
 import type { SettingsModel } from "./PrivateWorkspaceSettings.js";
 import { PRIVATE_INDEX_DOCUMENT_TYPE } from "./private-index-model.js";
+import { PROFILE_DOCUMENT_TYPE } from "./contributor-profile-model.js";
+import type { ContributorProfileState } from "./contributor-profile-model.js";
+import type { ContributorProfileValues } from "../../../billing/contributorProfile.js";
 import { concernsPrivateSpace, debounce } from "./refresh-filter.js";
 import type { PrivateScope } from "./refresh-filter.js";
 import { browserLock, createIndexRegistry } from "./registry.js";
@@ -46,6 +49,7 @@ import {
   loadPrivateWorkspace,
   privateSpaceProblem,
   resetPrivateSpace,
+  savePrivateProfile,
   setDraftDestination,
 } from "./workspace.js";
 import type {
@@ -68,6 +72,10 @@ export interface PrivateWorkspace {
   sourceLabel: string;
   /** The connected personal Switchboard drive, or null (top-bar sync state). */
   personalDriveId: string | null;
+  /** The saved private profile used to prefill new drafts, or null. */
+  profile: ContributorProfileState | null;
+  /** Saves the private profile in the private workspace. */
+  saveProfile: (values: ContributorProfileValues) => Promise<void>;
   /** The Settings > Private workspace panel (no heading: the shell owns it). */
   settings: ReactNode;
   /** Each private draft's latest submission to this app drive, by draft id. */
@@ -198,6 +206,7 @@ export function usePrivateWorkspace({
             documentIds: new Set([
               ...view.drafts.map((draft) => draft.document.header.id),
               ...view.indexDocumentIds,
+              ...view.profileDocumentIds,
             ]),
             driveIds: new Set(view.privateDriveIds),
           }
@@ -212,11 +221,14 @@ export function usePrivateWorkspace({
     const local = resolveLocalReactor();
     if (local.kind === "unavailable") return;
     const later = debounce(refresh, REFRESH_DEBOUNCE_MS);
-    const stops = [INVOICE_DOCUMENT_TYPE, PRIVATE_INDEX_DOCUMENT_TYPE].map(
-      (type) =>
-        local.client.read.subscribe({ type }, (event) => {
-          if (concernsPrivateSpace(event, scope.current)) later.call();
-        }),
+    const stops = [
+      INVOICE_DOCUMENT_TYPE,
+      PRIVATE_INDEX_DOCUMENT_TYPE,
+      PROFILE_DOCUMENT_TYPE,
+    ].map((type) =>
+      local.client.read.subscribe({ type }, (event) => {
+        if (concernsPrivateSpace(event, scope.current)) later.call();
+      }),
     );
     return () => {
       later.cancel();
@@ -364,6 +376,8 @@ export function usePrivateWorkspace({
       create,
       sourceLabel: ready ? destinationLabel(ready) : LOADING_LABEL,
       personalDriveId: ready?.record.personal?.driveId ?? null,
+      profile: ready?.profile?.state ?? null,
+      saveProfile: model.saveProfile,
       settings: <PrivateWorkspaceSettings model={model} />,
       links,
       recordSubmission,
@@ -513,6 +527,19 @@ function useSettingsModel({
                 address: address.trim().toLowerCase(),
               }
             : null,
+        });
+        refresh();
+      },
+      saveProfile: async (values: ContributorProfileValues) => {
+        const { account: key, registry: reg } = assertCurrent({
+          needsOpen: true,
+        });
+        await savePrivateProfile({
+          account: key,
+          registry: reg,
+          port,
+          organizationDriveId,
+          values,
         });
         refresh();
       },

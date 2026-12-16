@@ -72,6 +72,7 @@ function makeModel(view: PrivateWorkspaceView | null): SettingsModel {
     disconnect: vi.fn(() => Promise.resolve()),
     choose: vi.fn(),
     reset: vi.fn(),
+    saveProfile: vi.fn(),
   };
 }
 
@@ -111,6 +112,8 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       privateDriveIds: [],
       retiredDriveIds: [],
       indexDocumentIds: [],
+      profile: null,
+      profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -188,6 +191,8 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       privateDriveIds: [],
       retiredDriveIds: [],
       indexDocumentIds: [],
+      profile: null,
+      profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -251,6 +256,8 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       privateDriveIds: [],
       retiredDriveIds: [],
       indexDocumentIds: [],
+      profile: null,
+      profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -284,6 +291,8 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       privateDriveIds: [],
       retiredDriveIds: [],
       indexDocumentIds: [],
+      profile: null,
+      profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -314,6 +323,8 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       privateDriveIds: [],
       retiredDriveIds: [],
       indexDocumentIds: [],
+      profile: null,
+      profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -371,6 +382,8 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
       privateDriveIds: [],
       retiredDriveIds: [],
       indexDocumentIds: [],
+      profile: null,
+      profileDocumentIds: [],
       account: ACCOUNT,
       record: {
         version: 1,
@@ -499,6 +512,8 @@ describe("PrivateWorkspaceSettings Reset and copy (ticket 22)", () => {
     privateDriveIds: [],
     retiredDriveIds: [],
     indexDocumentIds: [],
+    profile: null,
+    profileDocumentIds: [],
     account: ACCOUNT,
     record: {
       version: 1,

@@ -208,6 +208,51 @@
   font-size: var(--bl-small);
 }
 
+.bp-profile-form {
+  display: grid;
+  gap: 16px;
+}
+
+.bp-profile-group {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.bp-profile-group legend {
+  margin-bottom: 2px;
+  padding: 0;
+  font-weight: 620;
+}
+
+.bp-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.bp-profile-grid .bp-field {
+  min-width: 0;
+}
+
+.bp-profile-form .bp-details {
+  display: grid;
+  gap: 10px;
+}
+
+.bp-profile-form .bp-details > summary {
+  min-height: 44px;
+  font-weight: 620;
+  color: var(--bp-text);
+}
+
+.bp-profile-form select.bp-input {
+  appearance: auto;
+}
+
 .bp-private :focus-visible,
 .bp-draft-bar :focus-visible,
 .bp-draft-warning :focus-visible,
