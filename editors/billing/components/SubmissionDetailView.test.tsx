@@ -1,4 +1,5 @@
 import { StrictMode, act } from "react";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bindPHStoreToWindow,
@@ -7,8 +8,16 @@ import {
 } from "@powerhousedao/reactor-browser";
 import type { SubmissionDetail } from "../../../billing/protocol.js";
 import { BillingCommandError } from "../lib/billingClient.js";
-import { mountReact } from "./testDom.js";
-import type { MountedTree } from "./testDom.js";
+import {
+  ALICE,
+  BOB,
+  CLAIRE,
+  ORG_ENDPOINT,
+  findButton,
+  lastButton,
+  makeDetail,
+  mount,
+} from "./test-fixtures.js";
 import type * as EditorGuards from "../private/editor-guards.js";
 
 // reactor-browser decides at import time whether it runs in a browser; give it
@@ -40,99 +49,76 @@ vi.mock("../private/index.js", async () => {
 
 import { SubmissionDetailView } from "./SubmissionDetailView.js";
 
-const HASH_A = "a".repeat(64);
-const REF_A = `attachment://v1:${HASH_A}`;
-
-function makeDetail(): SubmissionDetail {
-  return {
-    id: "sub-detail-1",
-    documentId: "inv-doc-99",
-    contributor: {
-      address: "0x1111111111111111111111111111111111111111",
-      name: "Alice",
+const FIONA = BOB;
+const ROUTING = {
+  bank: {
+    name: "ING Bank",
+    accountNum: "NL91INGB0417164300",
+    accountType: null,
+    beneficiary: "Alice Consulting BV",
+    BIC: "INGBNL2A",
+    SWIFT: null,
+    ABA: null,
+    memo: null,
+    intermediaryBank: null,
+    address: {
+      streetAddress: "Bijlmerdreef 106",
+      extendedAddress: null,
+      city: "Amsterdam",
+      postalCode: null,
+      country: "NL",
+      stateProvince: null,
     },
-    invoiceNo: "INV-099",
-    issuerName: "Alice Consulting",
-    currency: "USD",
-    total: 1000,
-    status: "ISSUED",
-    submittedAt: "2026-12-15T10:00:00.000Z",
-    updatedAt: "2026-12-15T10:00:00.000Z",
-    payAfter: null,
-    rejection: null,
-    replaces: null,
-    replacedBy: null,
-    can: [],
-    invoice: {
-      invoiceNo: "INV-099",
-      dateIssued: "2026-12-15",
-      issuer: {
-        id: null,
-        name: "Alice Consulting",
-        address: null,
-        contactInfo: null,
-        paymentRouting: null,
-        country: null,
-      },
-      payer: {
-        id: null,
-        name: "Powerhouse",
-        address: null,
-        contactInfo: null,
-        paymentRouting: null,
-        country: null,
-      },
-      currency: "USD",
-      lineItems: [
-        {
-          id: "line-1",
-          description: "Work",
-          quantity: 1,
-          currency: "USD",
-          taxPercent: 0,
-          unitPriceTaxExcl: 1000,
-          unitPriceTaxIncl: 1000,
-          totalPriceTaxExcl: 1000,
-          totalPriceTaxIncl: 1000,
-          lineItemTag: [],
-          receipts: [],
-        },
-      ],
-      totalPriceTaxExcl: 1000,
-      totalPriceTaxIncl: 1000,
-      baseInvoice: REF_A,
-      timeTrackingReport: null,
-    },
-    evidence: [{ ref: REF_A, kind: "baseInvoice", label: "Invoice-099.pdf" }],
-    payments: [],
-    history: [],
-  };
-}
+  },
+  wallet: { chainName: "Base", chainId: "8453", address: CLAIRE },
+};
 
-function renderDetail(endpointUrl: string, strict: boolean) {
-  const tree = (
+type ViewProps = Partial<ComponentProps<typeof SubmissionDetailView>>;
+
+/** The detail screen as a contributor sees it, unless `props` say otherwise. */
+function view(detail: SubmissionDetail, props: ViewProps = {}) {
+  return (
     <SubmissionDetailView
-      detail={makeDetail()}
+      detail={detail}
       organizationName="Powerhouse"
-      endpointUrl={endpointUrl}
-      meAddress="0x1111111111111111111111111111111111111111"
+      endpointUrl={ORG_ENDPOINT}
+      meAddress={ALICE}
       meRoles={["contributor"]}
       loading={false}
       onBack={vi.fn()}
       onRunCommand={vi.fn(() => Promise.resolve())}
+      {...props}
     />
   );
-  return mountReact(strict ? <StrictMode>{tree}</StrictMode> : tree);
 }
 
-function button(tree: MountedTree, text: string) {
-  return tree.container.findOne(
-    (el) => el.tagName === "BUTTON" && el.textContent.includes(text),
-  );
+/** The finance-side viewer: an address that is not the contributor's. */
+function asFinance(
+  detail: SubmissionDetail,
+  roles: ViewProps["meRoles"],
+  props: ViewProps = {},
+) {
+  return view(detail, { meAddress: FIONA, meRoles: roles, ...props });
+}
+
+function historyEntry(
+  kind: string,
+  status: string,
+  extra: Record<string, unknown> = {},
+) {
+  return {
+    at: "2026-12-15T11:00:00.000Z",
+    actor: FIONA,
+    actorName: "Fiona",
+    action: kind,
+    kind,
+    detail: null,
+    status,
+    ...extra,
+  } as SubmissionDetail["history"][number];
 }
 
 describe("SubmissionDetailView (organization attachments scoped to Shared files)", () => {
-  let mounted: MountedTree | null = null;
   const initialService = {
     name: "initial-service",
     reserve: vi.fn(),
@@ -158,14 +144,14 @@ describe("SubmissionDetailView (organization attachments scoped to Shared files)
   });
 
   afterEach(() => {
-    mounted?.unmount();
-    mounted = null;
     unsubscribe();
   });
 
-  for (const strict of [false, true]) {
-    it(`never installs the organization service globally; the private guard holds from mount to unmount (${strict ? "StrictMode" : "plain"})`, async () => {
-      mounted = renderDetail("https://org.example/graphql/billing-api", strict);
+  it.each([false, true])(
+    "never installs the organization service globally; the private guard holds from mount to unmount (StrictMode %s)",
+    async (strict) => {
+      const tree = view(makeDetail(), { endpointUrl: ORG_ENDPOINT });
+      const mounted = mount(strict ? <StrictMode>{tree}</StrictMode> : tree);
 
       expect(mounted.container.textContent).toContain("Shared files");
       expect(mounted.container.textContent).toContain("Invoice-099.pdf");
@@ -185,21 +171,21 @@ describe("SubmissionDetailView (organization attachments scoped to Shared files)
           fileName: "x.pdf",
         }),
       ).rejects.toThrow(/private drafts/i);
-      expect(button(mounted, "Download")?.disabled).toBe(false);
+      expect(findButton(mounted, "Download")?.disabled).toBe(false);
 
       mounted.unmount();
-      mounted = null;
       expect(store.attachmentService).toBe(initialService);
-    });
-  }
+    },
+  );
 
   it("gives Shared files no client at all when the endpoint is untrusted", () => {
-    mounted = renderDetail(
-      "http://untrusted.example/graphql/billing-api",
-      false,
+    const mounted = mount(
+      view(makeDetail(), {
+        endpointUrl: "http://untrusted.example/graphql/billing-api",
+      }),
     );
 
-    expect(button(mounted, "Download")?.disabled).toBe(true);
+    expect(findButton(mounted, "Download")?.disabled).toBe(true);
     expect(mounted.container.textContent).toContain(
       "Connect to the organization Switchboard",
     );
@@ -211,26 +197,18 @@ describe("SubmissionDetailView (organization attachments scoped to Shared files)
   });
 });
 
-describe("SubmissionDetailView (07k payment problems, corrections, former member)", () => {
-  let mounted: MountedTree | null = null;
-  const ALICE = "0x1111111111111111111111111111111111111111";
-  const FIONA = "0x2222222222222222222222222222222222222222";
-
+describe("SubmissionDetailView (payment problems, corrections, former member)", () => {
   beforeEach(() => {
-    const store = createPHStore({
-      attachmentService: {
-        reserve: vi.fn(),
-        stat: vi.fn(),
-        get: vi.fn(),
-        getDownloadTarget: vi.fn(),
-      },
-    });
-    bindPHStoreToWindow(store);
-  });
-
-  afterEach(() => {
-    mounted?.unmount();
-    mounted = null;
+    bindPHStoreToWindow(
+      createPHStore({
+        attachmentService: {
+          reserve: vi.fn(),
+          stat: vi.fn(),
+          get: vi.fn(),
+          getDownloadTarget: vi.fn(),
+        },
+      }),
+    );
   });
 
   it("lets Finance run Pay again and Close payment (Underpaid/Overpaid/Cancelled) on a payment problem", async () => {
@@ -238,7 +216,6 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
     const detail: SubmissionDetail = {
       ...makeDetail(),
       status: "PAYMENTISSUE",
-      can: [],
       problemActions: ["payAgain", "closePayment"],
       payments: [
         {
@@ -252,59 +229,28 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
         },
       ],
       history: [
-        {
+        historyEntry("PAYMENT_REAPPROVED", "ACCEPTED", {
           at: "2026-12-15T13:00:00.000Z",
-          actor: FIONA,
-          actorName: "Fiona",
           action: "ACCEPTED",
-          kind: "PAYMENT_REAPPROVED",
-          detail: null,
-          status: "ACCEPTED",
-        },
-        {
+        }),
+        historyEntry("PAYMENT_CLOSED", "PAYMENTCLOSED", {
           at: "2026-12-15T14:00:00.000Z",
-          actor: FIONA,
-          actorName: "Fiona",
           action: "PAYMENT_ISSUE",
-          kind: "PAYMENT_CLOSED",
           detail: "UNDERPAID",
-          status: "PAYMENTCLOSED",
-        },
+        }),
       ],
     };
+    const mounted = mount(asFinance(detail, ["payments"], { onRunCommand }));
 
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={detail}
-        organizationName="Powerhouse"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["payments"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={onRunCommand}
-      />,
-    );
-
-    // Exact HistoryKind labels and formatted closure reason (L1: no "reopen" copy)
+    // Exact history labels and the formatted closure reason; no "reopen" copy.
     expect(mounted.container.textContent).toContain("Pay again");
     expect(mounted.container.textContent.toLowerCase()).not.toContain("reopen");
     expect(mounted.container.textContent).toContain("Payment closed");
     expect(mounted.container.textContent).toContain("Underpaid");
 
-    // Trigger Pay again
-    const openPayAgain = button(mounted, "Pay again");
-    expect(openPayAgain).not.toBeNull();
-    act(() => {
-      openPayAgain?.click();
-    });
-    const confirmPayAgain = mounted.container
-      .findAll(
-        (el) => el.tagName === "BUTTON" && el.textContent.includes("Pay again"),
-      )
-      .at(-1);
+    act(() => findButton(mounted, "Pay again")?.click());
     await act(async () => {
-      confirmPayAgain?.click();
+      lastButton(mounted, "Pay again")?.click();
       await Promise.resolve();
     });
     expect(onRunCommand).toHaveBeenCalledWith(
@@ -312,13 +258,8 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
       expect.stringContaining("Accepted"),
     );
 
-    // Trigger Close payment with Overpaid
     onRunCommand.mockClear();
-    const openClose = button(mounted, "Close payment");
-    expect(openClose).not.toBeNull();
-    act(() => {
-      openClose?.click();
-    });
+    act(() => findButton(mounted, "Close payment")?.click());
     const overpaidRadio = mounted.container.findOne(
       (el) =>
         el.tagName === "INPUT" &&
@@ -326,17 +267,9 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
         el.value === "OVERPAID",
     );
     expect(overpaidRadio).not.toBeNull();
-    act(() => {
-      overpaidRadio?.click();
-    });
-    const confirmClose = mounted.container
-      .findAll(
-        (el) =>
-          el.tagName === "BUTTON" && el.textContent.includes("Close payment"),
-      )
-      .at(-1);
+    act(() => overpaidRadio?.click());
     await act(async () => {
-      confirmClose?.click();
+      lastButton(mounted, "Close payment")?.click();
       await Promise.resolve();
     });
     expect(onRunCommand).toHaveBeenCalledWith(
@@ -364,47 +297,23 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
         },
       ],
     };
-
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={detail}
-        organizationName={null}
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={ALICE}
-        meRoles={[]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={onRunCommand}
-      />,
+    const mounted = mount(
+      view(detail, { organizationName: null, meRoles: [], onRunCommand }),
     );
 
-    // L8: Former member header omits bogus "Organization · " prefix
+    // The former-member header has no "Organization · " prefix.
     expect(mounted.container.textContent).not.toContain("Organization ·");
     expect(mounted.container.textContent).not.toContain("Submitted invoice");
+    expect(findButton(mounted, "Confirm receipt")).not.toBeNull();
 
-    expect(button(mounted, "Confirm receipt")).not.toBeNull();
-    const reportBtn = button(mounted, "Report a problem");
-    expect(reportBtn).not.toBeNull();
-
-    act(() => {
-      reportBtn?.click();
-    });
+    act(() => findButton(mounted, "Report a problem")?.click());
     const textarea = mounted.container.findOne(
       (el) => el.tagName === "TEXTAREA",
     );
     expect(textarea).not.toBeNull();
-    act(() => {
-      textarea?.setInputValue("Only $800 arrived instead of $1,000");
-    });
-    const submitReport = mounted.container
-      .findAll(
-        (el) =>
-          el.tagName === "BUTTON" &&
-          el.textContent.includes("Report a problem"),
-      )
-      .at(-1);
+    act(() => textarea?.setInputValue("Only $800 arrived instead of $1,000"));
     await act(async () => {
-      submitReport?.click();
+      lastButton(mounted, "Report a problem")?.click();
       await Promise.resolve();
     });
 
@@ -435,148 +344,74 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
       },
       can: ["accept", "reject"],
     };
-
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={detail}
-        organizationName="Powerhouse"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["reviewer"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-        onOpenSubmission={onOpenSubmission}
-      />,
+    const mounted = mount(
+      asFinance(detail, ["reviewer"], { onOpenSubmission }),
     );
 
-    expect(mounted.container.textContent).toContain("Correction · round 2");
-    expect(mounted.container.textContent).toContain("Returned by you");
-    expect(mounted.container.textContent).toContain("Hours were too high");
-    expect(mounted.container.textContent).toContain("Updated hours to 8");
-    expect(mounted.container.textContent).toContain("-$200.00");
+    const text = mounted.container.textContent;
+    expect(text).toContain("Correction · round 2");
+    expect(text).toContain("Returned by you");
+    expect(text).toContain("Hours were too high");
+    expect(text).toContain("Updated hours to 8");
+    expect(text).toContain("-$200.00");
 
-    const openPrev = button(mounted, "Open previous version");
+    const openPrev = findButton(mounted, "Open previous version");
     expect(openPrev).not.toBeNull();
-    act(() => {
-      openPrev?.click();
-    });
+    act(() => openPrev?.click());
     expect(onOpenSubmission).toHaveBeenCalledWith("sub-prev-1");
   });
 
-  it("shows separation-policy notice ONLY when workspace.policies.separateApproverAndPayer is true (H2)", () => {
-    const detail: SubmissionDetail = {
-      ...makeDetail(),
-      status: "ACCEPTED",
-      can: [],
-      problemActions: [],
-      history: [
-        {
-          at: "2026-12-15T11:00:00.000Z",
-          actor: FIONA,
-          actorName: "Fiona",
-          action: "ACCEPTED",
-          kind: "ACCEPTED",
-          detail: null,
-          status: "ACCEPTED",
-        },
-      ],
-    };
+  it.each([
+    { policy: false, shown: false },
+    { policy: null, shown: false },
+    { policy: true, shown: true },
+  ])(
+    "shows the separation-policy notice only when the workspace policy is true (policy $policy)",
+    ({ policy, shown }) => {
+      const detail: SubmissionDetail = {
+        ...makeDetail(),
+        status: "ACCEPTED",
+        history: [historyEntry("ACCEPTED", "ACCEPTED")],
+      };
+      const mounted = mount(
+        asFinance(detail, ["reviewer", "payments"], {
+          separateApproverAndPayer: policy,
+        }),
+      );
+      const text = mounted.container.textContent;
+      const notice = "Payment must be made by someone other than the approver";
+      if (shown) expect(text).toContain(notice);
+      else expect(text).not.toContain(notice);
+    },
+  );
 
-    // Policy off -> NO separation notice
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={detail}
-        organizationName="Powerhouse"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["reviewer", "payments"]}
-        separateApproverAndPayer={false}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-      />,
-    );
-    expect(mounted.container.textContent).not.toContain(
-      "Payment must be made by someone other than the approver",
-    );
-
-    // Policy unknown (null) -> NO separation notice
-    mounted.rerender(
-      <SubmissionDetailView
-        detail={detail}
-        organizationName="Powerhouse"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["reviewer", "payments"]}
-        separateApproverAndPayer={null}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-      />,
-    );
-    expect(mounted.container.textContent).not.toContain(
-      "Payment must be made by someone other than the approver",
-    );
-
-    // Policy on -> shows authoritative separation notice
-    mounted.rerender(
-      <SubmissionDetailView
-        detail={detail}
-        organizationName="Powerhouse"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["reviewer", "payments"]}
-        separateApproverAndPayer={true}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-      />,
-    );
-    expect(mounted.container.textContent).toContain(
-      "Payment must be made by someone other than the approver",
-    );
-  });
-
-  it("omits raw submission id in replacedBy notice and hides Open newer version when replacedBy is null (H1)", () => {
+  it("omits the raw submission id in the replaced-by notice, and hides Open newer version when nothing replaces it", () => {
     const onOpenSubmission = vi.fn();
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={{ ...makeDetail(), replacedBy: "sub-secret-v2" }}
-        organizationName="Powerhouse"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["reviewer"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-        onOpenSubmission={onOpenSubmission}
-      />,
+    const mounted = mount(
+      asFinance(
+        { ...makeDetail(), replacedBy: "sub-secret-v2" },
+        ["reviewer"],
+        {
+          onOpenSubmission,
+        },
+      ),
     );
 
     expect(mounted.container.textContent).toContain(
       "Replaced by a newer correction.",
     );
     expect(mounted.container.textContent).not.toContain("sub-secret-v2");
-    expect(button(mounted, "Open newer version")).not.toBeNull();
+    expect(findButton(mounted, "Open newer version")).not.toBeNull();
 
     mounted.rerender(
-      <SubmissionDetailView
-        detail={{ ...makeDetail(), replacedBy: null }}
-        organizationName="Powerhouse"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["reviewer"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-        onOpenSubmission={onOpenSubmission}
-      />,
+      asFinance({ ...makeDetail(), replacedBy: null }, ["reviewer"], {
+        onOpenSubmission,
+      }),
     );
-    expect(button(mounted, "Open newer version")).toBeNull();
+    expect(findButton(mounted, "Open newer version")).toBeNull();
   });
 
-  it("shows unrendered field errors in the alert callout instead of swallowing them (M2) and announces notice + moves focus to h1 (M3)", async () => {
+  it("shows unrendered field errors in the alert callout, announces the notice, and moves focus to the heading on success", async () => {
     const onRunCommand = vi
       .fn()
       .mockRejectedValueOnce(
@@ -587,28 +422,18 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
         }),
       )
       .mockResolvedValueOnce(undefined);
-
     const detail: SubmissionDetail = {
       ...makeDetail(),
       status: "PAYMENTISSUE",
       problemActions: ["payAgain", "closePayment"],
     };
-
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={detail}
-        organizationName="Powerhouse"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["payments"]}
-        notice="INV-099 returned to Accepted."
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={onRunCommand}
-      />,
+    const mounted = mount(
+      asFinance(detail, ["payments"], {
+        notice: "INV-099 returned to Accepted.",
+        onRunCommand,
+      }),
     );
 
-    // M3: Notice is rendered inside role="status"
     const statusRegion = mounted.container.findOne(
       (el) => el.getAttribute("role") === "status",
     );
@@ -616,28 +441,18 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
       "INV-099 returned to Accepted.",
     );
 
-    // Open Pay again panel and trigger an error with field="submissionId" (unrendered)
-    act(() => {
-      button(mounted!, "Pay again")?.click();
-    });
-    const confirmPayAgain = mounted.container
-      .findAll(
-        (el) => el.tagName === "BUTTON" && el.textContent.includes("Pay again"),
-      )
-      .at(-1);
-
+    // An error for a field the panel does not render is not swallowed.
+    act(() => findButton(mounted, "Pay again")?.click());
+    const confirmPayAgain = lastButton(mounted, "Pay again");
     await act(async () => {
       confirmPayAgain?.click();
       await Promise.resolve();
     });
-
-    // M2: Error is displayed in role="alert", not swallowed
     const alert = mounted.container.findOne(
       (el) => el.getAttribute("role") === "alert",
     );
     expect(alert?.textContent).toContain("Submission id is invalid.");
 
-    // Second submit succeeds and moves focus to <h1>
     await act(async () => {
       confirmPayAgain?.click();
       await Promise.resolve();
@@ -646,56 +461,30 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
     expect(document.activeElement).toBe(h1);
   });
 
-  it("uses protocol HistoryEntry.final on REJECTED entries and exposes radiogroup aria-invalid on Close payment (L5)", () => {
+  it("labels history by the protocol final flag and exposes a radiogroup without aria-invalid on Close payment", () => {
     const detail: SubmissionDetail = {
       ...makeDetail(),
       status: "PAYMENTISSUE",
       problemActions: ["closePayment"],
-      rejection: null,
       history: [
-        {
+        historyEntry("REJECTED", "REJECTED", {
           at: "2026-12-14T10:00:00.000Z",
-          actor: FIONA,
-          actorName: "Fiona",
-          action: "REJECTED",
-          kind: "REJECTED",
           detail: "Fix dates",
-          status: "REJECTED",
           final: false,
-        },
-        {
+        }),
+        historyEntry("REJECTED", "REJECTED", {
           at: "2026-12-15T10:00:00.000Z",
-          actor: FIONA,
-          actorName: "Fiona",
-          action: "REJECTED",
-          kind: "REJECTED",
           detail: "Duplicate invoice",
-          status: "REJECTED",
           final: true,
-        },
+        }),
       ],
     };
-
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={detail}
-        organizationName="Powerhouse"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["payments"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-      />,
-    );
+    const mounted = mount(asFinance(detail, ["payments"]));
 
     expect(mounted.container.textContent).toContain("Returned for correction");
     expect(mounted.container.textContent).toContain("Rejected for good");
 
-    // L5: radiogroup role exists and fieldset does not carry aria-invalid
-    act(() => {
-      button(mounted!, "Close payment")?.click();
-    });
+    act(() => findButton(mounted, "Close payment")?.click());
     const fieldset = mounted.container.findOne(
       (el) => el.tagName === "FIELDSET",
     );
@@ -706,7 +495,7 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
     expect(radiogroup).not.toBeNull();
   });
 
-  it("shows Rejected for good (never Returned) and withholds correction action when rejection.final is true or the REJECTED history entry is final (issue 4)", () => {
+  it("shows Rejected for good (never Returned) and withholds the correction action when the rejection or its history entry is final", () => {
     const onStartCorrectionDraft = vi.fn();
     const finalDetail: SubmissionDetail = {
       ...makeDetail(),
@@ -717,99 +506,59 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
         final: true,
       },
       history: [
-        {
+        historyEntry("REJECTED", "REJECTED", {
           at: "2026-12-16T03:00:00.000Z",
-          actor: FIONA,
           actorName: "Rosa",
-          action: "REJECTED",
-          kind: "REJECTED",
           detail: "Duplicate of a previously paid invoice.",
-          status: "REJECTED",
           final: true,
-        },
+        }),
       ],
     };
+    const props = {
+      organizationName: "Acme Operations",
+      onStartCorrectionDraft,
+    };
 
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={finalDetail}
-        organizationName="Acme Operations"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={ALICE}
-        meRoles={["contributor"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-        onStartCorrectionDraft={onStartCorrectionDraft}
-      />,
-    );
-
+    const mounted = mount(view(finalDetail, props));
     const text = mounted.container.textContent;
     expect(text).toContain("Rejected for good");
     expect(text).toContain("cannot be submitted again");
     expect(text).not.toContain("Returned");
-    expect(button(mounted, "Create corrected draft")).toBeNull();
+    expect(findButton(mounted, "Create corrected draft")).toBeNull();
 
-    // Also when rejection is absent and finality is only on the REJECTED history entry.
-    mounted.rerender(
-      <SubmissionDetailView
-        detail={{ ...finalDetail, rejection: null }}
-        organizationName="Acme Operations"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={ALICE}
-        meRoles={["contributor"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-        onStartCorrectionDraft={onStartCorrectionDraft}
-      />,
-    );
-
+    // Finality only on the REJECTED history entry.
+    mounted.rerender(view({ ...finalDetail, rejection: null }, props));
     const historyOnlyText = mounted.container.textContent;
     expect(historyOnlyText).toContain("Rejected for good");
     expect(historyOnlyText).not.toContain("Returned");
-    expect(button(mounted, "Create corrected draft")).toBeNull();
+    expect(findButton(mounted, "Create corrected draft")).toBeNull();
   });
 
-  it("offers to reopen the linked private draft for a returned invoice, passing who returned it (ADR 0007 §2, ticket 21)", () => {
+  it("offers to reopen the linked private draft for a returned invoice, passing who returned it (ADR 0007 §2)", () => {
     const onStartCorrectionDraft = vi.fn();
     const returnedDetail: SubmissionDetail = {
       ...makeDetail(),
       status: "REJECTED",
       rejection: { reason: "Fix the hours.", final: false },
       history: [
-        {
+        historyEntry("REJECTED", "REJECTED", {
           at: "2026-12-16T03:00:00.000Z",
-          actor: FIONA,
           actorName: "Rosa",
-          action: "REJECTED",
-          kind: "REJECTED",
           detail: "Fix the hours.",
-          status: "REJECTED",
           final: false,
-        },
+        }),
       ],
     };
-    const render = (hasLinkedDraft: boolean) => (
-      <SubmissionDetailView
-        detail={returnedDetail}
-        organizationName="Acme Operations"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={ALICE}
-        meRoles={["contributor"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-        onStartCorrectionDraft={onStartCorrectionDraft}
-        hasLinkedDraft={hasLinkedDraft}
-      />
-    );
+    const render = (hasLinkedDraft: boolean) =>
+      view(returnedDetail, {
+        organizationName: "Acme Operations",
+        onStartCorrectionDraft,
+        hasLinkedDraft,
+      });
 
-    mounted = mountReact(render(true));
-    expect(button(mounted, "Create corrected draft")).toBeNull();
-    act(() => {
-      button(mounted as MountedTree, "Open draft to correct")?.click();
-    });
+    const mounted = mount(render(true));
+    expect(findButton(mounted, "Create corrected draft")).toBeNull();
+    act(() => findButton(mounted, "Open draft to correct")?.click());
     expect(onStartCorrectionDraft).toHaveBeenCalledWith(
       returnedDetail.id,
       "Rosa",
@@ -817,39 +566,25 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
 
     // No private draft for it on this device: a new one is made.
     mounted.rerender(render(false));
-    expect(button(mounted, "Open draft to correct")).toBeNull();
-    expect(button(mounted, "Create corrected draft")).not.toBeNull();
+    expect(findButton(mounted, "Open draft to correct")).toBeNull();
+    expect(findButton(mounted, "Create corrected draft")).not.toBeNull();
   });
 
-  it("formats Activity Pay after timestamps consistently with no raw ISO strings (issue 5)", () => {
+  it("formats Activity Pay after timestamps with no raw ISO strings", () => {
     const detail: SubmissionDetail = {
       ...makeDetail(),
       status: "ACCEPTED",
       payAfter: "2026-12-16T03:01:17.946Z",
       history: [
-        {
+        historyEntry("ACCEPTED", "ACCEPTED", {
           at: "2026-12-16T03:01:17.946Z",
-          actor: FIONA,
           actorName: "Rosa",
-          action: "ACCEPTED",
-          kind: "ACCEPTED",
           detail: "Pay after 2026-12-16T03:01:17.946Z",
-          status: "ACCEPTED",
-        },
+        }),
       ],
     };
-
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={detail}
-        organizationName="Acme Operations"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["payments"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-      />,
+    const mounted = mount(
+      asFinance(detail, ["payments"], { organizationName: "Acme Operations" }),
     );
 
     const text = mounted.container.textContent;
@@ -857,7 +592,12 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
     expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
   });
 
-  it("shows Amount not recorded instead of $0.00 for payments with unknown amount (0 or null) and prefills Confirm receipt with invoice total (issue 6)", () => {
+  it("shows Amount not recorded instead of $0.00 for payments with unknown amount (0 or null) and prefills Confirm receipt with the invoice total", () => {
+    const payment = {
+      paymentDate: "2026-12-16T00:00:00.000Z",
+      confirmed: false,
+      issue: null,
+    };
     const detail: SubmissionDetail = {
       ...makeDetail(),
       total: 4800,
@@ -865,98 +605,70 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
       can: ["confirmReceipt"],
       payments: [
         {
+          ...payment,
           id: "pay-zero",
           processorRef: "WIRE-3001",
-          paymentDate: "2026-12-16T00:00:00.000Z",
           txnRef: "0xabc3",
-          confirmed: false,
-          issue: null,
           amount: 0,
         },
         {
+          ...payment,
           id: "pay-null",
           processorRef: "WIRE-3002",
-          paymentDate: "2026-12-16T00:00:00.000Z",
           txnRef: null,
-          confirmed: false,
-          issue: null,
           amount: null,
         },
       ],
     };
-
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={detail}
-        organizationName="Acme Operations"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={ALICE}
-        meRoles={["contributor"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-      />,
+    const mounted = mount(
+      view(detail, { organizationName: "Acme Operations" }),
     );
 
     const text = mounted.container.textContent;
     expect(text).toContain("Amount not recorded");
     expect(text).not.toContain("$0.00");
 
-    // Opening Confirm receipt prefills the invoice total instead of 0.
-    act(() => {
-      button(mounted!, "Confirm receipt")?.click();
-    });
+    act(() => findButton(mounted, "Confirm receipt")?.click());
     const amountInput = mounted.container.findOne(
       (el) => el.tagName === "INPUT" && el.type === "number",
     );
     expect(amountInput?.value).toBe("4800");
   });
 
-  it("shows role-appropriate status copy for reviewers and payment operators without contributor-voiced text (issue 8)", () => {
-    const issuedDetail: SubmissionDetail = {
-      ...makeDetail(),
-      status: "ISSUED",
-      can: ["accept", "reject"],
-    };
+  it.each([
+    {
+      who: "reviewer",
+      roles: ["reviewer"] as const,
+      detail: { status: "ISSUED", can: ["accept", "reject"] } as const,
+      absent: ["Finance can review the published copy", "published copy"],
+      present: "Waiting for review",
+    },
+    {
+      who: "payment operator",
+      roles: ["payments"] as const,
+      detail: { status: "PAYMENTSENT", can: [] } as const,
+      absent: ["Check the incoming payment"],
+      present: "Waiting for the owner to confirm receipt",
+    },
+  ])(
+    "shows $who status copy without contributor-voiced text",
+    ({ roles, detail, absent, present }) => {
+      const mounted = mount(
+        asFinance(
+          { ...makeDetail(), ...detail, can: [...detail.can] },
+          [...roles],
+          {
+            organizationName: "Acme Operations",
+          },
+        ),
+      );
+      const text = mounted.container.textContent;
+      for (const phrase of absent) expect(text).not.toContain(phrase);
+      expect(text).toContain(present);
+    },
+  );
 
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={issuedDetail}
-        organizationName="Acme Operations"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["reviewer"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-      />,
-    );
-
-    const reviewerText = mounted.container.textContent;
-    expect(reviewerText).not.toContain("Finance can review the published copy");
-    expect(reviewerText).not.toContain("published copy");
-    expect(reviewerText).toContain("Waiting for review");
-
-    // Payment operator viewing a PAYMENTSENT invoice does not see contributor receipt prompt.
-    mounted.rerender(
-      <SubmissionDetailView
-        detail={{ ...makeDetail(), status: "PAYMENTSENT", can: [] }}
-        organizationName="Acme Operations"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["payments"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-      />,
-    );
-
-    const operatorText = mounted.container.textContent;
-    expect(operatorText).not.toContain("Check the incoming payment");
-    expect(operatorText).toContain("Waiting for the owner to confirm receipt");
-  });
-
-  it("repeats the payment destination, amount, currency and pay-after date before scheduling or recording a payment (ticket 20, D1)", () => {
+  it("repeats the payment destination, amount, currency and pay-after date before scheduling or recording a payment", () => {
     const base = makeDetail();
     const routed: SubmissionDetail = {
       ...base,
@@ -968,74 +680,38 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
       invoice: {
         ...base.invoice,
         currency: "EUR",
-        issuer: {
-          ...base.invoice.issuer,
-          paymentRouting: {
-            bank: {
-              name: "ING Bank",
-              accountNum: "NL91INGB0417164300",
-              accountType: null,
-              beneficiary: "Alice Consulting BV",
-              BIC: "INGBNL2A",
-              SWIFT: null,
-              ABA: null,
-              memo: null,
-              intermediaryBank: null,
-              address: {
-                streetAddress: "Bijlmerdreef 106",
-                extendedAddress: null,
-                city: "Amsterdam",
-                postalCode: null,
-                country: "NL",
-                stateProvince: null,
-              },
-            },
-            wallet: {
-              chainName: "Base",
-              chainId: "8453",
-              address: "0x3333333333333333333333333333333333333333",
-            },
-          },
-        },
+        issuer: { ...base.invoice.issuer, paymentRouting: ROUTING },
       },
     };
-    const props = {
-      organizationName: "Powerhouse",
-      endpointUrl: "https://org.example/graphql/billing-api",
-      meAddress: FIONA,
-      meRoles: ["payments"] as const,
-      loading: false,
-      onBack: vi.fn(),
-      onRunCommand: vi.fn(() => Promise.resolve()),
-    };
-
-    mounted = mountReact(<SubmissionDetailView detail={routed} {...props} />);
-    act(() => {
-      button(mounted!, "Schedule external payment")?.click();
-    });
+    const mounted = mount(asFinance(routed, ["payments"]));
+    act(() => findButton(mounted, "Schedule external payment")?.click());
     const panel = () =>
-      mounted!.container.findOne(
+      mounted.container.findOne(
         (el) =>
           el.tagName === "SECTION" &&
           (el.getAttribute("aria-label") === "Schedule external payment" ||
             el.getAttribute("aria-label") === "Record external payment"),
       );
     const schedule = panel()?.textContent ?? "";
-    expect(schedule).toContain("Alice Consulting BV");
-    expect(schedule).toContain("ING Bank");
-    expect(schedule).toContain("NL91INGB0417164300");
-    expect(schedule).toContain("INGBNL2A");
-    expect(schedule).toContain("0x3333333333333333333333333333333333333333");
-    expect(schedule).toContain("Base");
-    expect(schedule).toContain("€1,210.00");
-    expect(schedule).toContain("EUR");
-    expect(schedule).toContain("31 Jan 2099");
-    expect(schedule).toContain("Not eligible before 31 Jan 2099");
+    for (const fact of [
+      "Alice Consulting BV",
+      "ING Bank",
+      "NL91INGB0417164300",
+      "INGBNL2A",
+      CLAIRE,
+      "Base",
+      "€1,210.00",
+      "EUR",
+      "31 Jan 2099",
+      "Not eligible before 31 Jan 2099",
+    ]) {
+      expect(schedule).toContain(fact);
+    }
 
     // Recording the transfer ("mark paid") repeats the same facts.
     mounted.rerender(
-      <SubmissionDetailView
-        detail={{
+      asFinance(
+        {
           ...routed,
           status: "PAYMENTSCHEDULED",
           payAfter: "2026-01-02T00:00:00.000Z",
@@ -1051,43 +727,33 @@ describe("SubmissionDetailView (07k payment problems, corrections, former member
               amount: 1210,
             },
           ],
-        }}
-        {...props}
-      />,
+        },
+        ["payments"],
+      ),
     );
-    act(() => {
-      button(mounted!, "Record external payment")?.click();
-    });
+    act(() => findButton(mounted, "Record external payment")?.click());
     const record = panel()?.textContent ?? "";
-    expect(record).toContain("Alice Consulting BV");
-    expect(record).toContain("NL91INGB0417164300");
-    expect(record).toContain("0x3333333333333333333333333333333333333333");
-    expect(record).toContain("€1,210.00");
-    expect(record).toContain("EUR");
-    expect(record).toContain("02 Jan 2026");
+    for (const fact of [
+      "Alice Consulting BV",
+      "NL91INGB0417164300",
+      CLAIRE,
+      "€1,210.00",
+      "EUR",
+      "02 Jan 2026",
+    ]) {
+      expect(record).toContain(fact);
+    }
     expect(record).not.toContain("Not eligible");
   });
 
-  it("warns before scheduling when the invoice has no bank account or wallet (ticket 20, D1)", () => {
-    mounted = mountReact(
-      <SubmissionDetailView
-        detail={{
-          ...makeDetail(),
-          status: "ACCEPTED",
-          can: ["schedulePayment"],
-        }}
-        organizationName="Powerhouse"
-        endpointUrl="https://org.example/graphql/billing-api"
-        meAddress={FIONA}
-        meRoles={["payments"]}
-        loading={false}
-        onBack={vi.fn()}
-        onRunCommand={vi.fn(() => Promise.resolve())}
-      />,
+  it("warns before scheduling when the invoice has no bank account or wallet", () => {
+    const mounted = mount(
+      asFinance(
+        { ...makeDetail(), status: "ACCEPTED", can: ["schedulePayment"] },
+        ["payments"],
+      ),
     );
-    act(() => {
-      button(mounted!, "Schedule external payment")?.click();
-    });
+    act(() => findButton(mounted, "Schedule external payment")?.click());
     expect(mounted.container.textContent).toContain(
       "No bank account or wallet on this invoice.",
     );

@@ -1,34 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { SubmissionSummary } from "../../../billing/protocol.js";
 import { submissionToBillingEntry } from "../lib/roleViewModel.js";
 import { formatMoney, groupTotalsByCurrency } from "../vocabulary.js";
 import {
   answerBillingQuestion,
   suggestedAgentPrompts,
 } from "./BillingAssistant.js";
-
-function makeSub(overrides: Partial<SubmissionSummary>): SubmissionSummary {
-  return {
-    id: "sub-1",
-    contributor: {
-      address: "0x1111111111111111111111111111111111111111",
-      name: "Alice Chen",
-    },
-    invoiceNo: "INV-101",
-    issuerName: "Alice Consulting",
-    currency: "USD",
-    total: 2500,
-    status: "ISSUED",
-    submittedAt: "2026-12-10T10:00:00.000Z",
-    updatedAt: "2026-12-10T10:00:00.000Z",
-    payAfter: null,
-    rejection: null,
-    replaces: null,
-    replacedBy: null,
-    can: [],
-    ...overrides,
-  };
-}
+import { makeSummary as makeSub } from "./test-fixtures.js";
 
 describe("vocabulary multi-currency helpers", () => {
   it("formats ISO and non-ISO crypto currencies safely without throwing", () => {
@@ -115,11 +92,13 @@ describe("suggestedAgentPrompts (D13)", () => {
     isFormerMember: false,
   };
 
-  it("offers each role only prompts about records it can see", () => {
+  it("offers a reviewer only prompts about records it can see", () => {
     const reviewer = suggestedAgentPrompts({ ...none, isReviewer: true });
     expect(reviewer).toContain("What needs review?");
     expect(reviewer.join(" ")).not.toMatch(/schedul|draft/i);
+  });
 
+  it("offers a payment operator only payment prompts", () => {
     const payments = suggestedAgentPrompts({ ...none, isPayments: true });
     expect(payments).toEqual([
       "Which invoices can I schedule?",
@@ -127,29 +106,40 @@ describe("suggestedAgentPrompts (D13)", () => {
       "Which payments have a problem?",
     ]);
     expect(payments).not.toContain("What needs review?");
+  });
 
+  it("offers a former member no draft prompts", () => {
     const former = suggestedAgentPrompts({ ...none, isFormerMember: true });
     expect(former.join(" ")).not.toMatch(/draft/i);
+  });
 
-    expect(suggestedAgentPrompts(none)).toEqual(["Show my private drafts"]);
-    expect(suggestedAgentPrompts({ ...none, isContributor: true })).toEqual([
-      "How much is outstanding?",
-      "Show my private drafts",
-      "Which payments need confirmation?",
-    ]);
-    expect(
-      suggestedAgentPrompts({ ...none, isContributor: true, isPayments: true }),
-    ).toEqual([
-      "Which invoices can I schedule?",
-      "How much is outstanding?",
-      "Show my private drafts",
-    ]);
-    expect(
-      suggestedAgentPrompts({ ...none, isReviewer: true, isPayments: true }),
-    ).toEqual([
-      "What needs review?",
-      "Which invoices were returned?",
-      "Which invoices can I schedule?",
-    ]);
+  it.each([
+    { roles: {}, prompts: ["Show my private drafts"] },
+    {
+      roles: { isContributor: true },
+      prompts: [
+        "How much is outstanding?",
+        "Show my private drafts",
+        "Which payments need confirmation?",
+      ],
+    },
+    {
+      roles: { isContributor: true, isPayments: true },
+      prompts: [
+        "Which invoices can I schedule?",
+        "How much is outstanding?",
+        "Show my private drafts",
+      ],
+    },
+    {
+      roles: { isReviewer: true, isPayments: true },
+      prompts: [
+        "What needs review?",
+        "Which invoices were returned?",
+        "Which invoices can I schedule?",
+      ],
+    },
+  ])("offers exactly $prompts for $roles", ({ roles, prompts }) => {
+    expect(suggestedAgentPrompts({ ...none, ...roles })).toEqual(prompts);
   });
 });

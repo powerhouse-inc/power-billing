@@ -7,8 +7,7 @@ import type { PHDocument } from "document-model";
 import { createInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BILLING_PROTOCOL_VERSION } from "../../billing/protocol.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BillingResult,
   Command,
@@ -17,8 +16,17 @@ import type {
   Workspace,
 } from "../../billing/protocol.js";
 import { buildSubmissionPayload } from "./lib/draftLinks.js";
-import { mountReact } from "./components/testDom.js";
 import type { FakeElement, MountedTree } from "./components/testDom.js";
+import {
+  ALICE,
+  BOB,
+  CLAIRE,
+  findButton,
+  findByLabel as findLabel,
+  makeSummary,
+  makeWorkspace,
+  mount,
+} from "./components/test-fixtures.js";
 import type * as DraftPageShellModule from "./components/DraftPageShell.js";
 import type { DraftSubmissionLink } from "./types.js";
 
@@ -210,31 +218,82 @@ function makeDriveDocument(): PHDocument {
   };
 }
 
-function makeActiveWorkspace(): Workspace {
+const makeActiveWorkspace = makeWorkspace;
+
+function summary(
+  id: string,
+  invoiceNo: string,
+  overrides?: Partial<SubmissionSummary>,
+): SubmissionSummary {
+  return makeSummary({ id, invoiceNo, total: 500, ...overrides });
+}
+
+function detailResult(row: SubmissionSummary): BillingResult<CommandOutput> {
+  const { invoice } = buildSubmissionPayload(
+    createInvoiceDocument().state.global,
+    [],
+  );
   return {
-    protocol: BILLING_PROTOCOL_VERSION,
-    driveId: "drive-org-1",
-    phase: "active",
-    me: {
-      address: "0x1111111111111111111111111111111111111111",
-      name: "Alice Chen",
-      roles: ["contributor"],
-      canBootstrap: false,
+    ok: true,
+    data: {
+      workspace: mockWorkspace()!,
+      submission: {
+        ...row,
+        documentId: "doc",
+        payments: [],
+        history: [],
+        evidence: [],
+        invoice: { ...invoice, totalPriceTaxExcl: 500, totalPriceTaxIncl: 500 },
+      },
     },
-    organization: { name: "Powerhouse", active: true },
-    directory: null,
-    mine: [],
-    review: [],
-    payments: [],
-    serverTime: "2026-12-15T20:00:00.000Z",
   };
 }
 
-describe("Billing Drive App Editor", () => {
-  let mounted: MountedTree | null = null;
+const editorElement = () => (
+  <Editor document={makeDriveDocument()}>{null}</Editor>
+);
 
+/** The Editor on the Billing drive, unmounted after the test. */
+const mountEditor = () => mount(editorElement());
+
+const findByLabel = (tree: MountedTree, label: string) =>
+  findLabel(tree, label);
+
+/** Opens an invoice row from a list, letting the detail request settle. */
+async function openInvoice(tree: MountedTree, label: string) {
+  await act(async () => {
+    findByLabel(tree, label)?.click();
+    await Promise.resolve();
+  });
+}
+
+function activeElement(tree: MountedTree) {
+  return (tree.container.ownerDocument as unknown as { activeElement: unknown })
+    .activeElement;
+}
+
+function pressEscape(target: FakeElement) {
+  const EventCtor = (
+    globalThis as unknown as {
+      Event: new (
+        type: string,
+        init: { bubbles: boolean; cancelable: boolean },
+      ) => { key?: string };
+    }
+  ).Event;
+  const event = new EventCtor("keydown", { bubbles: true, cancelable: true });
+  event.key = "Escape";
+  act(() => {
+    target.dispatchEvent(
+      event as unknown as Parameters<FakeElement["dispatchEvent"]>[0],
+    );
+  });
+}
+
+describe("Billing Drive App Editor", () => {
   beforeEach(() => {
     mockSelectedNode.mockReset();
+    mockSelectedNode.mockReturnValue(undefined);
     mockSetSelectedNode.mockReset();
     mockCloseNode.mockReset();
     mockRunCommand.mockReset();
@@ -250,16 +309,8 @@ describe("Billing Drive App Editor", () => {
     draftShellMounts.length = 0;
   });
 
-  afterEach(() => {
-    mounted?.unmount();
-    mounted = null;
-  });
-
   it("renders Billing's own views inside the Billing shell when children is null", () => {
-    mockSelectedNode.mockReturnValue(undefined);
-    const html = renderToStaticMarkup(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
+    const html = renderToStaticMarkup(editorElement());
 
     expect(html).toContain('class="billing"');
     expect(html).toContain("bl-shell");
@@ -269,7 +320,6 @@ describe("Billing Drive App Editor", () => {
   });
 
   it("opens a new, unconfigured drive straight on the setup flow, not Settings", () => {
-    mockSelectedNode.mockReturnValue(undefined);
     const unconfigured = (canBootstrap: boolean): Workspace => ({
       ...makeActiveWorkspace(),
       phase: "unconfigured",
@@ -278,17 +328,13 @@ describe("Billing Drive App Editor", () => {
     });
 
     mockWorkspace.mockReturnValue(unconfigured(true));
-    const operator = renderToStaticMarkup(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
+    const operator = renderToStaticMarkup(editorElement());
     expect(operator).toContain("Set up Billing · 1 of 3");
     expect(operator).toContain('aria-label="Set up"');
     expect(operator).not.toContain("Not configured");
 
     mockWorkspace.mockReturnValue(unconfigured(false));
-    const guest = renderToStaticMarkup(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
+    const guest = renderToStaticMarkup(editorElement());
     expect(guest).toContain("New invoice");
     expect(guest).not.toContain('aria-label="Set up"');
   });
@@ -303,27 +349,17 @@ describe("Billing Drive App Editor", () => {
       }
       if (mode === "pending-setup") workspace.phase = "setup";
       mockWorkspace.mockReturnValue(mode === "local" ? null : workspace);
-      mounted = mountReact(
-        <Editor document={makeDriveDocument()}>{null}</Editor>,
-      );
-      const root = mounted.container;
-      expect(
-        root.findOne((el) => el.getAttribute("aria-label") === "Drafts"),
-      ).not.toBeNull();
+      const tree = mountEditor();
+      const root = tree.container;
+      expect(findByLabel(tree, "Drafts")).not.toBeNull();
       expect(root.textContent).toContain("New invoice");
       expect(
         root.findOne((el) => el.getAttribute("role") === "alert"),
       ).toBeNull();
       for (const name of ["My invoices", "Review", "Payments", "Set up"]) {
-        expect(
-          root.findOne((el) => el.getAttribute("aria-label") === name),
-        ).toBeNull();
+        expect(findByLabel(tree, name)).toBeNull();
       }
-      act(() =>
-        root
-          .findOne((el) => el.getAttribute("aria-label") === "Settings")
-          ?.click(),
-      );
+      act(() => findByLabel(tree, "Settings")?.click());
       expect(root.textContent).toContain("Device-only storage settings");
       expect(root.textContent).not.toContain("People and access");
       expect(root.textContent).not.toContain("Organization");
@@ -352,181 +388,110 @@ describe("Billing Drive App Editor", () => {
     expect(html).not.toContain("<style");
   });
 
-  it("renders the narrow former-member view with only their own submitted invoices, excluding foreign rows, queues, and drafts (ADR 0008, M5)", () => {
-    mockSelectedNode.mockReturnValue(undefined);
-    const privateDraft = createInvoiceDocument({
-      global: { invoiceNo: "INV-PRIVATE-DRAFT", currency: "USD" },
-    });
-    mockDrafts.mockReturnValue([privateDraft]);
-
-    const foreignSub: SubmissionSummary = {
-      id: "sub-foreign-1",
-      contributor: {
-        address: "0x2222222222222222222222222222222222222222",
-        name: "Bob Other",
-      },
-      invoiceNo: "INV-FOREIGN-99",
-      issuerName: "Bob Co",
-      currency: "USD",
+  it("renders the narrow former-member view with only their own submitted invoices, excluding foreign rows, queues, and drafts (ADR 0008)", () => {
+    mockDrafts.mockReturnValue([
+      createInvoiceDocument({
+        global: { invoiceNo: "INV-PRIVATE-DRAFT", currency: "USD" },
+      }),
+    ]);
+    const foreign = summary("sub-foreign-1", "INV-FOREIGN-99", {
+      contributor: { address: BOB, name: "Bob Other" },
       total: 4200,
-      status: "ISSUED",
-      submittedAt: "2026-12-11T10:00:00.000Z",
-      updatedAt: "2026-12-12T10:00:00.000Z",
-      payAfter: null,
-      rejection: null,
-      replaces: null,
-      replacedBy: null,
       can: ["accept"],
-    };
-
+    });
     mockWorkspace.mockReturnValue({
-      protocol: BILLING_PROTOCOL_VERSION,
-      driveId: "drive-org-1",
-      phase: "active",
+      ...makeActiveWorkspace(),
       me: {
-        address: "0x1111111111111111111111111111111111111111",
+        address: ALICE,
         name: null,
         roles: [],
         canBootstrap: false,
         former: true,
       },
       organization: null,
-      directory: null,
       mine: [
-        {
-          id: "sub-former-1",
-          contributor: {
-            address: "0x1111111111111111111111111111111111111111",
-            name: "Alice Chen (former member)",
-          },
-          invoiceNo: "INV-FORMER-1",
-          issuerName: "Alice Consulting",
-          currency: "USD",
+        summary("sub-former-1", "INV-FORMER-1", {
+          contributor: { address: ALICE, name: "Alice Chen (former member)" },
           total: 900,
           status: "PAYMENTSENT",
-          submittedAt: "2026-12-10T10:00:00.000Z",
-          updatedAt: "2026-12-12T10:00:00.000Z",
-          payAfter: null,
-          rejection: null,
-          replaces: null,
-          replacedBy: null,
           can: ["confirmReceipt"],
           problemActions: ["reportPaymentIssue"],
-        },
-        foreignSub,
+        }),
+        foreign,
       ],
-      review: [{ ...foreignSub, id: "sub-rev-1", invoiceNo: "INV-REVIEW-Q" }],
-      decided: [{ ...foreignSub, id: "sub-dec-1", invoiceNo: "INV-DECIDED-Q" }],
-      payments: [{ ...foreignSub, id: "sub-pay-1", invoiceNo: "INV-PAY-Q" }],
+      review: [{ ...foreign, id: "sub-rev-1", invoiceNo: "INV-REVIEW-Q" }],
+      decided: [{ ...foreign, id: "sub-dec-1", invoiceNo: "INV-DECIDED-Q" }],
+      payments: [{ ...foreign, id: "sub-pay-1", invoiceNo: "INV-PAY-Q" }],
       closedPayments: [
         {
-          ...foreignSub,
+          ...foreign,
           id: "sub-cls-1",
           invoiceNo: "INV-CLOSED-Q",
           status: "PAYMENTCLOSED",
         },
       ],
-      serverTime: "2026-12-16T01:00:00.000Z",
     });
 
-    const html = renderToStaticMarkup(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
+    const html = renderToStaticMarkup(editorElement());
 
     expect(html).toContain("Former member");
     expect(html).toContain("You are a former member of this organization");
     expect(html).toContain("INV-FORMER-1");
-    expect(html).not.toContain("INV-FOREIGN-99");
-    expect(html).not.toContain("INV-PRIVATE-DRAFT");
-    expect(html).not.toContain("INV-REVIEW-Q");
-    expect(html).not.toContain("INV-DECIDED-Q");
-    expect(html).not.toContain("INV-PAY-Q");
-    expect(html).not.toContain("INV-CLOSED-Q");
-    expect(html).not.toContain("New invoice");
-    expect(html).not.toContain('aria-label="Drafts"');
-    expect(html).not.toContain('aria-label="Review"');
-    expect(html).not.toContain('aria-label="Payments"');
+    for (const hidden of [
+      "INV-FOREIGN-99",
+      "INV-PRIVATE-DRAFT",
+      "INV-REVIEW-Q",
+      "INV-DECIDED-Q",
+      "INV-PAY-Q",
+      "INV-CLOSED-Q",
+      "New invoice",
+      'aria-label="Drafts"',
+      'aria-label="Review"',
+      'aria-label="Payments"',
+    ]) {
+      expect(html).not.toContain(hidden);
+    }
   });
 
-  it("reopens the linked private draft to correct a returned invoice, listing it once (ADR 0007 §2, C5, ticket 21)", async () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("reopens the linked private draft to correct a returned invoice, listing it once (ADR 0007 §2)", async () => {
     const draft = createInvoiceDocument({
       global: { invoiceNo: "INV-RET", currency: "USD" },
     });
-    const returned: SubmissionSummary = {
-      id: "sub-ret",
-      contributor: {
-        address: "0x1111111111111111111111111111111111111111",
-        name: "Alice Chen",
-      },
-      invoiceNo: "INV-RET",
-      issuerName: "Alice Co",
-      currency: "USD",
-      total: 500,
+    const returned = summary("sub-ret", "INV-RET", {
       status: "REJECTED",
-      submittedAt: "2026-12-10T10:00:00.000Z",
-      updatedAt: "2026-12-11T10:00:00.000Z",
-      payAfter: null,
       rejection: { reason: "Fix the hours", final: false },
-      replaces: null,
-      replacedBy: null,
-      can: [],
-    };
+    });
     mockWorkspace.mockReturnValue({
       ...makeActiveWorkspace(),
       mine: [returned],
     });
     mockDrafts.mockReturnValue([draft]);
-    const links: ReadonlyMap<string, DraftSubmissionLink> = new Map([
-      [
-        draft.header.id,
-        {
-          draftId: draft.header.id,
-          submissionId: "sub-ret",
-          submissionKey: "k",
-          submittedAt: "2026-12-10T10:00:00.000Z",
-          revision: 1,
-        },
-      ],
-    ]);
-    mockLinks.mockReturnValue(links);
-    const { invoice } = buildSubmissionPayload(draft.state.global, []);
-    mockRunCommand.mockResolvedValue({
-      ok: true,
-      data: {
-        workspace: mockWorkspace()!,
-        submission: {
-          ...returned,
-          documentId: "doc",
-          payments: [],
-          history: [],
-          evidence: [],
-          invoice: {
-            ...invoice,
-            totalPriceTaxExcl: 500,
-            totalPriceTaxIncl: 500,
+    mockLinks.mockReturnValue(
+      new Map([
+        [
+          draft.header.id,
+          {
+            draftId: draft.header.id,
+            submissionId: "sub-ret",
+            submissionKey: "k",
+            submittedAt: "2026-12-10T10:00:00.000Z",
+            revision: 1,
           },
-        },
-      },
-    });
+        ],
+      ]),
+    );
+    mockRunCommand.mockResolvedValue(detailResult(returned));
 
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    const rows = mounted.container.findAll(
-      (el) => el.tagName === "BUTTON" && el.textContent.includes("INV-RET"),
-    );
+    const tree = mountEditor();
     // One row: the submission, not a second "Draft" row.
-    expect(rows).toHaveLength(1);
+    expect(
+      tree.container.findAll(
+        (el) => el.tagName === "BUTTON" && el.textContent.includes("INV-RET"),
+      ),
+    ).toHaveLength(1);
 
-    await act(async () => {
-      rows[0]?.click();
-      await Promise.resolve();
-    });
-    const correct = mounted.container.findOne(
-      (el) =>
-        el.tagName === "BUTTON" && el.textContent === "Open draft to correct",
-    );
+    await openInvoice(tree, "Open INV-RET");
+    const correct = findButton(tree, "Open draft to correct", true);
     expect(correct).not.toBeNull();
     await act(async () => {
       correct?.click();
@@ -534,43 +499,28 @@ describe("Billing Drive App Editor", () => {
     });
 
     expect(mockCreateDraft).not.toHaveBeenCalled();
-    const text = mounted.container.textContent;
+    const text = tree.container.textContent;
     expect(text).toContain("Private draft editor");
     expect(text).toContain("returned by Rita Reviewer");
     expect(text).toContain("Fix the hours");
   });
 
-  it("shows a neutral 'not available to you' screen on FORBIDDEN getSubmission and preserves Decided by you tab on Back (H1, M4)", async () => {
-    mockSelectedNode.mockReturnValue(undefined);
-    const decidedSummary: SubmissionSummary = {
-      id: "sub-dec-1",
-      contributor: {
-        address: "0x2222222222222222222222222222222222222222",
-        name: "Bob",
-      },
-      invoiceNo: "INV-DEC-1",
-      issuerName: "Bob Co",
-      currency: "USD",
-      total: 500,
+  it("shows a neutral 'not available to you' screen on FORBIDDEN getSubmission, keeps Decided by you on Back, and drops an open detail when workspace access is lost", async () => {
+    const decided = summary("sub-dec-1", "INV-DEC-1", {
+      contributor: { address: BOB, name: "Bob" },
       status: "REJECTED",
-      submittedAt: "2026-12-10T10:00:00.000Z",
-      updatedAt: "2026-12-11T10:00:00.000Z",
-      payAfter: null,
       rejection: { reason: "Needs receipt", final: false },
-      replaces: null,
       replacedBy: "sub-v2-unreadable",
-      can: [],
-    };
+    });
     mockWorkspace.mockReturnValue({
       ...makeActiveWorkspace(),
       me: {
-        address: "0x1111111111111111111111111111111111111111",
+        address: ALICE,
         name: "Alice Reviewer",
         roles: ["reviewer"],
         canBootstrap: false,
       },
-      review: [],
-      decided: [decidedSummary],
+      decided: [decided],
     });
     mockRunCommand.mockResolvedValue({
       ok: false,
@@ -579,231 +529,85 @@ describe("Billing Drive App Editor", () => {
         message: "You do not have access to this submission.",
       },
     });
+    const tree = mountEditor();
 
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-
-    // Switch to Decided by you
-    const decidedTab = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent === "Decided by you",
-    );
+    const decidedTab = findButton(tree, "Decided by you", true);
     expect(decidedTab).not.toBeNull();
-    act(() => {
-      decidedTab?.click();
-    });
-    expect(mounted.container.textContent).toContain("INV-DEC-1");
+    act(() => decidedTab?.click());
+    expect(tree.container.textContent).toContain("INV-DEC-1");
 
-    // Open the decided submission -> server refuses with FORBIDDEN
-    const openBtn = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent.includes("INV-DEC-1"),
-    );
-    await act(async () => {
-      openBtn?.click();
-      await Promise.resolve();
-    });
-
-    // H1: Neutral refusal screen (not red error alert)
-    expect(mounted.container.textContent).toContain(
+    await openInvoice(tree, "Open INV-DEC-1");
+    // The refusal is neutral, not a red error alert.
+    expect(tree.container.textContent).toContain(
       "This invoice is not available to you.",
     );
-    const redCallout = mounted.container.findOne(
-      (el) => el.getAttribute("data-tone") === "red",
-    );
-    expect(redCallout).toBeNull();
+    expect(
+      tree.container.findOne((el) => el.getAttribute("data-tone") === "red"),
+    ).toBeNull();
 
-    // M4: Click Back to list -> returns directly to Decided by you tab
-    const backBtn = mounted.container.findOne(
-      (el) =>
-        el.tagName === "BUTTON" && el.textContent.includes("Back to list"),
-    );
-    act(() => {
-      backBtn?.click();
-    });
-    const activeDecidedTab = mounted.container.findOne(
-      (el) =>
-        el.tagName === "BUTTON" &&
-        el.textContent === "Decided by you" &&
-        el.getAttribute("aria-pressed") === "true",
-    );
-    expect(activeDecidedTab).not.toBeNull();
-    expect(mounted.container.textContent).toContain("INV-DEC-1");
+    // Back to list returns directly to the Decided by you tab.
+    act(() => findButton(tree, "Back to list")?.click());
+    expect(
+      tree.container.findOne(
+        (el) =>
+          el.tagName === "BUTTON" &&
+          el.textContent === "Decided by you" &&
+          el.getAttribute("aria-pressed") === "true",
+      ),
+    ).not.toBeNull();
+    expect(tree.container.textContent).toContain("INV-DEC-1");
 
     // A detail already on screen must disappear on loss of workspace access.
-    const { invoice } = buildSubmissionPayload(
-      createInvoiceDocument().state.global,
-      [],
-    );
-    mockRunCommand.mockResolvedValue({
-      ok: true,
-      data: {
-        workspace: mockWorkspace()!,
-        submission: {
-          ...decidedSummary,
-          documentId: "doc",
-          payments: [],
-          history: [],
-          evidence: [],
-          invoice: {
-            ...invoice,
-            totalPriceTaxExcl: 500,
-            totalPriceTaxIncl: 500,
-          },
-        },
-      },
-    });
-    await act(async () => {
-      mounted!.container
-        .findOne(
-          (el) =>
-            el.tagName === "BUTTON" && el.textContent.includes("INV-DEC-1"),
-        )
-        ?.click();
-      await Promise.resolve();
-    });
-    expect(mounted.container.textContent).toContain(
-      "Published invoice details",
-    );
+    mockRunCommand.mockResolvedValue(detailResult(decided));
+    await openInvoice(tree, "Open INV-DEC-1");
+    expect(tree.container.textContent).toContain("Published invoice details");
     mockWorkspace.mockReturnValue(null);
-    mounted.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
-    expect(mounted.container.textContent).not.toContain(
+    tree.rerender(editorElement());
+    expect(tree.container.textContent).not.toContain(
       "Published invoice details",
     );
-    expect(mounted.container.textContent).not.toContain("INV-DEC-1");
+    expect(tree.container.textContent).not.toContain("INV-DEC-1");
   });
 
-  function summary(
-    id: string,
-    invoiceNo: string,
-    overrides?: Partial<SubmissionSummary>,
-  ): SubmissionSummary {
-    return {
-      id,
-      contributor: {
-        address: "0x1111111111111111111111111111111111111111",
-        name: "Alice Chen",
-      },
-      invoiceNo,
-      issuerName: "Alice Co",
-      currency: "USD",
-      total: 500,
-      status: "ISSUED",
-      submittedAt: "2026-12-10T10:00:00.000Z",
-      updatedAt: "2026-12-11T10:00:00.000Z",
-      payAfter: null,
-      rejection: null,
-      replaces: null,
-      replacedBy: null,
-      can: [],
-      ...overrides,
-    };
-  }
-
-  function detailResult(row: SubmissionSummary): BillingResult<CommandOutput> {
-    const { invoice } = buildSubmissionPayload(
-      createInvoiceDocument().state.global,
-      [],
-    );
-    return {
-      ok: true,
-      data: {
-        workspace: mockWorkspace()!,
-        submission: {
-          ...row,
-          documentId: "doc",
-          payments: [],
-          history: [],
-          evidence: [],
-          invoice: {
-            ...invoice,
-            totalPriceTaxExcl: 500,
-            totalPriceTaxIncl: 500,
-          },
-        },
-      },
-    };
-  }
-
-  function findByLabel(label: string) {
-    return mounted!.container.findOne(
-      (el) => el.getAttribute("aria-label") === label,
-    );
-  }
-
-  function activeElement() {
-    return (
-      mounted!.container.ownerDocument as unknown as { activeElement: unknown }
-    ).activeElement;
-  }
-
-  function pressEscape(target: FakeElement) {
-    const EventCtor = (
-      globalThis as unknown as {
-        Event: new (
-          type: string,
-          init: { bubbles: boolean; cancelable: boolean },
-        ) => { key?: string };
-      }
-    ).Event;
-    const event = new EventCtor("keydown", { bubbles: true, cancelable: true });
-    event.key = "Escape";
-    act(() => {
-      target.dispatchEvent(
-        event as unknown as Parameters<FakeElement["dispatchEvent"]>[0],
-      );
-    });
-  }
-
-  it("keeps the page, tab and open invoice in the URL: Back closes the invoice, and a deep link or reload reopens it (C10)", async () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("keeps the page, tab and open invoice in the URL: Back closes the invoice, and a deep link or reload reopens it", async () => {
     const row = summary("sub-1", "INV-URL-1");
     mockWorkspace.mockReturnValue({ ...makeActiveWorkspace(), mine: [row] });
     mockRunCommand.mockResolvedValue(detailResult(row));
 
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    await act(async () => {
-      findByLabel("Open INV-URL-1")?.click();
-      await Promise.resolve();
-    });
+    const tree = mountEditor();
+    await openInvoice(tree, "Open INV-URL-1");
     expect(routeStore.params).toEqual({
       page: "my-invoices",
       invoice: "sub-1",
     });
-    expect(mounted.container.textContent).toContain(
-      "Published invoice details",
-    );
+    expect(tree.container.textContent).toContain("Published invoice details");
 
     // Browser Back: the register returns.
     act(() => routeStore.back());
-    expect(mounted.container.textContent).not.toContain(
+    expect(tree.container.textContent).not.toContain(
       "Published invoice details",
     );
-    expect(findByLabel("Open INV-URL-1")).not.toBeNull();
+    expect(findByLabel(tree, "Open INV-URL-1")).not.toBeNull();
 
     // Forward / reload / deep link: the same invoice opens from the URL.
-    mounted.unmount();
-    mounted = null;
+    tree.unmount();
     mockRunCommand.mockClear();
     routeStore.reset({ page: "my-invoices", invoice: "sub-1" });
+    let reloaded!: MountedTree;
     await act(async () => {
-      mounted = mountReact(
-        <Editor document={makeDriveDocument()}>{null}</Editor>,
-      );
+      reloaded = mountEditor();
       await Promise.resolve();
     });
     expect(mockRunCommand).toHaveBeenCalledWith({
       type: "getSubmission",
       submissionId: "sub-1",
     });
-    expect(mounted!.container.textContent).toContain(
+    expect(reloaded.container.textContent).toContain(
       "Published invoice details",
     );
   });
 
-  it("keeps the Settings section and People/Policies tab across reload and writes tab changes to the URL (15b)", () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("keeps the Settings section and People/Policies tab across reload and writes tab changes to the URL", () => {
     const base = makeActiveWorkspace();
     mockWorkspace.mockReturnValue({
       ...base,
@@ -818,11 +622,7 @@ describe("Billing Drive App Editor", () => {
             name: "Alice Chen",
             roles: ["admin", "contributor"],
           },
-          {
-            address: "0x3333333333333333333333333333333333333333",
-            name: "Claire Admin",
-            roles: ["admin"],
-          },
+          { address: CLAIRE, name: "Claire Admin", roles: ["admin"] },
         ],
       },
       policies: {
@@ -837,96 +637,66 @@ describe("Billing Drive App Editor", () => {
         "requestPolicyOff",
       ],
     });
+    const separation =
+      "Payment must be made by someone other than the approver";
     routeStore.reset({ page: "settings", tab: "policies" });
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
+    const tree = mountEditor();
     // A deep link or reload lands on Settings > People and access > Policies.
-    expect(mounted.container.textContent).toContain(
-      "Payment must be made by someone other than the approver",
-    );
-    expect(mounted.container.textContent).not.toContain("Members ·");
+    expect(tree.container.textContent).toContain(separation);
+    expect(tree.container.textContent).not.toContain("Members ·");
 
     const click = (label: string) =>
-      act(() =>
-        mounted!.container
-          .findOne((el) => el.tagName === "BUTTON" && el.textContent === label)
-          ?.click(),
-      );
-
+      act(() => findButton(tree, label, true)?.click());
     click("Organization");
     expect(routeStore.params).toEqual({
       page: "settings",
       tab: "organization",
     });
-
     click("People and access");
     expect(routeStore.params).toEqual({ page: "settings", tab: "people" });
-
     click("Policies");
     expect(routeStore.params).toEqual({ page: "settings", tab: "policies" });
 
     // Reload: a fresh editor mounts with Policies still open.
-    mounted.unmount();
-    mounted = null;
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    expect(mounted.container.textContent).toContain(
-      "Payment must be made by someone other than the approver",
-    );
-    expect(mounted.container.textContent).not.toContain("Members ·");
+    tree.unmount();
+    const reloaded = mountEditor();
+    expect(reloaded.container.textContent).toContain(separation);
+    expect(reloaded.container.textContent).not.toContain("Members ·");
   });
 
-  it("opens a finance tab from a deep link and writes tab changes to the URL (C10)", () => {
-    mockSelectedNode.mockReturnValue(undefined);
-    const decided = summary("sub-d", "INV-DECIDED-URL", {
-      status: "ACCEPTED",
-    });
+  it("opens a finance tab from a deep link and writes tab changes to the URL", () => {
     mockWorkspace.mockReturnValue({
       ...makeActiveWorkspace(),
       me: { ...makeActiveWorkspace().me, roles: ["reviewer"] },
-      review: [],
-      decided: [decided],
+      decided: [summary("sub-d", "INV-DECIDED-URL", { status: "ACCEPTED" })],
     });
     routeStore.reset({ page: "review", tab: "decided" });
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    const decidedTab = mounted.container.findOne(
-      (el) => el.tagName === "BUTTON" && el.textContent === "Decided by you",
-    );
-    expect(decidedTab?.getAttribute("aria-pressed")).toBe("true");
-    expect(mounted.container.textContent).toContain("INV-DECIDED-URL");
+    const tree = mountEditor();
+    expect(
+      findButton(tree, "Decided by you", true)?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(tree.container.textContent).toContain("INV-DECIDED-URL");
 
-    act(() =>
-      mounted!.container
-        .findOne(
-          (el) =>
-            el.tagName === "BUTTON" && el.textContent === "Waiting for review",
-        )
-        ?.click(),
-    );
+    act(() => findButton(tree, "Waiting for review", true)?.click());
     expect(routeStore.params).toEqual({ page: "review" });
     // A tab change replaces the history entry instead of adding one.
     expect(routeStore.entries).toHaveLength(1);
   });
 
-  it("returns from an open drive document to the Billing page with the page in the URL (C10)", () => {
+  it("returns from an open drive document to the Billing page with the page in the URL", () => {
     mockSelectedNode.mockReturnValue({ id: "doc-9", name: "Note" });
-    mounted = mountReact(
+    const tree = mount(
       <Editor document={makeDriveDocument()}>
         <div>Document Editor Body</div>
       </Editor>,
     );
-    act(() => findByLabel("Drafts")?.click());
+    act(() => findByLabel(tree, "Drafts")?.click());
     expect(mockSetSelectedNode).toHaveBeenCalledWith(undefined, {
       search: { page: "drafts" },
     });
   });
 
-  it("starts each page with its own default status filter and sort (D6)", () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("starts each page with its own default status filter and sort", () => {
     mockWorkspace.mockReturnValue({
       ...makeActiveWorkspace(),
       me: { ...makeActiveWorkspace().me, roles: ["reviewer", "payments"] },
@@ -939,11 +709,9 @@ describe("Billing Drive App Editor", () => {
         summary("p2", "INV-P2", { status: "PAYMENTSCHEDULED", total: 100 }),
       ],
     });
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
+    const tree = mountEditor();
     const rows = () =>
-      mounted!.container
+      tree.container
         .findAll(
           (el) =>
             el.tagName === "BUTTON" &&
@@ -951,23 +719,24 @@ describe("Billing Drive App Editor", () => {
         )
         .map((el) => el.getAttribute("aria-label"));
     expect(rows()).toEqual(["Open INV-R1", "Open INV-R2"]);
-    act(() => findByLabel("Sort invoices")?.setInputValue("Lowest amount"));
+    act(() =>
+      findByLabel(tree, "Sort invoices")?.setInputValue("Lowest amount"),
+    );
     expect(rows()).toEqual(["Open INV-R2", "Open INV-R1"]);
 
     // Payments opens in queue order, not the sort chosen on Review.
-    act(() => findByLabel("Payments")?.click());
+    act(() => findByLabel(tree, "Payments")?.click());
     expect(rows()).toEqual(["Open INV-P1", "Open INV-P2"]);
-    act(() => findByLabel("Filter by status")?.setInputValue("ACCEPTED"));
+    act(() => findByLabel(tree, "Filter by status")?.setInputValue("ACCEPTED"));
     expect(rows()).toEqual(["Open INV-P1"]);
 
     // Leaving and coming back clears the status filter.
-    act(() => findByLabel("Review")?.click());
-    act(() => findByLabel("Payments")?.click());
+    act(() => findByLabel(tree, "Review")?.click());
+    act(() => findByLabel(tree, "Payments")?.click());
     expect(rows()).toEqual(["Open INV-P1", "Open INV-P2"]);
   });
 
-  it("mounts a fresh draft page for each draft, so switching drafts never mixes state (D10)", () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("mounts a fresh draft page for each draft, so switching drafts never mixes state", () => {
     const a = createInvoiceDocument({
       global: { invoiceNo: "INV-A", currency: "USD" },
     });
@@ -976,83 +745,58 @@ describe("Billing Drive App Editor", () => {
     });
     mockDrafts.mockReturnValue([a, b]);
     routeStore.reset({ page: "drafts", draft: a.header.id });
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
+    mountEditor();
     act(() => routeStore.go({ page: "drafts", draft: b.header.id }));
     expect(draftShellMounts).toEqual([a.header.id, b.header.id]);
   });
 
-  it("closes a read-only invoice with Escape and with Back to list, returning focus to its row (A10)", async () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("closes a read-only invoice with Escape and with Back to list, returning focus to its row", async () => {
     const row = summary("sub-esc", "INV-ESC");
     mockWorkspace.mockReturnValue({
       ...makeActiveWorkspace(),
       mine: [row, summary("sub-other", "INV-OTHER")],
     });
     mockRunCommand.mockResolvedValue(detailResult(row));
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    await act(async () => {
-      findByLabel("Open INV-ESC")?.click();
-      await Promise.resolve();
-    });
-    const detail = mounted.container.findOne(
+    const tree = mountEditor();
+    await openInvoice(tree, "Open INV-ESC");
+    const detail = tree.container.findOne(
       (el) => el.getAttribute("data-testid") === "submission-detail",
     );
     expect(detail).not.toBeNull();
     pressEscape(detail!);
-    expect(mounted.container.textContent).not.toContain(
+    expect(tree.container.textContent).not.toContain(
       "Published invoice details",
     );
-    expect(activeElement()).toBe(findByLabel("Open INV-ESC"));
+    expect(activeElement(tree)).toBe(findByLabel(tree, "Open INV-ESC"));
 
     // Browser Back after opening again: focus returns to the row as well.
-    await act(async () => {
-      findByLabel("Open INV-ESC")?.click();
-      await Promise.resolve();
-    });
+    await openInvoice(tree, "Open INV-ESC");
     act(() => routeStore.back());
-    expect(activeElement()).toBe(findByLabel("Open INV-ESC"));
+    expect(activeElement(tree)).toBe(findByLabel(tree, "Open INV-ESC"));
   });
 
-  it("ignores Escape typed into a field of the open invoice (A10)", async () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("ignores Escape typed into a field of the open invoice", async () => {
     const row = summary("sub-typing", "INV-TYPING");
     mockWorkspace.mockReturnValue({ ...makeActiveWorkspace(), mine: [row] });
     mockRunCommand.mockResolvedValue(detailResult(row));
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    await act(async () => {
-      findByLabel("Open INV-TYPING")?.click();
-      await Promise.resolve();
-    });
-    const detail = mounted.container.findOne(
+    const tree = mountEditor();
+    await openInvoice(tree, "Open INV-TYPING");
+    const detail = tree.container.findOne(
       (el) => el.getAttribute("data-testid") === "submission-detail",
     )!;
-    const input = mounted.container.ownerDocument!.createElement("input");
+    const input = tree.container.ownerDocument!.createElement("input");
     detail.appendChild(input);
     pressEscape(input);
-    expect(mounted.container.textContent).toContain(
-      "Published invoice details",
-    );
+    expect(tree.container.textContent).toContain("Published invoice details");
   });
 
-  it("fetches the open invoice again when its updatedAt changes in the workspace (A9)", async () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("fetches the open invoice again when its updatedAt changes in the workspace", async () => {
     const row = summary("sub-live", "INV-LIVE", { status: "ACCEPTED" });
     mockWorkspace.mockReturnValue({ ...makeActiveWorkspace(), mine: [row] });
     mockRunCommand.mockResolvedValue(detailResult(row));
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    await act(async () => {
-      findByLabel("Open INV-LIVE")?.click();
-      await Promise.resolve();
-    });
-    expect(mounted.container.textContent).toContain("Status ACCEPTED");
+    const tree = mountEditor();
+    await openInvoice(tree, "Open INV-LIVE");
+    expect(tree.container.textContent).toContain("Status ACCEPTED");
     expect(mockRunCommand).toHaveBeenCalledTimes(1);
 
     // A background refresh: same rows, but this invoice changed.
@@ -1064,11 +808,11 @@ describe("Billing Drive App Editor", () => {
     mockWorkspace.mockReturnValue({ ...makeActiveWorkspace(), mine: [paid] });
     mockRunCommand.mockResolvedValue(detailResult(paid));
     await act(async () => {
-      mounted!.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
+      tree.rerender(editorElement());
       await Promise.resolve();
     });
     expect(mockRunCommand).toHaveBeenCalledTimes(2);
-    expect(mounted.container.textContent).toContain("Status PAYMENTSCHEDULED");
+    expect(tree.container.textContent).toContain("Status PAYMENTSCHEDULED");
 
     // A refresh with no change to this invoice does not fetch it again.
     await act(async () => {
@@ -1076,183 +820,137 @@ describe("Billing Drive App Editor", () => {
         ...makeActiveWorkspace(),
         mine: [paid],
       });
-      mounted!.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
+      tree.rerender(editorElement());
       await Promise.resolve();
     });
     expect(mockRunCommand).toHaveBeenCalledTimes(2);
   });
 
-  it("shows the sign-in prompt on every view, including Settings and an open invoice (B4)", async () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("shows the sign-in prompt on every view, including Settings and an open invoice", async () => {
     const row = summary("sub-b4", "INV-B4");
     mockWorkspace.mockReturnValue({ ...makeActiveWorkspace(), mine: [row] });
     mockRunCommand.mockResolvedValue(detailResult(row));
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    await act(async () => {
-      findByLabel("Open INV-B4")?.click();
-      await Promise.resolve();
-    });
+    const tree = mountEditor();
+    await openInvoice(tree, "Open INV-B4");
     mockBillingError.mockReturnValue({
       code: "UNAUTHENTICATED",
       message: "Your Renown session expired.",
     });
     mockWorkspace.mockReturnValue(null);
-    mounted.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
-    const signIn = () =>
-      mounted!.container.findOne(
-        (el) =>
-          el.tagName === "BUTTON" && el.textContent === "Sign in with Renown",
-      );
+    tree.rerender(editorElement());
+    const signIn = () => findButton(tree, "Sign in with Renown", true);
     expect(signIn()).not.toBeNull();
-    expect(mounted.container.textContent).toContain(
+    expect(tree.container.textContent).toContain(
       "Your Renown session expired.",
     );
 
-    act(() => findByLabel("Settings")?.click());
-    expect(mounted.container.textContent).toContain(
+    act(() => findByLabel(tree, "Settings")?.click());
+    expect(tree.container.textContent).toContain(
       "Device-only storage settings",
     );
     expect(signIn()).not.toBeNull();
-    // The top bar says so too (D7).
-    expect(mounted.container.textContent).toContain("Signed out");
+    // The top bar says so too.
+    expect(tree.container.textContent).toContain("Signed out");
   });
 
-  it("keeps cached data on Settings when Billing is unavailable, with the last refresh time (B4, D7)", () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("keeps cached data on Settings when Billing is unavailable, with the last refresh time", () => {
     mockBillingError.mockReturnValue({
       code: "UNAVAILABLE",
       message: "Billing could not be reached.",
     });
     routeStore.reset({ page: "settings" });
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    const text = mounted.container.textContent;
+    const tree = mountEditor();
+    const text = tree.container.textContent;
     expect(text).toContain("Showing cached data from");
     expect(text).toContain("Retry");
-    const sync = mounted.container.findOne((el) => el.className === "ba-sync");
+    const sync = tree.container.findOne((el) => el.className === "ba-sync");
     expect(sync?.getAttribute("data-tone")).toBe("warn");
     expect(sync?.textContent).toContain("Offline");
   });
 
-  it("tells the administrator to add the team after setup step 1, on the screen they land on (D12)", async () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  describe("after assigning the first administrator (setup step 1)", () => {
     const me = makeActiveWorkspace().me;
-    mockWorkspace.mockReturnValue({
-      ...makeActiveWorkspace(),
-      phase: "unconfigured",
-      me: { ...me, roles: [], canBootstrap: true },
-      organization: null,
-    });
-    mockRunCommand.mockResolvedValue({
-      ok: true,
-      data: { workspace: mockWorkspace()! },
-    });
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    act(() =>
-      mounted!.container
-        .findOne((el) => el.getAttribute("placeholder") === "e.g. Powerhouse")
-        ?.setInputValue("Powerhouse"),
-    );
-    await act(async () => {
-      mounted!.container
-        .findOne(
-          (el) =>
-            el.tagName === "BUTTON" &&
-            el.textContent.includes("Assign administrator"),
-        )
-        ?.click();
-      for (let i = 0; i < 5; i += 1) await Promise.resolve();
-    });
-
-    // The refreshed workspace: setup phase, this account is the administrator.
-    mockWorkspace.mockReturnValue({
+    const setupWorkspace = (roles: Workspace["me"]["roles"]): Workspace => ({
       ...makeActiveWorkspace(),
       phase: "setup",
-      me: { ...me, roles: ["admin"], canBootstrap: true },
+      me: { ...me, roles, canBootstrap: true },
       organization: { name: "Powerhouse", active: false },
-      directory: {
-        name: "Powerhouse",
-        active: false,
-        revision: 1,
-        members: [
-          { address: me.address, name: "Alice Chen", roles: ["admin"] },
-        ],
-      },
-      can: ["saveDirectory"],
     });
-    mounted.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
-    expect(mounted.container.textContent).toContain(
-      "Administrator assigned for Powerhouse. Now add your team and activate Billing.",
-    );
-  });
 
-  it("tells another member who continues setup when a different wallet was made administrator (D12)", async () => {
-    mockSelectedNode.mockReturnValue(undefined);
-    const me = makeActiveWorkspace().me;
-    mockWorkspace.mockReturnValue({
-      ...makeActiveWorkspace(),
-      phase: "unconfigured",
-      me: { ...me, roles: [], canBootstrap: true },
-      organization: null,
-    });
-    mockRunCommand.mockResolvedValue({
-      ok: true,
-      data: { workspace: mockWorkspace()! },
-    });
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    const field = (placeholder: string) =>
-      mounted!.container.findOne(
-        (el) => el.getAttribute("placeholder") === placeholder,
+    /** Fills the setup form, assigns, then shows the refreshed workspace. */
+    async function assign(fill: Record<string, string>, refreshed: Workspace) {
+      mockWorkspace.mockReturnValue({
+        ...makeActiveWorkspace(),
+        phase: "unconfigured",
+        me: { ...me, roles: [], canBootstrap: true },
+        organization: null,
+      });
+      mockRunCommand.mockResolvedValue({
+        ok: true,
+        data: { workspace: mockWorkspace()! },
+      });
+      const tree = mountEditor();
+      for (const [placeholder, value] of Object.entries(fill)) {
+        act(() =>
+          tree.container
+            .findOne((el) => el.getAttribute("placeholder") === placeholder)
+            ?.setInputValue(value),
+        );
+      }
+      await act(async () => {
+        findButton(tree, "Assign administrator")?.click();
+        for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      });
+      mockWorkspace.mockReturnValue(refreshed);
+      tree.rerender(editorElement());
+      return tree.container.textContent;
+    }
+
+    it("tells the administrator to add the team, on the screen they land on", async () => {
+      const text = await assign(
+        { "e.g. Powerhouse": "Powerhouse" },
+        {
+          ...setupWorkspace(["admin"]),
+          directory: {
+            name: "Powerhouse",
+            active: false,
+            revision: 1,
+            members: [
+              { address: me.address, name: "Alice Chen", roles: ["admin"] },
+            ],
+          },
+          can: ["saveDirectory"],
+        },
       );
-    act(() => field("e.g. Powerhouse")?.setInputValue("Powerhouse"));
-    act(() => field("Full name")?.setInputValue("Rita Admin"));
-    act(() =>
-      field("0x…")?.setInputValue("0x3333333333333333333333333333333333333333"),
-    );
-    await act(async () => {
-      mounted!.container
-        .findOne(
-          (el) =>
-            el.tagName === "BUTTON" &&
-            el.textContent.includes("Assign administrator"),
-        )
-        ?.click();
-      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+      expect(text).toContain(
+        "Administrator assigned for Powerhouse. Now add your team and activate Billing.",
+      );
     });
-    mockWorkspace.mockReturnValue({
-      ...makeActiveWorkspace(),
-      phase: "setup",
-      me: { ...me, roles: [], canBootstrap: true },
-      organization: { name: "Powerhouse", active: false },
+
+    it("tells another member who continues setup when a different wallet was made administrator", async () => {
+      const text = await assign(
+        {
+          "e.g. Powerhouse": "Powerhouse",
+          "Full name": "Rita Admin",
+          "0x…": CLAIRE,
+        },
+        setupWorkspace([]),
+      );
+      expect(text).toContain(
+        "Administrator assigned for Powerhouse. Rita Admin can now sign in to add the team and activate Billing.",
+      );
+      expect(text).not.toContain("Continue setup in People and access");
     });
-    mounted.rerender(<Editor document={makeDriveDocument()}>{null}</Editor>);
-    const text = mounted.container.textContent;
-    expect(text).toContain(
-      "Administrator assigned for Powerhouse. Rita Admin can now sign in to add the team and activate Billing.",
-    );
-    expect(text).not.toContain("Continue setup in People and access");
   });
 
-  it("shows only the finance summary tiles for the queues a reviewer holds (D13)", () => {
-    mockSelectedNode.mockReturnValue(undefined);
+  it("shows only the finance summary tiles for the queues a reviewer holds", () => {
     mockWorkspace.mockReturnValue({
       ...makeActiveWorkspace(),
       me: { ...makeActiveWorkspace().me, roles: ["reviewer"] },
       review: [summary("r1", "INV-R1")],
     });
-    mounted = mountReact(
-      <Editor document={makeDriveDocument()}>{null}</Editor>,
-    );
-    const tiles = mounted.container.findOne(
-      (el) => el.className === "bl-summary",
-    );
+    const tree = mountEditor();
+    const tiles = tree.container.findOne((el) => el.className === "bl-summary");
     expect(tiles?.getAttribute("data-tiles")).toBe("1");
     expect(tiles?.textContent).toContain("In review");
     expect(tiles?.textContent).not.toContain("To schedule");
