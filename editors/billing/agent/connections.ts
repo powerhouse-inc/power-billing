@@ -141,6 +141,32 @@ export function searchModels(
     .slice(0, limit);
 }
 
+/**
+ * The models OpenRouter offers that can call tools, which the agent needs to
+ * read and change anything. The list is public: no key is sent to get it.
+ */
+export async function openRouterModels(
+  signal?: AbortSignal,
+): Promise<ListedModel[]> {
+  const response = await fetch("https://openrouter.ai/api/v1/models", {
+    signal,
+    credentials: "omit",
+    redirect: "error",
+    referrerPolicy: "no-referrer",
+  });
+  if (!response.ok) throw new Error("OpenRouter did not list its models");
+  const body = (await response.json()) as { data?: unknown };
+  const data = Array.isArray(body.data) ? (body.data as unknown[]) : [];
+  return parseModelList({
+    data: data.filter((entry) => {
+      const supported = (entry as { supported_parameters?: unknown } | null)
+        ?.supported_parameters;
+      // An entry that does not say what it supports is kept, not hidden.
+      return !Array.isArray(supported) || supported.includes("tools");
+    }),
+  });
+}
+
 function validEndpoint(baseUrl: string, key: string | null) {
   return (
     !!baseUrl &&

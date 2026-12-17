@@ -316,6 +316,16 @@ it("connects, picks a model, gates writes, refuses unknown tools and handles err
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(new Response())
+    // OpenRouter's public model list, asked for by Change model.
+    .mockResolvedValueOnce(
+      Response.json({
+        data: [
+          { id: defaultModel, name: "Claude Haiku" },
+          { id: "custom", name: "Custom", supported_parameters: ["tools"] },
+          { id: "no-tools", name: "No tools", supported_parameters: ["seed"] },
+        ],
+      }),
+    )
     .mockResolvedValueOnce(call("createDocument"))
     .mockResolvedValueOnce(stream({ content: "Declined" }))
     .mockResolvedValueOnce(call("createDocument"))
@@ -369,8 +379,16 @@ it("connects, picks a model, gates writes, refuses unknown tools and handles err
   await click("Open set-up");
   expect(tree.container.textContent).toContain(defaultModel);
   await click("Change model");
-  type("Model", "other");
-  type("Model ID", "custom");
+  // The list comes from OpenRouter, without the key, and only offers models
+  // that can use tools. There is no model id to type.
+  const [listUrl, listInit] = fetch.mock.calls[1] as [string, RequestInit];
+  expect(listUrl).toBe("https://openrouter.ai/api/v1/models");
+  expect(new Headers(listInit.headers).has("Authorization")).toBe(false);
+  expect(label("Model ID")).toBeNull();
+  expect(label("Model")?.textContent).toContain("Custom · custom");
+  expect(label("Model")?.textContent).not.toContain("no-tools");
+  type("Search models", "cust");
+  expect(label("Model")?.textContent).not.toContain("Claude Haiku");
   await submit();
   await click("Open set-up");
   expect(tree.container.textContent).toContain("model custom");

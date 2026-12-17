@@ -2989,6 +2989,16 @@
 .billing .ba-key__text {
   color: var(--bl-muted);
 }
+/* A small action inside a sentence, such as "Try again". */
+.billing .ba-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--bl-link);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 .billing .ba-key__form {
   display: grid;
   gap: 10px;
