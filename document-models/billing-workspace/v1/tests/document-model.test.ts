@@ -67,7 +67,7 @@ describe("Billing Workspace errors", () => {
     expect(new Set(WORKSPACE_ERROR_CODES).size).toBe(
       WORKSPACE_ERROR_CODES.length,
     );
-    for (const [key, { code }] of Object.entries(WORKSPACE_ERRORS)) {
+    for (const [key, { errorCode: code }] of Object.entries(WORKSPACE_ERRORS)) {
       const pascal = code
         .toLowerCase()
         .split("_")

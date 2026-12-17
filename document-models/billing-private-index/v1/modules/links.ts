@@ -1,7 +1,7 @@
 /** Links: which submission each private draft became, per app drive. */
 import { ph } from "document-model";
 import { billingPrivateIndexModel } from "../definition.js";
-import { errorsOf } from "../errors.js";
+import { InvalidInput, NotInitialized, OlderRevision } from "../errors.js";
 
 export const RecordSubmissionInput = ph.input({
   fields: {
@@ -33,7 +33,7 @@ export const billingPrivateIndexLinks = billingPrivateIndexModel.module(
         description:
           "Link a draft to its latest submission to one app drive; a later revision replaces an earlier one.",
         input: RecordSubmissionInput,
-        errors: errorsOf("NotInitialized", "InvalidInput", "OlderRevision"),
+        errors: [NotInitialized, InvalidInput, OlderRevision],
         reduce(state, input, { errors }) {
           if (!state.account) {
             throw new errors.NotInitialized(

@@ -4,7 +4,7 @@
  */
 import { ph } from "document-model";
 import { billingPrivateIndexModel, DraftDestination } from "../definition.js";
-import { errorsOf } from "../errors.js";
+import { InvalidInput, NoPersonalDrive, NotInitialized } from "../errors.js";
 
 export const ConnectPersonalDriveInput = ph.input({
   fields: {
@@ -74,7 +74,7 @@ export const billingPrivateIndexSettings = billingPrivateIndexModel.module(
         description:
           "Remember the verified personal Switchboard drive and send new drafts there.",
         input: ConnectPersonalDriveInput,
-        errors: errorsOf("NotInitialized", "InvalidInput"),
+        errors: [NotInitialized, InvalidInput],
         reduce(state, input, { errors }) {
           assertInitialized(state, errors);
           const problem = personalDriveProblem(input);
@@ -97,7 +97,7 @@ export const billingPrivateIndexSettings = billingPrivateIndexModel.module(
         description:
           "Forget the personal drive on this device; new drafts go to the device.",
         input: DisconnectPersonalDriveInput,
-        errors: errorsOf("NotInitialized"),
+        errors: [NotInitialized],
         reduce(state, input, { errors }) {
           assertInitialized(state, errors);
           state.personalDrive = null;
@@ -108,7 +108,7 @@ export const billingPrivateIndexSettings = billingPrivateIndexModel.module(
       setDraftDestination: global({
         description: "Choose where new drafts go. Existing drafts stay put.",
         input: SetDraftDestinationInput,
-        errors: errorsOf("NotInitialized", "NoPersonalDrive"),
+        errors: [NotInitialized, NoPersonalDrive],
         reduce(state, input, { errors }) {
           assertInitialized(state, errors);
           if (input.destination === "PERSONAL" && !state.personalDrive) {

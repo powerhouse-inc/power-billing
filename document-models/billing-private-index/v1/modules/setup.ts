@@ -1,7 +1,7 @@
 /** Setup: give a new index its account, once. */
 import { ph } from "document-model";
 import { billingPrivateIndexModel } from "../definition.js";
-import { errorsOf } from "../errors.js";
+import { AlreadyInitialized, InvalidInput } from "../errors.js";
 
 const ACCOUNT = /^eip155:[1-9][0-9]*:0x[0-9a-f]{40}$/;
 
@@ -20,7 +20,7 @@ export const billingPrivateIndexSetup = billingPrivateIndexModel.module(
       initializeIndex: global({
         description: "Bind the index to one account.",
         input: InitializeIndexInput,
-        errors: errorsOf("AlreadyInitialized", "InvalidInput"),
+        errors: [AlreadyInitialized, InvalidInput],
         reduce(state, input, { errors }) {
           if (state.account) {
             throw new errors.AlreadyInitialized(
