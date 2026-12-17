@@ -18,13 +18,14 @@ import type {
 } from "./private/index.js";
 
 const ws = usePrivateWorkspace({ address, driveId }); // driveId = the ORGANISATION drive the app is open on
-// ws: { drafts, locations, loading, error, create, sourceLabel, settings, links, recordSubmission, profile, saveProfile }
+// ws: { drafts, locations, loading, error, create, sourceLabel, settings, links, recordSubmission, profile, saveProfile, deleteDraft }
 //   links: ReadonlyMap<draftId, DraftSubmissionLink>  <- this app drive's submissions, from the private index
 //   recordSubmission(link): Promise<void>             <- after a submit; rejects with a user-facing message
 //   locations: Record<draftId, "device" | "personal">   <- ADDITIVE, use for the Location column
 //   create(): Promise<string> -> new draft id, prefilled from the private profile; rejects with a user-facing message when unsafe
 //   profile: ContributorProfileState | null             <- the private profile (ADR 0016)
 //   saveProfile(values): Promise<void>                  <- saves the profile document in the private workspace
+//   deleteDraft(draftId): Promise<void>                 <- deletes a private draft (ticket 41, ADR 0024); rejects with a user-facing message
 <DraftEditor id={draftId} onBack={...} onSubmit={async (state) => {...}} />
 <PublishedInvoice state={submittedState} />
 // ws.settings: render under Settings > Private workspace. It has no heading (you own it).
@@ -53,6 +54,19 @@ Requests (non-blocking)
 1. UI agent (done): `.billing .bl-invoice-embed` now uses `overflow: clip` in `design-system/billing.css`, and `style.css` imports `./design-system/private.css`.
 2. UI agent (optional): when `!canSubmitToOrg`, the Submit button still calls `onSubmit`. Either refuse in `openConfirmForState`, or add a `canSubmit` prop.
 3. PM / package owner (withdrawn in F3): `@powerhousedao/reactor-attachments` is not needed while private attachments are refused.
+
+## 2026-12-17 — Ticket 41: delete a private draft (additive, ADR 0024)
+
+- New on `usePrivateWorkspace`: `deleteDraft(draftId)`. The shell calls it from the delete control on private draft
+  rows in My invoices and Drafts, after a confirmation dialog (`components/DeleteDraftDialog.tsx`).
+- `deletePrivateDraft` (`workspace.ts`) runs the usual write check, then removes, in this order: the draft's files on
+  this device that no other listed draft uses (state or history), the document (`PrivateStoragePort.deleteInvoice`:
+  `write.deleteDocument` for a loose draft, `write.drives.removeNode` in the personal drive), its id and links in every
+  device index (`forgetDraft`, new in `billing/private-index` v1), and last its ownership binding
+  (`DeviceAnchors.unbindDocument`). Each step is safe to repeat; a failure before the listing step leaves the draft
+  listed. A personal draft is refused while its drive is not syncing.
+- Files of a personal draft stay on the personal Switchboard (no delete call). Nothing reaches the organization: a
+  submission made from the draft stays.
 
 ## 2026-12-16 — Ticket 34b: remove fold-in and harden private-space isolation (contract unchanged, ADR 0021)
 

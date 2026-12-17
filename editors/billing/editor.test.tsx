@@ -40,6 +40,7 @@ const mockRunCommand =
 const mockDrafts = vi.fn<() => InvoiceDocument[]>();
 const mockLinks = vi.fn<() => ReadonlyMap<string, DraftSubmissionLink>>();
 const mockCreateDraft = vi.fn<() => Promise<string>>();
+const mockDeleteDraft = vi.fn<(draftId: string) => Promise<void>>();
 const mockBillingError = vi.fn<
   () => { code: "UNAUTHENTICATED" | "UNAVAILABLE"; message: string } | null
 >(() => null);
@@ -183,6 +184,7 @@ vi.mock("./private/index.js", () => ({
     create: mockCreateDraft,
     links: mockLinks(),
     recordSubmission: vi.fn(),
+    deleteDraft: mockDeleteDraft,
     settings: <span>Device-only storage settings</span>,
   }),
   DraftEditor: () => <div>Private draft editor</div>,
@@ -301,6 +303,7 @@ describe("Billing Drive App Editor", () => {
     mockDrafts.mockReturnValue([]);
     mockLinks.mockReturnValue(NO_LINKS);
     mockCreateDraft.mockReset();
+    mockDeleteDraft.mockReset();
     mockWorkspace.mockReturnValue(makeActiveWorkspace());
     mockBillingError.mockReturnValue(null);
     mockSetSearchParams.mockClear();
@@ -503,6 +506,31 @@ describe("Billing Drive App Editor", () => {
     expect(text).toContain("Private draft editor");
     expect(text).toContain("returned by Rita Reviewer");
     expect(text).toContain("Fix the hours");
+  });
+
+  it("deletes a private draft from My invoices after confirming, and says so (ticket 41)", async () => {
+    const draft = createInvoiceDocument({
+      global: { invoiceNo: "INV-DRAFT", currency: "USD" },
+    });
+    mockDrafts.mockReturnValue([draft]);
+    mockDeleteDraft.mockResolvedValue(undefined);
+    const tree = mountEditor();
+    const control = findLabel(tree, "Delete draft INV-DRAFT");
+    expect(control).not.toBeNull();
+    act(() => control?.click());
+    expect(tree.container.textContent).not.toContain("Private draft editor");
+    const confirm = tree.container
+      .findAll(
+        (el) =>
+          el.tagName === "BUTTON" && el.textContent.includes("Delete draft"),
+      )
+      .at(-1);
+    await act(async () => {
+      confirm?.click();
+      await Promise.resolve();
+    });
+    expect(mockDeleteDraft).toHaveBeenCalledWith(draft.header.id);
+    expect(tree.container.textContent).toContain('Draft "INV-DRAFT" deleted.');
   });
 
   it("shows a neutral 'not available to you' screen on FORBIDDEN getSubmission, keeps Decided by you on Back, and drops an open detail when workspace access is lost", async () => {

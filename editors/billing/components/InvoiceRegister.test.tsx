@@ -13,6 +13,7 @@ import {
   ALICE,
   findButton,
   findByLabel,
+  lastButton,
   makeSummary,
   mount,
 } from "./test-fixtures.js";
@@ -523,5 +524,152 @@ describe("InvoiceRegister Drafts groups", () => {
   it("hides the Submitted group when empty", () => {
     const mounted = mount(drafts([draft("INV-NEW")]));
     expect(mounted.container.textContent).not.toContain("Submitted");
+  });
+});
+
+describe("deleting a private draft from the lists (ticket 41)", () => {
+  function located(
+    invoiceNo: string,
+    location: "device" | "personal",
+    linked: SubmissionSummary | null = null,
+  ) {
+    return draftToBillingEntry({
+      doc: createInvoiceDocument({ global: { invoiceNo } }),
+      address: ALICE,
+      displayName: "Alice",
+      sourceLabel:
+        location === "device" ? "This device" : "Personal Switchboard",
+      linkedSubmissionId: linked?.id ?? null,
+      location,
+      mine: linked ? [linked] : [],
+    });
+  }
+
+  function dialogOf(mounted: ReturnType<typeof mount>) {
+    return mounted.container.findOne((el) => el.tagName === "DIALOG");
+  }
+
+  it("gives each private draft row, and no submission row, a keyboard-reachable delete control with its own name", () => {
+    const mine = located("ALI-DRAFT-1", "device");
+    const submitted = row("contributor", { id: "sub-1", invoiceNo: "INV-1" });
+    const mounted = mount(
+      register({
+        page: "My invoices",
+        entries: [mine, submitted],
+        onDeleteDraft: vi.fn(),
+      }),
+    );
+    const control = findByLabel(mounted, "Delete draft ALI-DRAFT-1");
+    expect(control?.tagName).toBe("BUTTON");
+    expect(control?.getAttribute("type")).toBe("button");
+    expect(control?.disabled).toBe(false);
+    expect(findByLabel(mounted, "Delete draft INV-1")).toBeNull();
+    expect(
+      mounted.container.findAll((el) =>
+        (el.getAttribute("aria-label") ?? "").startsWith("Delete draft"),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("has no delete control when the page offers no delete", () => {
+    const mounted = mount(
+      register({
+        page: "My invoices",
+        entries: [located("ALI-DRAFT-1", "device")],
+      }),
+    );
+    expect(findByLabel(mounted, "Delete draft ALI-DRAFT-1")).toBeNull();
+  });
+
+  it("asks first without opening the draft; Cancel and Escape change nothing", () => {
+    const onOpen = vi.fn();
+    const onDeleteDraft = vi.fn(() => Promise.resolve());
+    const mounted = mount(
+      register({
+        page: "Drafts",
+        entries: [located("ALI-DRAFT-1", "device")],
+        onOpen,
+        onDeleteDraft,
+      }),
+    );
+    act(() => findByLabel(mounted, "Delete draft ALI-DRAFT-1")?.click());
+    expect(onOpen).not.toHaveBeenCalled();
+    const dialog = dialogOf(mounted);
+    expect(dialog?.textContent).toContain("Delete this draft?");
+    expect(dialog?.textContent).toContain(
+      '"ALI-DRAFT-1" and its files will be removed from this device. This cannot be undone.',
+    );
+    expect(findButton(mounted, "Cancel", true)).not.toBeNull();
+    expect(lastButton(mounted, "Delete draft")).not.toBeNull();
+
+    act(() => findButton(mounted, "Cancel", true)?.click());
+    expect(dialogOf(mounted)).toBeNull();
+
+    act(() => findByLabel(mounted, "Delete draft ALI-DRAFT-1")?.click());
+    const escape = new Event("cancel", { cancelable: true });
+    act(() => {
+      dialogOf(mounted)?.dispatchEvent(escape as never);
+    });
+    expect(dialogOf(mounted)).toBeNull();
+    expect(onDeleteDraft).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("deletes the confirmed draft and closes the dialog", async () => {
+    const entry = located("ALI-DRAFT-1", "device");
+    const onDeleteDraft = vi.fn(() => Promise.resolve());
+    const mounted = mount(
+      register({ page: "My invoices", entries: [entry], onDeleteDraft }),
+    );
+    act(() => findByLabel(mounted, "Delete draft ALI-DRAFT-1")?.click());
+    await act(async () => {
+      lastButton(mounted, "Delete draft")?.click();
+      await Promise.resolve();
+    });
+    expect(onDeleteDraft).toHaveBeenCalledWith(entry);
+    expect(dialogOf(mounted)).toBeNull();
+  });
+
+  it("shows a failure in the dialog and keeps the draft", async () => {
+    const onDeleteDraft = vi.fn(() =>
+      Promise.reject(new Error("Your private draft is in another drive.")),
+    );
+    const mounted = mount(
+      register({
+        page: "My invoices",
+        entries: [located("ALI-DRAFT-1", "device")],
+        onDeleteDraft,
+      }),
+    );
+    act(() => findByLabel(mounted, "Delete draft ALI-DRAFT-1")?.click());
+    await act(async () => {
+      lastButton(mounted, "Delete draft")?.click();
+      await Promise.resolve();
+    });
+    const alert = dialogOf(mounted)?.findOne(
+      (el) => el.getAttribute("role") === "alert",
+    );
+    expect(alert?.textContent).toBe("Your private draft is in another drive.");
+    expect(lastButton(mounted, "Delete draft")?.disabled).toBe(false);
+    expect(mounted.container.textContent).toContain("ALI-DRAFT-1");
+  });
+
+  it("says where a personal draft goes, and that a submitted invoice stays with the organization", () => {
+    const linked = makeSummary({ id: "sub-9", status: "ISSUED" });
+    const mounted = mount(
+      register({
+        page: "Drafts",
+        entries: [located("ALI-SENT-1", "personal", linked)],
+        onDeleteDraft: vi.fn(),
+      }),
+    );
+    // The submitted draft sits in the "Submitted" group, still deletable.
+    act(() => findByLabel(mounted, "Delete draft ALI-SENT-1")?.click());
+    const text = dialogOf(mounted)?.textContent ?? "";
+    expect(text).toContain("removed from your personal Switchboard");
+    expect(text).toContain("Billing cannot delete them there");
+    expect(text).toContain(
+      "The invoice you submitted from it stays with your organization.",
+    );
   });
 });

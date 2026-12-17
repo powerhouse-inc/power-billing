@@ -51,6 +51,24 @@ export interface StoredFile {
 export interface FileBytesBackend {
   get(hash: string): Promise<StoredFile | undefined>;
   put(hash: string, file: StoredFile): Promise<void>;
+  /** Removes the bytes; removing bytes that are not there changes nothing. */
+  delete(hash: string): Promise<void>;
+}
+
+const REFS_IN_TEXT = /attachment:\/\/v1:([0-9a-f]{64})/g;
+
+/**
+ * The sha256 of every `attachment://v1:` reference anywhere in `value` (a
+ * document's state, its operations), each once.
+ */
+export function attachmentHashesIn(value: unknown): string[] {
+  // `JSON.stringify` gives undefined for undefined or a function.
+  const text = String(JSON.stringify(value ?? null));
+  const hashes = new Set<string>();
+  for (const match of text.matchAll(REFS_IN_TEXT)) {
+    if (match[1]) hashes.add(match[1]);
+  }
+  return [...hashes];
 }
 
 function namedError(name: string, message: string): Error {
@@ -372,6 +390,14 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
+function committed(tx: IDBTransaction): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error("Browser storage failed."));
+    tx.onerror = () => reject(tx.error ?? new Error("Browser storage failed."));
+  });
+}
+
 /** The account's database name: one per account, never shared. */
 export function deviceFilesDatabaseName(account: string): string {
   return `ph-billing:private-files:v1:${account}`;
@@ -416,13 +442,13 @@ export function indexedDbFileBackend(
       const db = await open();
       const tx = db.transaction(STORE, "readwrite");
       tx.objectStore(STORE).put(file, hash);
-      await new Promise<void>((resolve, reject) => {
-        tx.oncomplete = () => resolve();
-        tx.onabort = () =>
-          reject(tx.error ?? new Error("Browser storage failed."));
-        tx.onerror = () =>
-          reject(tx.error ?? new Error("Browser storage failed."));
-      });
+      await committed(tx);
+    },
+    async delete(hash) {
+      const db = await open();
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).delete(hash);
+      await committed(tx);
     },
   };
 }

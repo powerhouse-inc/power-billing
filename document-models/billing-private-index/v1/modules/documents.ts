@@ -13,6 +13,13 @@ export const RecordDraftInput = ph.input({
   },
 });
 
+export const ForgetDraftInput = ph.input({
+  fields: {
+    draftId: ph.PHID({ required: true }),
+    at: ph.DateTime({ required: true }),
+  },
+});
+
 export const RecordProfileInput = ph.input({
   fields: {
     profileId: ph.PHID({ required: true }),
@@ -35,7 +42,7 @@ export const billingPrivateIndexDocuments = billingPrivateIndexModel.module(
   "documents",
   {
     description:
-      "Record the private drafts and profiles of this device's private space.",
+      "Record the private drafts and profiles of this device's private space, and forget a deleted draft.",
     operations: ({ global }) => ({
       recordDraft: global({
         description:
@@ -53,6 +60,31 @@ export const billingPrivateIndexDocuments = billingPrivateIndexModel.module(
           const known = state.draftIds ?? [];
           if (known.includes(input.draftId)) return;
           state.draftIds = [...known, input.draftId];
+        },
+      }),
+      forgetDraft: global({
+        description:
+          "Take a deleted draft out of the private space: its id and its links to submissions. Forgetting an id that is not there changes nothing. The organization's submissions are not touched.",
+        input: ForgetDraftInput,
+        errors: errorsOf("NotInitialized", "InvalidInput"),
+        reduce(state, input, { errors }) {
+          assertInitialized(state, errors);
+          if (input.draftId.trim() === "") {
+            throw new errors.InvalidInput(
+              "INVALID_INPUT [draftId]: must not be empty.",
+            );
+          }
+          // An index made before ADR 0021 has no list yet; leave it so.
+          if (state.draftIds?.includes(input.draftId)) {
+            state.draftIds = state.draftIds.filter(
+              (id) => id !== input.draftId,
+            );
+          }
+          if (state.links.some((link) => link.draftId === input.draftId)) {
+            state.links = state.links.filter(
+              (link) => link.draftId !== input.draftId,
+            );
+          }
         },
       }),
       recordProfile: global({

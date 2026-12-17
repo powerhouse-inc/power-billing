@@ -755,3 +755,94 @@ describe("createConnectStoragePort contributor profile (injected deps)", () => {
     );
   });
 });
+
+describe("createConnectStoragePort deleting a draft (ticket 41)", () => {
+  function setup(parentCheck = () => Promise.resolve(false)) {
+    const fake = makeFakeReactor("1");
+    const removeNode = vi.fn((..._args: unknown[]) =>
+      Promise.resolve({ readable: Promise.resolve({}) }),
+    );
+    const get = vi.fn((_id: string) =>
+      Promise.resolve({
+        state: { global: { baseInvoice: `attachment://v1:${"a".repeat(64)}` } },
+      }),
+    );
+    const getOperations = vi.fn(
+      (_id: string, _view?: unknown, _filter?: unknown, paging?: unknown) =>
+        Promise.resolve(
+          paging
+            ? {
+                results: [
+                  {
+                    action: {
+                      input: { ref: `attachment://v1:${"c".repeat(64)}` },
+                    },
+                  },
+                ],
+                nextCursor: undefined,
+              }
+            : {
+                results: [
+                  {
+                    action: {
+                      input: { ref: `attachment://v1:${"b".repeat(64)}` },
+                    },
+                  },
+                ],
+                nextCursor: "page-2",
+              },
+        ),
+    );
+    const client = fake.client as unknown as {
+      read: Record<string, unknown>;
+      write: { drives: Record<string, unknown> };
+    };
+    client.read.get = get;
+    client.read.getOperations = getOperations;
+    client.write.drives.removeNode = removeNode;
+    const port = createConnectStoragePort({
+      getClient: () => fake.client,
+      getLocalSync: (candidate) =>
+        candidate === fake.client ? fake.sync : undefined,
+      getAuthoritativeParentCheck: () => parentCheck,
+      addDriveDocument: fake.addDriveDocument,
+    });
+    return { fake, port, removeNode, get, getOperations };
+  }
+
+  it("deletes a loose draft with deleteDocument, and a personal one with removeNode", async () => {
+    const { fake, port, removeNode } = setup();
+    await port.deleteInvoice("draft-1", null);
+    expect(fake.deleteDocument).toHaveBeenCalledWith("draft-1");
+    expect(removeNode).not.toHaveBeenCalled();
+    await port.deleteInvoice("draft-2", "personal-drive");
+    expect(removeNode).toHaveBeenCalledWith("personal-drive", "draft-2");
+    expect(fake.deleteDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it("writes nothing for a draft that is already gone", async () => {
+    const { fake, port, removeNode } = setup();
+    fake.isServed.mockResolvedValue(false);
+    await port.deleteInvoice("draft-1", null);
+    expect(fake.deleteDocument).not.toHaveBeenCalled();
+    expect(removeNode).not.toHaveBeenCalled();
+  });
+
+  it("refuses, deleting nothing, when the draft has a parent it must not have", async () => {
+    const { fake, port } = setup(() => Promise.resolve(true));
+    await expect(port.deleteInvoice("draft-1", null)).rejects.toThrow();
+    expect(fake.deleteDocument).not.toHaveBeenCalled();
+  });
+
+  it("reads the files of a draft from its state and its whole history, page by page", async () => {
+    const { fake, port, getOperations } = setup();
+    expect((await port.readInvoiceFileHashes("draft-1")).sort()).toEqual([
+      "a".repeat(64),
+      "b".repeat(64),
+      "c".repeat(64),
+    ]);
+    expect(getOperations).toHaveBeenCalledTimes(2);
+    fake.isServed.mockResolvedValue(false);
+    expect(await port.readInvoiceFileHashes("gone")).toEqual([]);
+  });
+});

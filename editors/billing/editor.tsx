@@ -72,7 +72,7 @@ import {
   getEntriesForPage,
 } from "./lib/roleViewModel.js";
 import { usePrivateWorkspace } from "./private/index.js";
-import type { BillingEntry, BillingPage } from "./types.js";
+import type { BillingEntry, BillingPage, DraftBillingEntry } from "./types.js";
 import { isFinalRejection, shortAddress } from "./vocabulary.js";
 
 type OpenItem =
@@ -514,6 +514,21 @@ function AuthenticatedBillingApp({
       }
     },
     [creatingDraft, privateWs, openDraft, billingWs.workspace],
+  );
+
+  // Ticket 41: delete a private draft from the lists. Only the private draft
+  // goes; a submission made from it stays with the organization.
+  const deletePrivateDraft = privateWs.deleteDraft;
+  const handleDeleteDraft = useCallback(
+    async (entry: DraftBillingEntry) => {
+      setDraftActionError(null);
+      await deletePrivateDraft(entry.id);
+      if (openItem?.kind === "draft" && openItem.draftId === entry.id) {
+        handleCloseItem();
+      }
+      setNotice(`Draft "${entry.invoiceNo}" deleted.`);
+    },
+    [deletePrivateDraft, openItem, handleCloseItem],
   );
 
   // ADR 0007 §2: correcting a returned invoice reopens the private draft it
@@ -1247,6 +1262,11 @@ function AuthenticatedBillingApp({
           onOpen={handleOpenEntry}
           onOpenSubmission={privateOnly ? undefined : handleOpenSubmission}
           onCreateDraft={() => void handleCreateDraft()}
+          onDeleteDraft={
+            currentPage === "My invoices" || currentPage === "Drafts"
+              ? handleDeleteDraft
+              : undefined
+          }
           financeQueues={{
             review: viewModel?.isReviewer ?? false,
             payments: viewModel?.isPayments ?? false,

@@ -41,10 +41,12 @@ import { BillingPrivateIndex } from "./private-index-model.js";
 import { createIndexRegistry } from "./registry.js";
 import { ALICE, BOB, accountOf, memoryStorage } from "./test-reactor.js";
 import {
+  deletePrivateDraft,
   draftWriteProblem,
   loadPrivateWorkspace,
   savePrivateProfile,
 } from "./workspace.js";
+import { Invoice } from "@powerhousedao/invoice/document-models/invoice";
 import type { PrivateStoragePort } from "./workspace.js";
 
 const ORG_URL = "https://org.example/graphql";
@@ -710,4 +712,97 @@ describe("the worker-mode parent check on the reactor's real store", () => {
     expect(await check!(looseId, null)).toBe(true);
     expect(await check!(looseId, drive.documentId)).toBe(false);
   }, 30_000);
+});
+
+describe("deleting a private draft on a real reactor (ticket 41)", () => {
+  it("deletes the loose draft and its files, forgets it in the index, and touches no drive", async () => {
+    const drivesBefore = await allDriveIds();
+    const organizationInvoices = async () =>
+      (await port.listInvoices(organizationDriveId)).map((d) => [
+        d.header.id,
+        d.header.revision,
+      ]);
+    const organizationBefore = await organizationInvoices();
+    const storage = memoryStorage();
+    const reg = registry(storage);
+    const load = loader(reg);
+    const first = await load();
+    if (first.kind !== "ready") throw new Error(first.reason);
+    const gone = await first.create();
+    const stays = await first.create();
+    const kept = `attachment://v1:${"1".repeat(64)}` as const;
+    const removed = `attachment://v1:${"2".repeat(64)}` as const;
+    // A file still attached, and one removed earlier (only in the history).
+    await port.executeInvoice(
+      gone,
+      [
+        Invoice.actions.setBaseInvoice({ baseInvoice: removed }),
+        Invoice.actions.setBaseInvoice({ baseInvoice: kept }),
+      ],
+      null,
+    );
+    await port.executeInvoice(
+      stays,
+      [Invoice.actions.setBaseInvoice({ baseInvoice: kept })],
+      null,
+    );
+    await reg.recordSubmissions(account, [
+      {
+        organizationDriveId,
+        draftId: gone,
+        submissionId: "sub-gone",
+        submissionKey: "key-gone",
+        submittedAt: AT,
+        revision: 1,
+      },
+    ]);
+    expect((await port.readInvoiceFileHashes(gone)).sort()).toEqual([
+      "1".repeat(64),
+      "2".repeat(64),
+    ]);
+
+    const deleted: string[] = [];
+    await deletePrivateDraft({
+      account,
+      registry: reg,
+      port,
+      organizationDriveId,
+      draftId: gone,
+      deviceFiles: {
+        delete: (hash) => {
+          deleted.push(hash);
+          return Promise.resolve();
+        },
+      },
+    });
+
+    // The shared file stays for the other draft; the other one goes.
+    expect(deleted).toEqual(["2".repeat(64)]);
+    expect(await local().client.read.isServed(gone)).toBe(false);
+    expect(await local().client.write.isDocumentIdTaken(gone)).toBe(true);
+    expect(await port.readInvoiceFileHashes(gone)).toEqual([]);
+    const after = await load();
+    if (after.kind !== "ready") throw new Error(after.reason);
+    expect(after.drafts.map((d) => d.document.header.id)).toEqual([stays]);
+    expect(after.links).toEqual([]);
+    expect(
+      storageDeviceAnchors(storage).isOwnedDocument(account, gone, "draft"),
+    ).toBe(false);
+    expect(await allDriveIds()).toEqual(drivesBefore);
+    expect(await organizationInvoices()).toEqual(organizationBefore);
+    // Deleting it again writes nothing to the document.
+    await port.deleteInvoice(gone, null);
+  }, 20_000);
+
+  it("deletes a draft in a drive with its node, and the drive keeps its other files", async () => {
+    const driveId = await createDrive("Stand-in personal drive");
+    const gone = await port.createInvoice({ driveId, name: "Personal" });
+    const stays = await port.createInvoice({ driveId, name: "Other" });
+    await port.deleteInvoice(gone, driveId);
+    expect((await port.listInvoices(driveId)).map((d) => d.header.id)).toEqual([
+      stays,
+    ]);
+    const nodes = await local().client.read.drives.listNodes(driveId);
+    expect(nodes.results.map((node) => node.id)).toEqual([stays]);
+  }, 20_000);
 });

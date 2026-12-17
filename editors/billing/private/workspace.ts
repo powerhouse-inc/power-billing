@@ -42,6 +42,7 @@ import type {
   PrivateIndexAction,
   PrivateIndexEntry,
 } from "./private-index-model.js";
+import type { FileBytesBackend } from "./draft-files.js";
 import { isolationProblem } from "./isolation.js";
 import {
   accountKeyFor,
@@ -99,6 +100,17 @@ export interface PrivateStoragePort {
     name: string;
     beforeStore?: (id: string) => Promise<void>;
   }): Promise<string>;
+  /**
+   * The sha256 of every file reference the invoice holds, in its state or
+   * anywhere in its history; empty when the document is gone.
+   */
+  readInvoiceFileHashes(documentId: string): Promise<string[]>;
+  /**
+   * Deletes a private draft invoice: a loose one (`driveId: null`), or one in
+   * the personal drive, with its file node. Re-checks isolation right before
+   * the write. Resolves without writing when the document is already gone.
+   */
+  deleteInvoice(documentId: string, driveId: string | null): Promise<void>;
   /** Applies actions to a draft invoice, re-checking isolation before execution. */
   executeInvoice(
     documentId: string,
@@ -973,6 +985,106 @@ async function createPrivateDraft(
     await input.port.executeInvoice(draftId, prefillActions, null);
   }
   return draftId;
+}
+
+export const DRAFT_NOT_IN_SPACE_REASON =
+  "That draft is not in your private workspace.";
+
+/**
+ * Deletes one private draft of the account (ticket 41): its document, its
+ * files on this device, its id and links in the private index, and its
+ * ownership binding. It never writes to the organization: a submission made
+ * from the draft stays where it is.
+ *
+ * Runs the same checks as every other private write first (ownership, sync
+ * remotes, authoritative parents). The steps run in an order where a failure
+ * half-way never hides anything private: files, then the document, then the
+ * listing, then the binding. Until the listing goes, the draft (or what is
+ * left of it) stays listed, and running the delete again finishes the job.
+ * A listed id whose document is already gone is skipped by the loader.
+ *
+ * Files of a personal draft stay on the personal Switchboard: it has no
+ * delete call (ADR 0020).
+ */
+export async function deletePrivateDraft(input: {
+  account: AccountKey;
+  registry: WorkspaceRegistry;
+  port: PrivateStoragePort;
+  organizationDriveId: string;
+  draftId: string;
+  /** This account's file bytes on this device; null without IndexedDB. */
+  deviceFiles: Pick<FileBytesBackend, "delete"> | null;
+}): Promise<void> {
+  const loaded = await readRecord(input.registry, input.account);
+  if (loaded.kind === "refused") {
+    throw new PrivateSpaceRefusal(loaded.reason, loaded.recovery);
+  }
+  const record = loaded.record;
+  const assessed = assessRecord({
+    record,
+    organizationDriveId: input.organizationDriveId,
+    remotes: input.port.listRemotes(),
+    known: input.registry.organizationHosts(),
+  });
+  if (assessed.kind === "refused") {
+    throw new PrivateSpaceRefusal(assessed.reason, assessed.recovery);
+  }
+
+  const { draftId } = input;
+  let target: { location: DraftLocation; driveId: string | null };
+  if (loaded.draftIds.includes(draftId)) {
+    target = { location: "device", driveId: null };
+  } else if (
+    record.personal &&
+    (await input.port.driveExists(record.personal.driveId)) &&
+    (await input.port.listInvoices(record.personal.driveId)).some(
+      (document) => document.header.id === draftId,
+    )
+  ) {
+    if (assessed.personalSync !== "on") {
+      throw new Error(
+        `Your personal Switchboard (${record.personal.origin}) is not syncing on this device, so the draft would stay there. Reconnect it in Settings, then delete the draft.`,
+      );
+    }
+    target = { location: "personal", driveId: record.personal.driveId };
+  } else {
+    throw new Error(DRAFT_NOT_IN_SPACE_REASON);
+  }
+
+  // A device draft whose document is gone was deleted half-way before: only
+  // its listing is left, which the index write below checks on its own.
+  const stored =
+    target.location === "personal" ||
+    (await input.port.readInvoices([draftId])).length > 0;
+  if (stored) {
+    const problem = await writeProblemFor(input, record, {
+      documentId: draftId,
+      ...target,
+      what: "Your private draft",
+      kind: "draft",
+    });
+    if (problem) throw new Error(problem);
+  }
+
+  // 1. Files on this device that no other listed draft uses, now or in its
+  //    history (Undo could bring a removed file back).
+  if (stored && target.location === "device" && input.deviceFiles) {
+    const others = loaded.draftIds.filter((id) => id !== draftId);
+    const kept = new Set(
+      (
+        await Promise.all(
+          others.map((id) => input.port.readInvoiceFileHashes(id)),
+        )
+      ).flat(),
+    );
+    for (const hash of await input.port.readInvoiceFileHashes(draftId)) {
+      if (!kept.has(hash)) await input.deviceFiles.delete(hash);
+    }
+  }
+  // 2. The document.
+  if (stored) await input.port.deleteInvoice(draftId, target.driveId);
+  // 3. The listing and links, then 4. the ownership binding.
+  await input.registry.forgetDraft(input.account, draftId);
 }
 
 /**
