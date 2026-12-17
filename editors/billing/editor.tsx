@@ -887,6 +887,10 @@ function AuthenticatedBillingApp({
   // D2: the agent conversation is cleared when the exact roles or the
   // private storage connection change, not only the scope label.
   const chatScopeKey = JSON.stringify([
+    address,
+    driveId,
+    billingWs.endpointUrl,
+    viewModel?.mode,
     scopeLabel,
     [...(billingWs.workspace?.me.roles ?? [])].sort(),
     viewModel?.isFormerMember ?? false,
@@ -1304,6 +1308,17 @@ function AuthenticatedBillingApp({
       scopeLabel={scopeLabel}
       chatScopeKey={chatScopeKey}
       agentRoles={agentRoles}
+      agent={{
+        account: address,
+        unsubmitted: new Set(
+          collections.allVisibleEntries
+            .filter((entry) => entry.kind === "draft")
+            .map((entry) => entry.id),
+        ),
+        billing: billingWs,
+        space: privateWs,
+        submit: handleSubmitDraft,
+      }}
       banner={billingBanner}
       locked={shellLocked}
       hasContributorAccess={viewModel?.canSubmitToOrg ?? false}

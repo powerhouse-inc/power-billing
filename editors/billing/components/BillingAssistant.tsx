@@ -1,16 +1,29 @@
-import { useEffect, useMemo, useRef } from "react";
+import { ChatPanel } from "@powerhousedao/reactor-browser/ai";
+import { useMemo, useState } from "react";
 import {
-  ArrowUp,
-  ArrowUpRight,
-  ChevronRight,
-  FileText,
-  LockKeyhole,
-  Maximize2,
-  PanelRightOpen,
   Sparkles,
-  SquarePen,
+  PanelRightOpen,
+  Maximize2,
+  Lock,
+  Info,
+  Shield,
   X,
+  Ellipsis,
+  Building2,
+  Circle,
+  ChevronLeft,
 } from "lucide-react";
+import { OwnKeyCard } from "../agent/Controls.js";
+import { useKeptChat } from "../agent/useKeptChat.js";
+import { Button } from "./Primitives.js";
+import {
+  automatic,
+  defaultModel,
+  preferences,
+  keyHint,
+  type Connection,
+} from "../agent/openrouter.js";
+import type { AgentContext } from "../agent/tools.js";
 import type { BillingEntry } from "../types.js";
 import {
   formatCurrencyTotals,
@@ -287,225 +300,380 @@ export function suggestedAgentPrompts(roles: AgentRoles): string[] {
   ].slice(0, 3);
 }
 
+function OwnKeyChecks({ where }: { where: string }) {
+  return (
+    <ul className="ba-checks">
+      <li className="ba-checks__item">
+        <Circle />
+        On for you on this server
+        <span className="ba-checks__detail">Not here</span>
+      </li>
+      <li className="ba-checks__item is-bad">
+        <Lock />
+        Your own key<span className="ba-checks__detail">{where}</span>
+      </li>
+    </ul>
+  );
+}
+
+function Welcome({
+  name,
+  auto,
+  privateOn,
+}: {
+  name?: string | null;
+  auto: boolean;
+  privateOn: boolean;
+}) {
+  return (
+    <div className="ba-chat__welcome">
+      <p className="ba-chat__welcome-title">
+        {name ? `Hi ${name}. ` : ""}Ask about your invoices and payments.
+      </p>
+      <p className="ba-chat__welcome-text">
+        It reads what you can see in Billing
+        {privateOn ? " and your private space" : ""}.{" "}
+        {auto
+          ? "Auto-approve is on, so it changes records and takes the steps you ask for without asking you first."
+          : "Anything that changes a record asks you first."}
+      </p>
+      <ul className="ba-chat__promises">
+        <li className="ba-reassure">
+          <Lock />
+          Confidential items stay out of the chat.
+        </li>
+      </ul>
+    </div>
+  );
+}
+
 export function BillingAssistant({
-  entries,
+  visible = true,
+  openInvoice,
+  entries = [],
+  access,
+  roles,
   scopeLabel,
-  hasContributorAccess,
-  hasFinanceAccess,
-  roles = {
-    isContributor: hasContributorAccess,
-    isReviewer: hasFinanceAccess,
-    isPayments: hasFinanceAccess,
-    isFormerMember: false,
-  },
-  open,
   full,
   onToggleFull,
   onClose,
-  history,
-  onUpdateHistory,
-  text,
-  onWriteText,
 }: {
-  entries: readonly BillingEntry[];
-  scopeLabel: string;
-  hasContributorAccess: boolean;
-  hasFinanceAccess: boolean;
-  /** The user's actual roles; defaults from the two access flags. */
+  visible?: boolean;
+  openInvoice?: (entry: BillingEntry) => void;
+  entries?: readonly BillingEntry[];
+  access?: AgentContext;
   roles?: AgentRoles;
-  open: (item: BillingEntry) => void;
+  scopeLabel: string;
   full: boolean;
   onToggleFull: () => void;
   onClose: () => void;
-  history: readonly Exchange[];
-  onUpdateHistory: (next: Exchange[]) => void;
-  text: string;
-  onWriteText: (value: string) => void;
 }) {
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    inputRef.current?.focus({ preventScroll: true });
-  }, [full]);
-
-  useEffect(() => {
-    if (bodyRef.current) {
-      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
-    }
-  }, [history]);
-
-  const entryByKey = useMemo(() => {
-    const map = new Map<string, BillingEntry>();
-    for (const entry of entries) {
-      map.set(entry.key, entry);
-    }
-    return map;
-  }, [entries]);
-
-  const prompts = suggestedAgentPrompts(roles);
-
-  function send(message: string) {
-    const clean = message.trim();
-    if (!clean) return;
-    const reply = answerBillingQuestion(clean, entries, hasFinanceAccess);
-    onUpdateHistory([...history, reply]);
-    onWriteText("");
-    inputRef.current?.focus();
+  const person = access?.account ?? "";
+  const store = preferences(person);
+  const [connection, setConnection] = useState<Connection | null>(() =>
+    store.read(),
+  );
+  const [setup, setSetup] = useState(false);
+  const [auto, setAuto] = useState(() => automatic(person));
+  const [privateOn, setPrivate] = useState(false);
+  const [bank, setBank] = useState(false);
+  const [warning, setWarning] = useState(false);
+  const [generation, setGeneration] = useState(0);
+  const chat = useKeptChat(access, connection, privateOn, bank);
+  // Invoice links belong to the display copy only, never to the model's history.
+  const messages = useMemo(
+    () =>
+      chat.messages.map((message) => {
+        if (message.role !== "assistant") return message;
+        const parts = message.parts.map((part) => {
+          if (part.type !== "text") return part;
+          const links = entries
+            .filter(
+              (entry) =>
+                (!entry.isPrivate || privateOn) &&
+                entry.invoiceNo &&
+                part.text.includes(entry.invoiceNo),
+            )
+            .map(
+              (entry) =>
+                "[" +
+                entry.invoiceNo.replace(/[^\p{L}\p{N} .-]/gu, " ") +
+                "](#billing-invoice-" +
+                encodeURIComponent(entry.key) +
+                ")",
+            );
+          // Markdown images could request third-party URLs. Only add local invoice links.
+          return {
+            ...part,
+            text:
+              part.text.replace(/!\[/g, "[") +
+              (links.length ? "\n\n" + links.join(" · ") : ""),
+          };
+        });
+        return { ...message, parts };
+      }),
+    [chat.messages, entries, privateOn],
+  );
+  function clear() {
+    chat.clear();
+    setGeneration((previous) => previous + 1);
   }
-
+  function save(next: Connection | null) {
+    clear();
+    setWarning(!store.save(next));
+    setConnection(next);
+    setPrivate(false);
+    setBank(false);
+    setSetup(false);
+  }
+  const card = visible && (
+    <OwnKeyCard
+      saved={
+        connection
+          ? { model: connection.model, hint: keyHint(connection.key) }
+          : undefined
+      }
+      save={(key) => save({ key, model: connection?.model ?? defaultModel })}
+      removeKey={() => save(null)}
+      setModelId={(model) => {
+        if (connection) save({ ...connection, model });
+      }}
+      auto={auto}
+      toggleAuto={() => setAuto(automatic(person, !auto))}
+      privateOn={privateOn}
+      togglePrivate={() => {
+        clear();
+        setPrivate(!privateOn);
+      }}
+      bank={bank}
+      toggleBank={() => {
+        clear();
+        setBank(!bank);
+      }}
+    />
+  );
+  const reads = (
+    <>
+      <span>
+        <Building2 />
+        {access?.billing.workspace?.organization
+          ? "Reads " + access.billing.workspace.organization.name
+          : access
+            ? "No organization connected"
+            : scopeLabel}
+      </span>
+      <span>
+        <Lock />
+        {privateOn ? "Private space on" : "Private space off"}
+      </span>
+      {bank && <span>Bank details on</span>}
+    </>
+  );
+  const showSetup = full || setup || !connection;
+  const toggleLabel =
+    setup && !full ? "Back to the conversation" : "Open set-up";
+  // Keep the stack's composer mounted across the two views and while closed.
   return (
-    <section
-      className={full ? "ba-agent ba-full" : "ba-agent"}
+    <aside
+      hidden={!visible}
+      className={full ? "ba-agent ba-full ba-chat-view" : "ba-agent ba-chat"}
       aria-label="Billing agent"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && setup) {
+          event.stopPropagation();
+          setSetup(false);
+        }
+      }}
     >
-      <div className="ba-chathead">
-        <span className="bl-row">
-          <Mark />
-          Billing agent
-        </span>
-        <button
-          type="button"
-          aria-label="New conversation"
-          title="New conversation"
-          onClick={() => {
-            onUpdateHistory([]);
-            onWriteText("");
-            inputRef.current?.focus();
-          }}
+      <section className="ba-chat-view__main" aria-label="The conversation">
+        <div
+          className={
+            full ? "ba-chat__head ba-chat-view__head" : "ba-chat__head"
+          }
         >
-          <SquarePen />
-        </button>
-        <button
-          type="button"
-          aria-label={full ? "Dock agent" : "Expand agent"}
-          title={full ? "Dock agent" : "Expand agent"}
-          onClick={onToggleFull}
-        >
-          {full ? <PanelRightOpen /> : <Maximize2 />}
-        </button>
-        <button
-          type="button"
-          aria-label="Close agent"
-          title="Close agent"
-          onClick={onClose}
-        >
-          <X />
-        </button>
-      </div>
-      <div className="ba-chat-body" ref={bodyRef}>
-        <div className="ba-inner">
-          <p className="bl-note">{scopeLabel}</p>
-          {history.length === 0 && (
-            <>
-              <h2>
-                {hasFinanceAccess && !hasContributorAccess
-                  ? "What needs your attention?"
-                  : "How can I help with billing?"}
-              </h2>
-              <p className="bl-muted">
-                {hasFinanceAccess && !hasContributorAccess
-                  ? "Check authorized submissions and upcoming payments."
-                  : "Find an invoice, check totals by currency, or review payment status."}
-              </p>
-              <div className="ba-prompts">
-                {prompts.map((q) => (
-                  <button type="button" key={q} onClick={() => send(q)}>
-                    {q}
-                    <ArrowUpRight aria-hidden />
-                  </button>
-                ))}
-              </div>
-            </>
+          <span className="ba-chat__title">
+            <Mark />
+            Ask the agent
+          </span>
+          {full && connection && (
+            <span className="ba-chat-view__ready">
+              Ready{" "}
+              <span className="ba-chat-view__model">{connection.model}</span>
+            </span>
           )}
-          <div role="log" aria-label="Conversation">
-            {history.map(({ id, question, answer, entryKeys }) => (
-              <div className="ba-turn" key={id}>
-                <p>{question}</p>
-                <div className="bl-row">
-                  <Mark />
-                  Billing agent
-                </div>
-                <p>{answer}</p>
-                {entryKeys.map((entryKey) => {
-                  const entry = entryByKey.get(entryKey);
-                  if (!entry) return null;
-                  return (
-                    <button
-                      type="button"
-                      className="ba-link"
-                      key={entryKey}
-                      onClick={() => open(entry)}
-                    >
-                      {entry.isPrivate ? (
-                        <LockKeyhole aria-hidden="true" />
-                      ) : (
-                        <FileText aria-hidden="true" />
-                      )}
-                      <span>
-                        {entry.invoiceNo}
-                        <small>
-                          {
-                            getStageMeta(
-                              entry.status,
-                              isFinalRejection(entry),
-                            )[0]
-                          }{" "}
-                          ·{" "}
-                          {entry.scope !== "contributor"
-                            ? entry.contributorName
-                            : entry.organizationName}
-                        </small>
-                      </span>
-                      <b className="bl-money">
-                        {formatMoney(entry.amount, entry.currency)}
-                      </b>
-                      <ChevronRight aria-hidden="true" />
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
+          <div className="ba-chat__head-end">
+            {connection && (full || !setup) && (
+              <Button
+                kind="quiet"
+                disabled={!chat.messages.length}
+                onClick={clear}
+              >
+                Clear
+              </Button>
+            )}
+            <Button
+              kind="quiet"
+              aria-label={full ? "Open beside" : "Open full view"}
+              title={full ? "Open beside" : "Open full view"}
+              onClick={() => {
+                setSetup(false);
+                onToggleFull();
+              }}
+            >
+              {full ? (
+                <>
+                  <PanelRightOpen />
+                  <span className="ba-chat-view__switch-label">
+                    Open beside
+                  </span>
+                </>
+              ) : (
+                <Maximize2 />
+              )}
+            </Button>
+            {(full || connection) && (
+              <Button
+                kind="quiet"
+                className={full ? "ba-chat-view__more" : ""}
+                aria-pressed={setup}
+                aria-label={toggleLabel}
+                title={toggleLabel}
+                onClick={() => setSetup(!setup)}
+              >
+                <Ellipsis />
+              </Button>
+            )}
+            <Button
+              kind="quiet"
+              aria-label="Close agent"
+              title="Close (Esc)"
+              onClick={() => {
+                setSetup(false);
+                onClose();
+              }}
+            >
+              <X />
+            </Button>
           </div>
         </div>
-      </div>
-      <div className="ba-inner ba-composer">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            send(text);
-          }}
-        >
-          <textarea
-            ref={inputRef}
-            aria-label="Message Billing agent"
-            placeholder="Ask about your invoices…"
-            rows={2}
-            value={text}
-            onChange={(e) => onWriteText(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault();
-                send(text);
-              }
-            }}
-          />
-          <div className="bl-between">
-            <span className="bl-note">Local assistant · Read only</span>
-            <button
-              type="submit"
-              aria-label="Send message"
-              disabled={!text.trim()}
+        {!full && <div className="ba-chat__reads">{reads}</div>}
+        <div className="ba-chat__body">
+          {warning && (
+            <p role="alert" className="bl-callout">
+              Storage unavailable. This change only lasts until reload.
+            </p>
+          )}
+          {full && !connection && (
+            <div className="ba-chat__state ba-chat-view__empty">
+              <Lock />
+              <strong>Use your own key in this browser</strong>
+              <p>
+                This server doesn't run the agent for you. With your own key
+                from OpenRouter, it runs here in this browser, for you only.
+              </p>
+              <OwnKeyChecks where="Add it in Set-up" />
+              <Button
+                className="ba-chat-view__add-key"
+                kind="primary"
+                onClick={() => setSetup(true)}
+              >
+                Add your key
+              </Button>
+            </div>
+          )}
+          {!full && showSetup && (
+            <div className="ba-chat__state">
+              {!connection && <OwnKeyChecks where="Add it below" />}
+              {card}
+              {connection && (
+                <div className="ba-key__actions">
+                  <Button kind="quiet" onClick={() => setSetup(false)}>
+                    <ChevronLeft />
+                    Back to the conversation
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+          {connection && (
+            <div
+              key={generation}
+              className="ba-chat__held"
+              hidden={!full && setup}
+              onClick={(event) => {
+                const target = event.target as HTMLElement;
+                const link = target.tagName === "A" ? target : null;
+                const href = link?.getAttribute("href");
+                if (!href?.startsWith("#billing-invoice-")) return;
+                event.preventDefault();
+                const entry = entries.find(
+                  (item) =>
+                    "#billing-invoice-" + encodeURIComponent(item.key) === href,
+                );
+                if (entry && (!entry.isPrivate || privateOn))
+                  openInvoice?.(entry);
+              }}
             >
-              <ArrowUp aria-hidden />
-            </button>
+              <ChatPanel
+                chat={{ ...chat, messages }}
+                suggestions={roles ? suggestedAgentPrompts(roles) : []}
+                emptyState={
+                  <Welcome
+                    name={access?.billing.workspace?.me.name}
+                    auto={auto}
+                    privateOn={privateOn}
+                  />
+                }
+              />
+              <div className="ba-chat__foot">
+                <p className="ba-reassure">
+                  {auto ? (
+                    <>
+                      <Info />
+                      Auto-approve is on: changes run without asking. Turn it
+                      off in Set-up.
+                    </>
+                  ) : (
+                    <>
+                      <Shield />
+                      Anything that changes a record asks you first, the steps
+                      that are yours included.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+      {full && (
+        <aside
+          className={"ba-chat-view__side" + (setup ? " is-open" : "")}
+          aria-label="Set-up"
+        >
+          <div className="ba-chat-view__side-head">
+            <strong>Set-up</strong>
+            <Button
+              kind="quiet"
+              className="ba-chat-view__side-close"
+              aria-label="Close set-up"
+              onClick={() => setSetup(false)}
+            >
+              <X />
+            </Button>
           </div>
-        </form>
-      </div>
-    </section>
+          <div className="ba-chat-setup">
+            {card}
+            <section
+              className="ba-chat-setup__card"
+              aria-label="What the agent reads"
+            >
+              <strong>What the agent reads</strong>
+              <div className="ba-chat-setup__reads">{reads}</div>
+            </section>
+          </div>
+        </aside>
+      )}
+    </aside>
   );
 }

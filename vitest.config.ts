@@ -23,6 +23,7 @@ export default defineConfig({
           include: ["**/*.{test,spec}.?(c|m)[jt]s?(x)"],
           exclude: [
             "**/node_modules/**",
+            "**/.agent-tmp/**",
             "**/.git/**",
             "subgraphs/billing-api/tests/**",
           ],
