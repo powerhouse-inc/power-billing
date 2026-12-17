@@ -991,6 +991,120 @@
   min-width: 110px;
 }
 
+/*
+ * The sort and status filter menus of the list toolbars. Where the browser
+ * lets a page style a select's menu (appearance: base-select), the menu takes
+ * the app's look in both themes. Elsewhere the browser keeps its own menu,
+ * and the select works the same. Form selects keep the browser's menu: a
+ * long option would wrap in a styled one.
+ */
+@supports (appearance: base-select) {
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select),
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select)::picker(select) {
+    appearance: base-select;
+  }
+
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select) {
+    align-items: center;
+    gap: var(--bl-2);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select):hover {
+    background: var(--bl-soft);
+  }
+
+  /* Open: the menu shows where focus is, so the trigger keeps a thin ring. */
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select):open {
+    outline: none;
+    border-color: var(--bl-ring);
+    box-shadow: 0 0 0 2px var(--bl-selected);
+  }
+
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select)::picker-icon {
+    content: "";
+    flex: none;
+    width: 14px;
+    height: 14px;
+    margin-left: auto;
+    background: var(--bl-muted);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+    transition: rotate 0.15s ease;
+  }
+
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select):open::picker-icon {
+    rotate: 180deg;
+  }
+
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select)::picker(select) {
+    margin-block: 6px;
+    padding: 4px;
+    border: 1px solid var(--bl-line);
+    border-radius: var(--bl-radius);
+    background: var(--bl-surface);
+    color: var(--bl-text);
+    font-size: var(--bl-small);
+    box-shadow:
+      0 12px 32px color-mix(in srgb, #0b1220 16%, transparent),
+      0 2px 6px color-mix(in srgb, #0b1220 8%, transparent);
+  }
+
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select) option {
+    display: flex;
+    align-items: center;
+    gap: var(--bl-4);
+    min-height: 32px;
+    padding: 6px 10px;
+    border-radius: var(--bl-radius-sm);
+    font-weight: 450;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .billing
+    .bl-toolbar
+    :is(.ba-status, .bl-sort select)
+    option:is(:hover, :focus-visible) {
+    background: var(--bl-soft);
+  }
+
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select) option:focus-visible {
+    outline: 2px solid var(--bl-ring);
+    outline-offset: -2px;
+  }
+
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select) option:checked {
+    background: var(--bl-selected);
+    font-weight: 600;
+  }
+
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select) option:disabled {
+    color: var(--bl-muted);
+    cursor: default;
+  }
+
+  /* The tick of the chosen option sits at the end of its row. */
+  .billing .bl-toolbar :is(.ba-status, .bl-sort select) option::checkmark {
+    content: "";
+    order: 1;
+    flex: none;
+    width: 14px;
+    height: 14px;
+    margin-left: auto;
+    background: var(--bl-link);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .billing .bl-toolbar :is(.ba-status, .bl-sort select)::picker-icon {
+      transition: none;
+    }
+  }
+}
+
 .billing .bl-table {
   width: 100%;
   border-collapse: collapse;
