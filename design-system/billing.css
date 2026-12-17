@@ -3334,29 +3334,38 @@
   align-items: flex-end;
   gap: 8px;
 }
+/* The composer: a quiet field on the panel, and a send button that only
+   stands out once there is something to send. */
 .billing .ba-chat__held .ph-chat-input {
   flex: 1;
   min-width: 0;
   min-height: 40px;
   max-height: 128px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--bl-radius-sm);
-  background: var(--bl-field);
-  box-shadow: inset 0 0 0 1px var(--bl-line);
+  padding: 9px 12px;
+  border: 1px solid var(--bl-line);
+  border-radius: var(--bl-radius);
+  background: var(--bl-soft);
   color: var(--bl-text);
   font: inherit;
-  line-height: 1.5;
+  line-height: 1.45;
   outline: none;
   resize: none;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    box-shadow 0.15s ease;
 }
 .billing .ba-chat__held .ph-chat-input::placeholder {
   color: var(--bl-muted);
+  opacity: 0.85;
+}
+.billing .ba-chat__held .ph-chat-input:hover:not(:disabled) {
+  border-color: var(--bl-field);
 }
 .billing .ba-chat__held .ph-chat-input:focus {
-  box-shadow:
-    inset 0 0 0 1px var(--bl-link),
-    0 0 0 3px var(--bl-ring);
+  border-color: var(--bl-ring);
+  background: var(--bl-surface);
+  box-shadow: 0 0 0 3px var(--bl-selected);
 }
 .billing .ba-chat__held .ph-chat-input:disabled {
   opacity: 0.6;
@@ -3365,20 +3374,27 @@
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   padding: 0;
-  border: 0;
-  border-radius: var(--bl-radius-sm);
+  border: 1px solid transparent;
+  border-radius: var(--bl-radius);
   background: var(--bl-primary);
   color: var(--bl-on-primary);
   cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
 }
-.billing .ba-chat__held .ph-chat-send:hover {
-  background: var(--bl-primary);
+.billing .ba-chat__held .ph-chat-send:hover:not(:disabled) {
+  background: var(--bl-hover);
 }
+/* Nothing to send yet: the button steps back instead of going grey-on-grey. */
 .billing .ba-chat__held .ph-chat-send:disabled {
-  opacity: 0.45;
+  border-color: var(--bl-line);
+  background: var(--bl-soft);
+  color: var(--bl-muted);
+  opacity: 1;
   cursor: not-allowed;
 }
 .billing .ba-chat__held .ph-chat-send svg {
