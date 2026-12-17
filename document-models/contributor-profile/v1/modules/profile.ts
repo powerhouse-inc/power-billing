@@ -2,7 +2,7 @@
 import { ph } from "document-model";
 import { validateContributorProfile } from "../../../../billing/contributorProfile.js";
 import { contributorProfileModel, ProfileAccountType } from "../definition.js";
-import { errorsOf } from "../errors.js";
+import { InvalidInput } from "../errors.js";
 
 const ProfileAddressInput = ph.input("ContributorProfileAddressInput", {
   fields: {
@@ -103,7 +103,7 @@ export const contributorProfile = contributorProfileModel.module("profile", {
       description:
         "Replace the contributor's private legal entity and payment routing details.",
       input: SaveProfileInput,
-      errors: errorsOf("InvalidInput"),
+      errors: [InvalidInput],
       reduce(state, input, { errors }) {
         const checked = validateContributorProfile(input);
         if (!checked.ok) {

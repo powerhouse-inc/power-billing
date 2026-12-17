@@ -5,14 +5,13 @@
  */
 import { ph } from "document-model";
 import { billingWorkspaceModel } from "../definition.js";
-import { fail } from "../errors.js";
 import {
-  assertLive,
-  errorsOf,
-  REASON_MAX,
-  validName,
-  ZERO_ADDRESS,
-} from "./rules.js";
+  fail,
+  AlreadyConfigured,
+  InvalidInput,
+  InvalidState,
+} from "../errors.js";
+import { assertLive, REASON_MAX, validName, ZERO_ADDRESS } from "./rules.js";
 
 export const BootstrapInput = ph.input({
   fields: {
@@ -65,7 +64,7 @@ export const billingWorkspaceSetup = billingWorkspaceModel.module("setup", {
       description:
         "Create the organization with its first administrator, inactive.",
       input: BootstrapInput,
-      errors: errorsOf("AlreadyConfigured", "InvalidInput"),
+      errors: [AlreadyConfigured, InvalidInput],
       reduce(state, input, { errors }) {
         if (state.organization) {
           fail(
@@ -109,7 +108,7 @@ export const billingWorkspaceSetup = billingWorkspaceModel.module("setup", {
       description:
         "Retire the later of two workspaces bootstrapped for one app drive; it refuses every later operation.",
       input: RetireWorkspaceInput,
-      errors: errorsOf("InvalidState", "InvalidInput"),
+      errors: [InvalidState, InvalidInput],
       reduce(state, input, { errors }) {
         const organization = assertLive(
           state.organization,
@@ -132,7 +131,7 @@ export const billingWorkspaceSetup = billingWorkspaceModel.module("setup", {
       description:
         "Anchor a live workspace to the current billing key; its state does not change.",
       input: ReanchorWorkspaceInput,
-      errors: errorsOf("InvalidState", "InvalidInput"),
+      errors: [InvalidState, InvalidInput],
       reduce(state, input, { errors }) {
         const organization = assertLive(
           state.organization,

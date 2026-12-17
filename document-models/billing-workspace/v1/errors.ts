@@ -10,127 +10,100 @@
  */
 import { ph } from "document-model";
 
-export const WORKSPACE_ERRORS = {
-  Forbidden: {
-    code: "FORBIDDEN",
-    description: "The actor's membership or role does not allow this.",
-  },
-  NotFound: {
-    code: "NOT_FOUND",
-    description: "No submission record with this id is available.",
-  },
-  InvalidInput: {
-    code: "INVALID_INPUT",
-    description: "The input breaks a rule; the message names the field.",
-  },
-  InvalidState: {
-    code: "INVALID_STATE",
-    description:
-      "The workspace or the record is not in a state that allows this.",
-  },
-  StaleRevision: {
-    code: "STALE_REVISION",
-    description: "The directory changed since the actor read it.",
-  },
-  LastAdmin: {
-    code: "LAST_ADMIN",
-    description: "The change would leave no administrator.",
-  },
-  SelfAdminChange: {
-    code: "SELF_ADMIN_CHANGE",
-    description:
-      "The actor would drop their own administrator role, or change their own roles while the policy forbids it.",
-  },
-  SetupIncomplete: {
-    code: "SETUP_INCOMPLETE",
-    description: "Activation needs every role and separated finance roles.",
-  },
-  NotActive: {
-    code: "NOT_ACTIVE",
-    description: "The workspace is not set up or not active yet.",
-  },
-  AlreadyConfigured: {
-    code: "ALREADY_CONFIGURED",
-    description: "The workspace was already bootstrapped.",
-  },
-  SelfAction: {
-    code: "SELF_ACTION",
-    description:
-      "Nobody decides on their own invoice; with the separation policy, the approver does not pay.",
-  },
-  IdempotencyConflict: {
-    code: "IDEMPOTENCY_CONFLICT",
-    description: "The submission key was already claimed with other content.",
-  },
-  DuplicateInvoice: {
-    code: "DUPLICATE_INVOICE",
-    description: "The invoice number is live, returned or finally rejected.",
-  },
-  PayAfterNotReached: {
-    code: "PAY_AFTER_NOT_REACHED",
-    description: "The invoice cannot be scheduled before its pay-after date.",
-  },
-  LimitReached: {
-    code: "LIMIT_REACHED",
-    description: "Too many of the contributor's submissions wait for review.",
-  },
-  SecondAdminRequired: {
-    code: "SECOND_ADMIN_REQUIRED",
-    description:
-      "Turning a policy off needs a second administrator to confirm (ADR 0013).",
-  },
-} as const;
+export const Forbidden = ph.error("Forbidden", {
+  description: "The actor's membership or role does not allow this.",
+});
 
-/**
- * One `ph.error` class per declared error, under its key, with the code and
- * description above. An operation lists the ones it throws with `errorsOf`.
- */
-export const WORKSPACE_ERROR_CLASSES = {
-  Forbidden: ph.error("Forbidden", WORKSPACE_ERRORS.Forbidden),
-  NotFound: ph.error("NotFound", WORKSPACE_ERRORS.NotFound),
-  InvalidInput: ph.error("InvalidInput", WORKSPACE_ERRORS.InvalidInput),
-  InvalidState: ph.error("InvalidState", WORKSPACE_ERRORS.InvalidState),
-  StaleRevision: ph.error("StaleRevision", WORKSPACE_ERRORS.StaleRevision),
-  LastAdmin: ph.error("LastAdmin", WORKSPACE_ERRORS.LastAdmin),
-  SelfAdminChange: ph.error(
-    "SelfAdminChange",
-    WORKSPACE_ERRORS.SelfAdminChange,
-  ),
-  SetupIncomplete: ph.error(
-    "SetupIncomplete",
-    WORKSPACE_ERRORS.SetupIncomplete,
-  ),
-  NotActive: ph.error("NotActive", WORKSPACE_ERRORS.NotActive),
-  AlreadyConfigured: ph.error(
-    "AlreadyConfigured",
-    WORKSPACE_ERRORS.AlreadyConfigured,
-  ),
-  SelfAction: ph.error("SelfAction", WORKSPACE_ERRORS.SelfAction),
-  IdempotencyConflict: ph.error(
-    "IdempotencyConflict",
-    WORKSPACE_ERRORS.IdempotencyConflict,
-  ),
-  DuplicateInvoice: ph.error(
-    "DuplicateInvoice",
-    WORKSPACE_ERRORS.DuplicateInvoice,
-  ),
-  PayAfterNotReached: ph.error(
-    "PayAfterNotReached",
-    WORKSPACE_ERRORS.PayAfterNotReached,
-  ),
-  LimitReached: ph.error("LimitReached", WORKSPACE_ERRORS.LimitReached),
-  SecondAdminRequired: ph.error(
-    "SecondAdminRequired",
-    WORKSPACE_ERRORS.SecondAdminRequired,
-  ),
+export const NotFound = ph.error("NotFound", {
+  description: "No submission record with this id is available.",
+});
+
+export const InvalidInput = ph.error("InvalidInput", {
+  description: "The input breaks a rule; the message names the field.",
+});
+
+export const InvalidState = ph.error("InvalidState", {
+  description:
+    "The workspace or the record is not in a state that allows this.",
+});
+
+export const StaleRevision = ph.error("StaleRevision", {
+  description: "The directory changed since the actor read it.",
+});
+
+export const LastAdmin = ph.error("LastAdmin", {
+  description: "The change would leave no administrator.",
+});
+
+export const SelfAdminChange = ph.error("SelfAdminChange", {
+  description:
+    "The actor would drop their own administrator role, or change their own roles while the policy forbids it.",
+});
+
+export const SetupIncomplete = ph.error("SetupIncomplete", {
+  description: "Activation needs every role and separated finance roles.",
+});
+
+export const NotActive = ph.error("NotActive", {
+  description: "The workspace is not set up or not active yet.",
+});
+
+export const AlreadyConfigured = ph.error("AlreadyConfigured", {
+  description: "The workspace was already bootstrapped.",
+});
+
+export const SelfAction = ph.error("SelfAction", {
+  description:
+    "Nobody decides on their own invoice; with the separation policy, the approver does not pay.",
+});
+
+export const IdempotencyConflict = ph.error("IdempotencyConflict", {
+  description: "The submission key was already claimed with other content.",
+});
+
+export const DuplicateInvoice = ph.error("DuplicateInvoice", {
+  description: "The invoice number is live, returned or finally rejected.",
+});
+
+export const PayAfterNotReached = ph.error("PayAfterNotReached", {
+  description: "The invoice cannot be scheduled before its pay-after date.",
+});
+
+export const LimitReached = ph.error("LimitReached", {
+  description: "Too many of the contributor's submissions wait for review.",
+});
+
+export const SecondAdminRequired = ph.error("SecondAdminRequired", {
+  description:
+    "Turning a policy off needs a second administrator to confirm (ADR 0013).",
+});
+
+/** Every error of the model, under its name. */
+export const WORKSPACE_ERRORS = {
+  Forbidden,
+  NotFound,
+  InvalidInput,
+  InvalidState,
+  StaleRevision,
+  LastAdmin,
+  SelfAdminChange,
+  SetupIncomplete,
+  NotActive,
+  AlreadyConfigured,
+  SelfAction,
+  IdempotencyConflict,
+  DuplicateInvoice,
+  PayAfterNotReached,
+  LimitReached,
+  SecondAdminRequired,
 } as const;
 
 export type WorkspaceErrorKey = keyof typeof WORKSPACE_ERRORS;
 export type WorkspaceErrorCode =
-  (typeof WORKSPACE_ERRORS)[WorkspaceErrorKey]["code"];
+  (typeof WORKSPACE_ERRORS)[WorkspaceErrorKey]["errorCode"];
 
 export const WORKSPACE_ERROR_CODES = Object.values(WORKSPACE_ERRORS).map(
-  (error) => error.code,
+  (error) => error.errorCode,
 ) as readonly WorkspaceErrorCode[];
 
 /** The declared error classes a reducer receives in `context.errors`. */

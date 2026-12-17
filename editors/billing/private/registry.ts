@@ -162,6 +162,13 @@ export interface WorkspaceRegistry {
     documentId: string,
     kind: OwnedDocumentKind,
   ): boolean;
+  /**
+   * Takes a deleted draft out of the private space: out of every device index
+   * of the account (its id and its links), then drops its ownership binding.
+   * The binding goes last, so a failure half-way never leaves a listed id
+   * that no account owns. Safe to run again; it never creates an index.
+   */
+  forgetDraft(account: AccountKey, draftId: string): Promise<void>;
   connect(account: AccountKey, personal: PersonalDriveRecord): Promise<void>;
   /** Forgets the personal drive on this device; new drafts go to the device. */
   disconnect(account: AccountKey): Promise<void>;
@@ -572,6 +579,23 @@ export function createIndexRegistry({
 
     isOwnedDocument: (account, documentId, kind) =>
       anchors?.isOwnedDocument(account, documentId, kind) ?? false,
+
+    async forgetDraft(account, draftId) {
+      if (anchors === null) {
+        throw new PrivateSpaceRefusal(NO_BROWSER_STORAGE_REASON, "none");
+      }
+      // Every index that names it: two tabs may once have made two indexes.
+      for (const entry of await ready(account)) {
+        const listed =
+          (entry.state.draftIds ?? []).includes(draftId) ||
+          entry.state.links.some((link) => link.draftId === draftId);
+        if (!listed) continue;
+        await write(entry.documentId, [
+          actions.forgetDraft({ draftId, at: now() }),
+        ]);
+      }
+      anchors.unbindDocument(account, draftId, "draft");
+    },
 
     connect: (account, personal) =>
       updateDevice(account, [actions.connectPersonalDrive(personal)]),

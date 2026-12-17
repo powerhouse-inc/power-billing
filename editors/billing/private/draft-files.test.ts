@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  attachmentHashesIn,
   DEVICE_STORAGE_FULL,
   FILE_NOT_ON_DEVICE,
   FILE_NOT_ON_PERSONAL,
@@ -23,6 +24,10 @@ function memoryBackend() {
     get: (hash) => Promise.resolve(files.get(hash)),
     put: (hash, file) => {
       files.set(hash, file);
+      return Promise.resolve();
+    },
+    delete: (hash) => {
+      files.delete(hash);
       return Promise.resolve();
     },
   };
@@ -123,6 +128,7 @@ describe("device file store (ADR 0020)", () => {
     const service = createDeviceAttachmentService({
       get: () => Promise.resolve(undefined),
       put: () => Promise.reject(quota),
+      delete: () => Promise.resolve(),
     });
     await expect(keep(service, "big", "big.pdf")).rejects.toThrow(
       DEVICE_STORAGE_FULL,
@@ -219,6 +225,7 @@ describe("personal Switchboard file store (ADR 0020)", () => {
     const deviceSvc = withWriteCheck(
       createDeviceAttachmentService({
         get: () => Promise.resolve(undefined),
+        delete: () => Promise.resolve(),
         put: () => {
           puts += 1;
           return Promise.resolve();
@@ -284,5 +291,23 @@ describe("personal Switchboard file store (ADR 0020)", () => {
     expect(calls).toEqual([
       "POST https://alice.example/attachments/reservations",
     ]);
+  });
+});
+
+describe("the files a draft refers to (ticket 41)", () => {
+  it("finds each v1 reference once, in state or history, and nothing else", () => {
+    const a = hashOf("a");
+    const b = hashOf("b");
+    expect(
+      attachmentHashesIn({
+        state: {
+          baseInvoice: refOf("a"),
+          lineItems: [{ receipts: [refOf("b")] }],
+        },
+        operations: [{ action: { input: { ref: refOf("a") } } }],
+        other: ["attachment://v1:short", "https://x.example/a.pdf", null],
+      }).sort(),
+    ).toEqual([a, b].sort());
+    expect(attachmentHashesIn(undefined)).toEqual([]);
   });
 });

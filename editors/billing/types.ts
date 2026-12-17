@@ -10,6 +10,7 @@ import type {
   SubmissionSummary,
 } from "../../billing/protocol.js";
 import type { Stage } from "./vocabulary.js";
+import type { DraftLocation } from "./private/workspace.js";
 
 export type BillingPage =
   | "My invoices"
@@ -56,6 +57,8 @@ export interface DraftBillingEntry extends BillingEntryBase {
   isPrivate: true;
   scope: "contributor";
   draftDoc: InvoiceDocument;
+  /** Where the private draft is kept; absent when not known. */
+  location?: DraftLocation;
   linkedSubmissionId: string | null;
   /** The linked submission when it is in the contributor's own list, else null. */
   linkedSubmission: SubmissionSummary | null;

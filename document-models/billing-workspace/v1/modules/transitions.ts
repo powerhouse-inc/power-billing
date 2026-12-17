@@ -21,11 +21,18 @@ import {
   TransitionAction,
   TransitionOutcome,
 } from "../definition.js";
-import { fail } from "../errors.js";
+import {
+  fail,
+  Forbidden,
+  InvalidInput,
+  InvalidState,
+  NotFound,
+  PayAfterNotReached,
+  SelfAction,
+} from "../errors.js";
 import {
   assertLive,
   DETAIL_MAX,
-  errorsOf,
   findRecord,
   hasRole,
   REASON_MAX,
@@ -271,13 +278,13 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
         description:
           "Check role, self-action, policy and status, and mark the decision pending.",
         input: BeginTransitionInput,
-        errors: errorsOf(
-          "InvalidState",
-          "NotFound",
-          "Forbidden",
-          "SelfAction",
-          "PayAfterNotReached",
-        ),
+        errors: [
+          InvalidState,
+          NotFound,
+          Forbidden,
+          SelfAction,
+          PayAfterNotReached,
+        ],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           const found = findRecord(state.submissions, input.id);
@@ -390,7 +397,7 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
         description:
           "Record the invoice action's outcome: APPLIED moves the mirror and adds an event; both clear the pending decision.",
         input: CompleteTransitionInput,
-        errors: errorsOf("InvalidState", "NotFound", "InvalidInput"),
+        errors: [InvalidState, NotFound, InvalidInput],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           const found = findRecord(state.submissions, input.id);
@@ -439,7 +446,7 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
         description:
           "Repair: record a decision that completed FAILED but whose invoice job applied afterwards, exactly as an APPLIED COMPLETE would, with the decision's own actor.",
         input: SettleLateTransitionInput,
-        errors: errorsOf("InvalidState", "NotFound", "InvalidInput"),
+        errors: [InvalidState, NotFound, InvalidInput],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           const found = findRecord(state.submissions, input.id);
@@ -471,7 +478,7 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
         description:
           "Repair: forget a failed decision once no job sent for it can apply: the invoice's operations show each refused, or the reactor shows each failed or lost.",
         input: DismissFailedTransitionInput,
-        errors: errorsOf("InvalidState", "NotFound"),
+        errors: [InvalidState, NotFound],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           const found = findRecord(state.submissions, input.id);

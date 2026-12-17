@@ -76,6 +76,15 @@ export interface DeviceAnchors {
     documentId: string,
     kind: OwnedDocumentKind,
   ): boolean;
+  /**
+   * Drops the account's binding of a deleted draft or profile. Dropping one
+   * that is not bound changes nothing. Another account's bindings stay.
+   */
+  unbindDocument(
+    account: AccountKey,
+    documentId: string,
+    kind: OwnedDocumentKind,
+  ): void;
   /** Retires every index the account still uses on this device. */
   retire(account: AccountKey): void;
   /** Every organization drive this device opened Billing on, and its hosts. */
@@ -461,6 +470,18 @@ export function storageDeviceAnchors(storage: AnchorStorage): DeviceAnchors {
       return kind === "draft"
         ? owned.drafts.includes(documentId)
         : owned.profiles.includes(documentId);
+    },
+
+    unbindDocument(account, documentId, kind) {
+      const owned = readOwned(account);
+      const list = kind === "draft" ? owned.drafts : owned.profiles;
+      if (!list.includes(documentId)) return;
+      const rest = list.filter((id) => id !== documentId);
+      const next: StoredOwnedDocuments =
+        kind === "draft"
+          ? { drafts: rest, profiles: owned.profiles }
+          : { drafts: owned.drafts, profiles: rest };
+      storage.setItem(ownedDocumentsKey(account), JSON.stringify(next));
     },
 
     retire(account) {

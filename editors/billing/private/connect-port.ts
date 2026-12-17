@@ -46,6 +46,7 @@ import type {
   ConnectSyncManager,
   LocalReactor,
 } from "./local-reactor.js";
+import { attachmentHashesIn } from "./draft-files.js";
 import type { RemoteRegistration } from "./personal-endpoint.js";
 import type { ContributorProfileEntry } from "./contributor-profile-model.js";
 import { PrivateSpaceRefusal } from "./registry.js";
@@ -449,6 +450,60 @@ export function createConnectStoragePort(
         document,
       );
       return created.id;
+    },
+
+    async readInvoiceFileHashes(documentId) {
+      const { client } = requireLocalReactor();
+      if (!(await client.read.isServed(documentId))) return [];
+      const document = await client.read.get(documentId);
+      // `get` may leave out the history; a removed file is only there.
+      const hashes = new Set(attachmentHashesIn(document.state));
+      const seenCursors = new Set<string>();
+      let page = await client.read.getOperations(documentId);
+      for (let count = 0; ; count += 1) {
+        for (const hash of attachmentHashesIn(page.results)) hashes.add(hash);
+        if (!page.nextCursor) break;
+        if (seenCursors.has(page.nextCursor) || count >= MAX_PAGES) {
+          throw new Error(
+            "Could not read the whole history of this draft. Nothing was deleted.",
+          );
+        }
+        seenCursors.add(page.nextCursor);
+        const pageOptions = (page as { options?: { limit?: number } }).options;
+        const limit =
+          typeof pageOptions?.limit === "number" ? pageOptions.limit : 100;
+        page =
+          typeof page.next === "function"
+            ? await page.next()
+            : await client.read.getOperations(
+                documentId,
+                undefined,
+                undefined,
+                {
+                  cursor: page.nextCursor,
+                  limit,
+                },
+              );
+      }
+      return [...hashes];
+    },
+
+    async deleteInvoice(documentId, driveId) {
+      const { client } = requireLocalReactor();
+      // Already gone: a repeated delete has nothing left to write.
+      if (!(await client.read.isServed(documentId))) return;
+      await assertAuthoritativeBeforeWrite(
+        documentId,
+        "Your private draft",
+        driveId,
+      );
+      // A loose draft has no parent; a personal one leaves its drive's node
+      // list too (Manage drive nodes: removeNode deletes a file's document).
+      const handle =
+        driveId === null
+          ? await client.write.deleteDocument(documentId)
+          : await client.write.drives.removeNode(driveId, documentId);
+      await handle.readable;
     },
 
     executeInvoice: (documentId, actions, allowedParent = null) =>

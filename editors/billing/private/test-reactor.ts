@@ -13,6 +13,7 @@ import {
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import type { Action } from "document-model";
 import { deviceAnchorKey, storageDeviceAnchors } from "./device-anchor.js";
+import { attachmentHashesIn } from "./draft-files.js";
 import {
   ContributorProfile,
   ContributorProfileRefusedError,
@@ -71,7 +72,11 @@ export function memoryReactor() {
   const failures = {
     executeIndexCall: null as number | null,
     calls: 0,
+    /** Makes the next `deleteInvoice` fail, as a rejected job would. */
+    deleteInvoice: false,
   };
+  /** Ids of deleted invoices: still taken, no longer served. */
+  const deletedInvoices = new Set<string>();
 
   const where = (driveId: string | null) => driveId ?? "loose";
   const stored = (id: string) =>
@@ -136,6 +141,32 @@ export function memoryReactor() {
       invoices.set(id, { driveId, doc });
       writes.push(`invoice:${where(driveId)}`);
       return id;
+    },
+    readInvoiceFileHashes: (documentId) => {
+      const entry = invoices.get(documentId);
+      return Promise.resolve(
+        entry
+          ? attachmentHashesIn([entry.doc.state, entry.doc.operations])
+          : [],
+      );
+    },
+    deleteInvoice: (documentId, driveId) => {
+      const entry = invoices.get(documentId);
+      if (!entry) return Promise.resolve();
+      if (allParents(documentId).some((parent) => parent !== driveId)) {
+        return Promise.reject(new Error("Draft has an unexpected parent."));
+      }
+      if (entry.driveId !== driveId) {
+        return Promise.reject(new Error(`invoice not in ${where(driveId)}`));
+      }
+      if (failures.deleteInvoice) {
+        failures.deleteInvoice = false;
+        return Promise.reject(new Error("Job failed"));
+      }
+      invoices.delete(documentId);
+      deletedInvoices.add(documentId);
+      writes.push(`invoice-delete:${where(driveId)}`);
+      return Promise.resolve();
     },
     executeInvoice: (
       documentId,
@@ -414,6 +445,7 @@ export function memoryReactor() {
     driveIds,
     indexes,
     invoices,
+    deletedInvoices,
     profiles,
     remotes,
     writes,

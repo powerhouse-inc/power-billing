@@ -49,6 +49,10 @@ function memoryBackend() {
       files.set(hash, file);
       return Promise.resolve();
     },
+    delete: (hash) => {
+      files.delete(hash);
+      return Promise.resolve();
+    },
   };
   return { backend, files };
 }

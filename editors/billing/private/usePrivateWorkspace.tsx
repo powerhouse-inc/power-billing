@@ -54,7 +54,9 @@ import { browserLock, createIndexRegistry } from "./registry.js";
 import type { PrivateDraftLink, WorkspaceRegistry } from "./registry.js";
 import {
   connectPersonalDrive,
+  deletePrivateDraft,
   disconnectPersonalDrive,
+  DRAFT_NOT_IN_SPACE_REASON,
   draftWriteProblem,
   loadPrivateWorkspace,
   privateSpaceProblem,
@@ -101,6 +103,12 @@ export interface PrivateWorkspace {
    * holding the draft. Never written to the app drive.
    */
   recordSubmission: (link: DraftSubmissionLink) => Promise<void>;
+  /**
+   * Deletes one of this account's private drafts, its files on this device,
+   * its id and links in the private index (ticket 41). Never touches the
+   * organization. Rejects with a user-facing message, leaving the draft listed.
+   */
+  deleteDraft: (draftId: string) => Promise<void>;
 }
 
 /** A private draft's submission, as the Billing shell shows it. */
@@ -230,11 +238,17 @@ export function usePrivateWorkspace({
   // This account's device file store (ADR 0020): one IndexedDB database per
   // account, opened on first use; null without browser storage.
   const viewAccount = view?.kind === "ready" ? view.account : null;
-  const deviceFiles = useMemo(() => {
-    if (viewAccount === null) return null;
-    const backend = indexedDbFileBackend(viewAccount);
-    return backend ? createDeviceAttachmentService(backend) : null;
-  }, [viewAccount]);
+  const deviceFileBackend = useMemo(
+    () => (viewAccount === null ? null : indexedDbFileBackend(viewAccount)),
+    [viewAccount],
+  );
+  const deviceFiles = useMemo(
+    () =>
+      deviceFileBackend
+        ? createDeviceAttachmentService(deviceFileBackend)
+        : null,
+    [deviceFileBackend],
+  );
 
   // The documents and drives whose changes reload the space.
   const scope = useRef<PrivateScope>(NO_SCOPE);
@@ -432,6 +446,34 @@ export function usePrivateWorkspace({
     [view, identityKey, registry, driveId],
   );
 
+  const deleteDraft = useCallback(
+    async (draftId: string) => {
+      if (view?.kind !== "ready") {
+        throw new Error("Your private workspace is not open.");
+      }
+      if (latestIdentity.current !== identityKey) {
+        throw new Error("The signed-in account changed. Try again.");
+      }
+      if (!view.drafts.some((draft) => draft.document.header.id === draftId)) {
+        throw new Error(DRAFT_NOT_IN_SPACE_REASON);
+      }
+      try {
+        await deletePrivateDraft({
+          account: view.account,
+          registry,
+          port,
+          organizationDriveId: driveId,
+          draftId,
+          deviceFiles: deviceFileBackend,
+        });
+      } finally {
+        // Reload either way: a step that ran is shown as it is now.
+        refresh();
+      }
+    },
+    [view, identityKey, registry, port, driveId, deviceFileBackend],
+  );
+
   const model = useSettingsModel({
     view,
     address,
@@ -485,8 +527,9 @@ export function usePrivateWorkspace({
       settings: <PrivateWorkspaceSettings model={model} />,
       links,
       recordSubmission,
+      deleteDraft,
     };
-  }, [view, create, model, recordSubmission, port, refresh]);
+  }, [view, create, model, recordSubmission, deleteDraft, port, refresh]);
 }
 
 /** The sync remotes as one comparable string. */
