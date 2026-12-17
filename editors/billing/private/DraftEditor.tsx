@@ -46,7 +46,7 @@ import {
 import { resolveLocalReactor } from "./connect-port.js";
 import { useDraftAccess } from "./draft-index.js";
 import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
-import { createGuardedDraftQueue } from "./guards.js";
+import { createGuardedDraftQueue, holdDeviceDraft } from "./guards.js";
 import type { DraftLocation } from "./workspace.js";
 
 export interface DraftEditorProps {
@@ -157,6 +157,11 @@ function GuardedDraft({
         ? openDraftAttachments({ draftId: id, location, service: attachments })
         : undefined,
     [id, location, attachments],
+  );
+  // A device-only draft is never written to a server, whoever sends it.
+  useLayoutEffect(
+    () => (location === "device" ? holdDeviceDraft(id) : undefined),
+    [id, location],
   );
   const guardedQueue = useMemo(
     () => createGuardedDraftQueue(dispatch, checkWrite),

@@ -224,6 +224,58 @@ export class EditorRequestBlockedError extends Error {
   }
 }
 
+export class DeviceDraftWriteBlockedError extends Error {
+  constructor(url: string) {
+    super(
+      `Billing stopped a private draft from being sent to ${url}. A draft kept on this device is never written to a server. Another app in this Connect redirected the change, so it was not saved.`,
+    );
+    this.name = "DeviceDraftWriteBlockedError";
+  }
+}
+
+/** Device-only drafts open in an editor, by id, with how many editors hold each. */
+const deviceDrafts = new Map<string, number>();
+
+/**
+ * Marks a device-only draft as open until the returned release runs. While it
+ * is, the network guard refuses every GraphQL write that names it.
+ *
+ * Billing writes such a draft through Connect's on-device reactor and checks
+ * that before each write, but the editor's own dispatch goes through the one
+ * client slot every app in a Connect shares. An app that reroutes that slot
+ * to a Switchboard (the knowledge vault did, before 1.0.54-dev.71) would send
+ * the draft's content there. This stops the request itself, whoever made it.
+ * A read that names the draft passes: it carries the id only.
+ */
+export function holdDeviceDraft(draftId: string): () => void {
+  deviceDrafts.set(draftId, (deviceDrafts.get(draftId) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const holders = (deviceDrafts.get(draftId) ?? 1) - 1;
+    if (holders > 0) deviceDrafts.set(draftId, holders);
+    else deviceDrafts.delete(draftId);
+  };
+}
+
+/** Whether a request is a GraphQL write that names an open device-only draft. */
+function writesDeviceDraft(init: RequestInit | undefined): boolean {
+  if (deviceDrafts.size === 0) return false;
+  const raw = init?.body;
+  const body =
+    typeof raw === "string"
+      ? raw
+      : raw instanceof URLSearchParams
+        ? raw.toString()
+        : null;
+  if (body === null || !/\bmutation\b/.test(body)) return false;
+  for (const draftId of deviceDrafts.keys()) {
+    if (body.includes(draftId)) return true;
+  }
+  return false;
+}
+
 /** The invoice package's add-on subgraph: PDF extraction, Request Finance, Safe. */
 function isBlockedEditorRequest(url: URL): boolean {
   const path = url.pathname.toLowerCase().replace(/\/+$/, "");
@@ -241,8 +293,10 @@ const installed = new WeakMap<
 >();
 
 /**
- * Blocks the invoice editor's add-on requests on `target` (the window) while
- * at least one guarded editor is mounted. Returns an idempotent release.
+ * Blocks the invoice editor's add-on requests, and every GraphQL write that
+ * names an open device-only draft (`holdDeviceDraft`), on `target` (the
+ * window) while at least one guarded editor is mounted. Returns an idempotent
+ * release.
  */
 export function installEditorNetworkGuard(target: GuardTarget): () => void {
   let state = installed.get(target);
@@ -260,6 +314,11 @@ export function installEditorNetworkGuard(target: GuardTarget): () => void {
       if (isBlockedEditorRequest(url)) {
         return Promise.reject(
           new EditorRequestBlockedError(url.origin + url.pathname),
+        );
+      }
+      if (writesDeviceDraft(init)) {
+        return Promise.reject(
+          new DeviceDraftWriteBlockedError(url.origin + url.pathname),
         );
       }
       return original.call(target, input, init);

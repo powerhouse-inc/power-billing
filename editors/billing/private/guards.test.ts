@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   DraftWriteStoppedError,
   guardDraftDispatch,
+  holdDeviceDraft,
   installEditorNetworkGuard,
   readOnlyDispatch,
 } from "./guards.js";
@@ -149,6 +150,35 @@ describe("installEditorNetworkGuard", () => {
     ).rejects.toThrow();
     await target.fetch("https://alice.example/graphql");
     expect(sent).toEqual(["https://alice.example/graphql"]);
+    release();
+  });
+
+  it("refuses a GraphQL write that names an open device-only draft, on any host, and lets its reads through", async () => {
+    const { sent, target } = fakeWindow();
+    const release = installEditorNetworkGuard(target);
+    const releaseDraft = holdDeviceDraft("draft-xyz");
+    const post = (query: string, id: string) =>
+      target.fetch("https://org-switchboard.example/graphql/r", {
+        method: "POST",
+        body: JSON.stringify({ query, variables: { idOrSlug: id } }),
+      });
+    const write =
+      "mutation MutateDocument($idOrSlug: String!, $actions: [JSONObject!]!) { mutateDocument(documentIdentifier: $idOrSlug, actions: $actions) { id } }";
+    const read =
+      "query GetDocument($idOrSlug: String!) { document(idOrSlug: $idOrSlug) { document { id } } }";
+
+    // Another app rerouted the editor's dispatch to a Switchboard.
+    await expect(post(write, "draft-xyz")).rejects.toThrow(
+      "Billing stopped a private draft from being sent to https://org-switchboard.example/graphql/r",
+    );
+    await post(read, "draft-xyz"); // the id only: how that app learns the draft is not the server's
+    await post(write, "another-document");
+    expect(sent).toHaveLength(2);
+
+    releaseDraft();
+    releaseDraft(); // idempotent
+    await post(write, "draft-xyz"); // closed: no longer a draft this editor holds
+    expect(sent).toHaveLength(3);
     release();
   });
 
