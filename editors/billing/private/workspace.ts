@@ -22,6 +22,7 @@ import type {
   ContributorProfileState,
 } from "./contributor-profile-model.js";
 import {
+  invoiceStartActions,
   organizationBillingDetailsToPayerActions,
   profilePrefillActions,
   profileToInvoiceIssuer,
@@ -183,6 +184,10 @@ export type DraftLocation = "device" | "personal";
 export interface CreatePrivateDraftOptions {
   /** Shared organization billing details to prefill the draft's payer ("To"). */
   organizationBillingDetails?: OrganizationBillingDetails | null;
+  /** The invoice number the draft starts with; left empty when not given. */
+  invoiceNo?: string;
+  /** The issue date the draft starts with (`YYYY-MM-DD`); empty when not given. */
+  dateIssued?: string;
 }
 
 export interface PrivateDraft {
@@ -941,6 +946,7 @@ async function createPrivateDraft(
     ...organizationBillingDetailsToPayerActions(
       options?.organizationBillingDetails,
     ),
+    ...invoiceStartActions(options),
   ];
 
   if (record.destination === "personal") {
