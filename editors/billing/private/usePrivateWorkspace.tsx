@@ -1,3 +1,6 @@
+import { actions as invoiceActions } from "@powerhousedao/invoice/document-models/invoice";
+import { guardDraftDispatch } from "./guards.js";
+import { draftAccessOf } from "./draft-index.js";
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import {
   ambientRenownTokenProvider,
@@ -74,7 +77,12 @@ export interface PrivateWorkspace {
   loading: boolean;
   /** Why the private workspace is closed, or null. When set, `drafts` is empty and `create` rejects. */
   error: string | null;
-  /** Creates a new private draft where the contributor chose; resolves with its id. */
+  /** Apply invoice header changes through the editor guard. */
+  editDraft: (
+    id: string,
+    changes: Parameters<typeof invoiceActions.editInvoice>[0],
+  ) => Promise<void>;
+  /** Creates a new private draft where the contributor chose. */
   create: (options?: CreatePrivateDraftOptions) => Promise<string>;
   /** Where new drafts are saved, e.g. "This device" or "Personal Switchboard · alice.example". */
   sourceLabel: string;
@@ -454,6 +462,22 @@ export function usePrivateWorkspace({
       loading: view === null,
       error: view?.kind === "refused" ? view.reason : null,
       create,
+      async editDraft(id, changes) {
+        const draft = ready?.drafts.find((d) => d.document.header.id === id);
+        const access = draftAccessOf(id);
+        if (!draft || access.kind !== "open")
+          throw new Error("Draft unavailable");
+        const action = invoiceActions.editInvoice(changes);
+        await new Promise<void>((resolve, reject) => {
+          const dispatch = guardDraftDispatch(() => {
+            void port
+              .executeInvoice(id, [action], draft.driveId)
+              .then(resolve, reject);
+          }, access.checkWrite);
+          dispatch(action, (errors) => reject(errors[0]));
+        });
+        refresh();
+      },
       sourceLabel: ready ? destinationLabel(ready) : LOADING_LABEL,
       personalDriveId: ready?.record.personal?.driveId ?? null,
       profile: ready?.profile?.state ?? null,
@@ -462,7 +486,7 @@ export function usePrivateWorkspace({
       links,
       recordSubmission,
     };
-  }, [view, create, model, recordSubmission]);
+  }, [view, create, model, recordSubmission, port, refresh]);
 }
 
 /** The sync remotes as one comparable string. */

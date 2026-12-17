@@ -26,7 +26,8 @@ import type { SyncIndicator, SyncTone } from "../lib/syncIndicator.js";
 import { GuardedConnectDocument } from "../private/editor-guards.js";
 import type { BillingEntry, BillingPage } from "../types.js";
 import { BillingAssistant, Mark } from "./BillingAssistant.js";
-import type { AgentRoles, Exchange } from "./BillingAssistant.js";
+import type { AgentContext } from "../agent/tools.js";
+import type { AgentRoles } from "./BillingAssistant.js";
 import { Dialog } from "./Primitives.js";
 import { SearchDialog } from "./SearchDialog.js";
 import type { SearchAction } from "./SearchDialog.js";
@@ -67,6 +68,7 @@ export function BillingShell({
   scopeLabel,
   chatScopeKey = scopeLabel,
   agentRoles,
+  agent,
   banner,
   locked = false,
   hasContributorAccess,
@@ -96,6 +98,7 @@ export function BillingShell({
    */
   chatScopeKey?: string;
   /** The user's actual roles, for the agent's suggested prompts (D13). */
+  agent?: AgentContext;
   agentRoles?: AgentRoles;
   /** Shown above every view and open document (sign-in or offline, B4). */
   banner?: ReactNode;
@@ -126,33 +129,11 @@ export function BillingShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [chat, setChat] = useState<"closed" | "dock" | "full">("closed");
-  const [chatSession, setChatSession] = useState<{
-    scope: string;
-    history: Exchange[];
-    text: string;
-  }>({ scope: chatScopeKey, history: [], text: "" });
   const askButtonRef = useRef<HTMLButtonElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // Derive scoped conversation and locked shell states during render
-  const history = chatSession.scope === chatScopeKey ? chatSession.history : [];
-  const text = chatSession.scope === chatScopeKey ? chatSession.text : "";
   const effectiveChat = locked ? "closed" : chat;
   const effectiveSearchOpen = !locked && searchOpen;
-
-  const setHistory = (next: Exchange[]) =>
-    setChatSession((prev) => ({
-      scope: chatScopeKey,
-      history: next,
-      text: prev.scope === chatScopeKey ? prev.text : "",
-    }));
-
-  const setText = (next: string) =>
-    setChatSession((prev) => ({
-      scope: chatScopeKey,
-      history: prev.scope === chatScopeKey ? prev.history : [],
-      text: next,
-    }));
 
   const hasOpenDocument =
     children !== null && children !== undefined && children !== false;
@@ -463,22 +444,14 @@ export function BillingShell({
           </div>
           {showAgent ? (
             <BillingAssistant
+              key={chatScopeKey}
               entries={entries}
+              access={agent}
               scopeLabel={scopeLabel}
-              hasContributorAccess={hasContributorAccess}
-              hasFinanceAccess={hasFinanceAccess}
               roles={agentRoles}
-              open={(entry) => {
-                if (fullAgent) setChat("closed");
-                onOpenEntry(entry);
-              }}
               full={fullAgent}
               onToggleFull={() => setChat(fullAgent ? "dock" : "full")}
               onClose={closeChat}
-              history={history}
-              onUpdateHistory={setHistory}
-              text={text}
-              onWriteText={setText}
             />
           ) : null}
         </div>

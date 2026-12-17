@@ -34,6 +34,7 @@ export interface UseBillingWorkspaceResult {
   endpointSource: string | null;
   /** Client ISO timestamp of the last successful workspace response. */
   lastRefreshedAt: string | null;
+  readWorkspace: () => Promise<Workspace>;
   refresh: () => Promise<void>;
   runCommand: (command: Command) => Promise<BillingResult<CommandOutput>>;
 }
@@ -484,6 +485,15 @@ export function useBillingWorkspace({
     endpointUrl: endpointResolution.ok ? endpointResolution.url : null,
     endpointSource: endpointResolution.ok ? endpointResolution.source : null,
     lastRefreshedAt,
+    async readWorkspace() {
+      const active = session.current;
+      if (!client || active?.key !== sessionKey)
+        throw new Error("Session ended");
+      const result = await client.fetchWorkspace(driveId, active.signal);
+      if (active.signal.aborted || !result.ok || foreignReply(result.data))
+        throw new Error("Workspace unavailable");
+      return result.data;
+    },
     refresh,
     runCommand,
   };

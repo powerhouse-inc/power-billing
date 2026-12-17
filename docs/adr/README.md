@@ -25,3 +25,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0021. The private space on this device has no drive](0021-the-private-space-has-no-drive.md)
 - [0022. The organization's billing details live in the Billing workspace and fill in the payer of a new draft](0022-organization-billing-details.md)
 - [0023. Live updates use a data-free change subscription with polling as fallback](0023-live-updates-via-data-free-subscription.md)
+- [0025. The Billing agent uses the signed-in person’s tools](0025-billing-agent.md)

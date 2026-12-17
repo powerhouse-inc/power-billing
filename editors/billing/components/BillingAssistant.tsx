@@ -1,16 +1,22 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUp,
-  ArrowUpRight,
-  ChevronRight,
-  FileText,
-  LockKeyhole,
   Maximize2,
   PanelRightOpen,
+  Settings,
   Sparkles,
   SquarePen,
   X,
 } from "lucide-react";
+import {
+  automatic,
+  defaultModel,
+  preferences,
+  testConnection,
+  turn,
+  type Connection,
+} from "../agent/openrouter.js";
+import { billingTools, type AgentContext } from "../agent/tools.js";
 import type { BillingEntry } from "../types.js";
 import {
   formatCurrencyTotals,
@@ -287,73 +293,149 @@ export function suggestedAgentPrompts(roles: AgentRoles): string[] {
   ].slice(0, 3);
 }
 
+type Line = { role: "user" | "assistant"; content: string };
+type Approval = { preview: string; answer: (yes: boolean) => void };
 export function BillingAssistant({
-  entries,
+  entries = [],
+  access,
+  roles,
   scopeLabel,
-  hasContributorAccess,
-  hasFinanceAccess,
-  roles = {
-    isContributor: hasContributorAccess,
-    isReviewer: hasFinanceAccess,
-    isPayments: hasFinanceAccess,
-    isFormerMember: false,
-  },
-  open,
   full,
   onToggleFull,
   onClose,
-  history,
-  onUpdateHistory,
-  text,
-  onWriteText,
 }: {
-  entries: readonly BillingEntry[];
-  scopeLabel: string;
-  hasContributorAccess: boolean;
-  hasFinanceAccess: boolean;
-  /** The user's actual roles; defaults from the two access flags. */
+  entries?: readonly BillingEntry[];
+  access?: AgentContext;
   roles?: AgentRoles;
-  open: (item: BillingEntry) => void;
+  scopeLabel: string;
   full: boolean;
   onToggleFull: () => void;
   onClose: () => void;
-  history: readonly Exchange[];
-  onUpdateHistory: (next: Exchange[]) => void;
-  text: string;
-  onWriteText: (value: string) => void;
 }) {
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    inputRef.current?.focus({ preventScroll: true });
-  }, [full]);
-
-  useEffect(() => {
-    if (bodyRef.current) {
-      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
-    }
-  }, [history]);
-
-  const entryByKey = useMemo(() => {
-    const map = new Map<string, BillingEntry>();
-    for (const entry of entries) {
-      map.set(entry.key, entry);
-    }
-    return map;
-  }, [entries]);
-
-  const prompts = suggestedAgentPrompts(roles);
-
-  function send(message: string) {
-    const clean = message.trim();
-    if (!clean) return;
-    const reply = answerBillingQuestion(clean, entries, hasFinanceAccess);
-    onUpdateHistory([...history, reply]);
-    onWriteText("");
-    inputRef.current?.focus();
+  const person = access?.account ?? "";
+  const store = preferences(person);
+  const [connection, setConnection] = useState<Connection | null>(() =>
+    store.read(),
+  );
+  const [model, setModel] = useState(connection?.model ?? defaultModel);
+  const [secret, setSecret] = useState("");
+  const [settings, setSettings] = useState(!connection);
+  const [auto, setAuto] = useState(() => automatic(person));
+  const [privateOn, setPrivate] = useState(false);
+  const [bank, setBank] = useState(false);
+  const [lines, setLines] = useState<Line[]>([]);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [approval, setApproval] = useState<Approval | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => () => active.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (body.current) body.current.scrollTop = body.current.scrollHeight;
+  }, [lines, approval, error]);
+  function clear() {
+    active.current?.abort();
+    active.current = null;
+    setApproval(null);
+    setBusy(false);
+    setLines([]);
+    setError("");
+    setMessage("");
   }
-
+  function save(next: Connection | null) {
+    clear();
+    if (!store.save(next))
+      setError("Storage unavailable. This change only lasts until reload.");
+    setConnection(next);
+    setPrivate(false);
+    setBank(false);
+    setSecret("");
+    setSettings(!next);
+  }
+  async function connect() {
+    const key = secret.trim() || connection?.key;
+    if (!key || !model.trim() || !person || busy) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy(true);
+    try {
+      if (secret.trim()) await testConnection(key, controller.signal);
+      if (!controller.signal.aborted) save({ key, model: model.trim() });
+    } catch {
+      if (!controller.signal.aborted) {
+        setError("Could not verify the key with OpenRouter.");
+        setBusy(false);
+      }
+    }
+  }
+  async function send(question: string) {
+    if (!access || !question.trim() || busy) return;
+    if (!connection) {
+      const reply = answerBillingQuestion(
+        question,
+        entries,
+        Boolean(roles?.isPayments || roles?.isReviewer),
+      );
+      setMessage("");
+      setLines([
+        ...lines,
+        { role: "user", content: reply.question },
+        { role: "assistant", content: reply.answer },
+      ]);
+      return;
+    }
+    const controller = new AbortController();
+    active.current = controller;
+    const { signal } = controller;
+    const history: Line[] = [
+      ...lines,
+      { role: "user", content: question.trim() },
+    ];
+    setMessage("");
+    setLines(history);
+    setBusy(true);
+    setError("");
+    let answer = "";
+    try {
+      await turn(
+        connection,
+        history,
+        billingTools(access, privateOn),
+        async (preview) => {
+          if (signal.aborted) return false;
+          if (automatic(person)) return true;
+          return new Promise<boolean>((resolve) => {
+            signal.addEventListener("abort", () => resolve(false), {
+              once: true,
+            });
+            setApproval({
+              preview,
+              answer: (yes) => {
+                setApproval(null);
+                resolve(yes && !signal.aborted);
+              },
+            });
+          });
+        },
+        bank,
+        signal,
+        (part) => {
+          if (!signal.aborted) {
+            answer += part;
+            setLines([...history, { role: "assistant", content: answer }]);
+          }
+        },
+      );
+    } catch {
+      if (!signal.aborted)
+        setError(
+          "OpenRouter could not finish. Check your key, model and connection. Check Billing before retrying changes.",
+        );
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
   return (
     <section
       className={full ? "ba-agent ba-full" : "ba-agent"}
@@ -365,124 +447,160 @@ export function BillingAssistant({
           Billing agent
         </span>
         <button
-          type="button"
-          aria-label="New conversation"
-          title="New conversation"
-          onClick={() => {
-            onUpdateHistory([]);
-            onWriteText("");
-            inputRef.current?.focus();
-          }}
+          aria-label="Chat settings"
+          onClick={() => setSettings(!settings)}
         >
+          <Settings />
+        </button>
+        <button aria-label="New conversation" onClick={clear}>
           <SquarePen />
         </button>
         <button
-          type="button"
           aria-label={full ? "Dock agent" : "Expand agent"}
-          title={full ? "Dock agent" : "Expand agent"}
           onClick={onToggleFull}
         >
           {full ? <PanelRightOpen /> : <Maximize2 />}
         </button>
-        <button
-          type="button"
-          aria-label="Close agent"
-          title="Close agent"
-          onClick={onClose}
-        >
+        <button aria-label="Close agent" onClick={onClose}>
           <X />
         </button>
       </div>
-      <div className="ba-chat-body" ref={bodyRef}>
-        <div className="ba-inner">
+      <div className="ba-chat-body" ref={body}>
+        <div className="ba-inner" style={{ overflowWrap: "anywhere" }}>
           <p className="bl-note">{scopeLabel}</p>
-          {history.length === 0 && (
-            <>
-              <h2>
-                {hasFinanceAccess && !hasContributorAccess
-                  ? "What needs your attention?"
-                  : "How can I help with billing?"}
-              </h2>
-              <p className="bl-muted">
-                {hasFinanceAccess && !hasContributorAccess
-                  ? "Check authorized submissions and upcoming payments."
-                  : "Find an invoice, check totals by currency, or review payment status."}
+          {(settings || !connection) && (
+            <div className="ba-prompts">
+              <strong>OpenRouter</strong>
+              <p>
+                Your key stays in this browser for your account and goes only to
+                OpenRouter. Once connected, messages and organization data you
+                can read may go to OpenRouter and the chosen model’s provider.
               </p>
-              <div className="ba-prompts">
-                {prompts.map((q) => (
-                  <button type="button" key={q} onClick={() => send(q)}>
-                    {q}
-                    <ArrowUpRight aria-hidden />
+              <label>
+                {connection ? "Replace key" : "OpenRouter API key"}
+                <input
+                  style={{ display: "block", width: "100%" }}
+                  type="password"
+                  autoComplete="off"
+                  aria-label="OpenRouter API key"
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                />
+              </label>
+              <label>
+                Model ID
+                <input
+                  aria-label="Model ID"
+                  style={{ display: "block", width: "100%" }}
+                  list="billing-models"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                />
+              </label>
+              <datalist id="billing-models">
+                <option value={defaultModel} />
+              </datalist>
+              <button
+                disabled={
+                  busy || !model.trim() || (!secret.trim() && !connection)
+                }
+                onClick={() => void connect()}
+              >
+                {connection ? "Save changes" : "Connect"}
+              </button>
+              {connection && (
+                <>
+                  <button onClick={() => save(null)}>Remove key</button>
+                  <label>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label="Auto-approve"
+                      checked={auto}
+                      onChange={(e) =>
+                        setAuto(automatic(person, e.target.checked))
+                      }
+                    />{" "}
+                    Auto-approve
+                  </label>
+                  <p>
+                    Allow changes automatically in all your Billing chats in
+                    this browser. The agent can make mistakes or follow
+                    misleading invoice text.
+                  </p>
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label="Private space"
+                      checked={privateOn}
+                      onChange={(e) => {
+                        clear();
+                        setPrivate(e.target.checked);
+                      }}
+                    />{" "}
+                    Allow private tools. Drafts and your private profile may go
+                    to OpenRouter and the chosen model’s provider.
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label="Bank details"
+                      checked={bank}
+                      onChange={(e) => {
+                        clear();
+                        setBank(e.target.checked);
+                      }}
+                    />{" "}
+                    Include bank details in this chat
+                  </label>
+                  <button onClick={() => setSettings(false)}>
+                    Back to chat
                   </button>
-                ))}
-              </div>
-            </>
+                </>
+              )}
+            </div>
           )}
-          <div role="log" aria-label="Conversation">
-            {history.map(({ id, question, answer, entryKeys }) => (
-              <div className="ba-turn" key={id}>
-                <p>{question}</p>
-                <div className="bl-row">
-                  <Mark />
-                  Billing agent
-                </div>
-                <p>{answer}</p>
-                {entryKeys.map((entryKey) => {
-                  const entry = entryByKey.get(entryKey);
-                  if (!entry) return null;
-                  return (
-                    <button
-                      type="button"
-                      className="ba-link"
-                      key={entryKey}
-                      onClick={() => open(entry)}
-                    >
-                      {entry.isPrivate ? (
-                        <LockKeyhole aria-hidden="true" />
-                      ) : (
-                        <FileText aria-hidden="true" />
-                      )}
-                      <span>
-                        {entry.invoiceNo}
-                        <small>
-                          {
-                            getStageMeta(
-                              entry.status,
-                              isFinalRejection(entry),
-                            )[0]
-                          }{" "}
-                          ·{" "}
-                          {entry.scope !== "contributor"
-                            ? entry.contributorName
-                            : entry.organizationName}
-                        </small>
-                      </span>
-                      <b className="bl-money">
-                        {formatMoney(entry.amount, entry.currency)}
-                      </b>
-                      <ChevronRight aria-hidden="true" />
-                    </button>
-                  );
-                })}
+          {!lines.length && roles && (
+            <div className="ba-prompts">
+              {suggestedAgentPrompts(roles).map((q) => (
+                <button key={q} onClick={() => setMessage(q)}>
+                  {q}
+                </button>
+              ))}
+            </div>
+          )}
+          <div role="log">
+            {lines.map((l, i) => (
+              <div className="ba-turn" key={i}>
+                <strong>{l.role === "user" ? "You" : "Billing agent"}</strong>
+                <p style={{ whiteSpace: "pre-wrap" }}>{l.content}</p>
               </div>
             ))}
           </div>
+          {approval && (
+            <div className="ba-prompts">
+              <strong>Allow this change?</strong>
+              <pre style={{ whiteSpace: "pre-wrap" }}>{approval.preview}</pre>
+              <button onClick={() => approval.answer(true)}>Allow</button>
+              <button onClick={() => approval.answer(false)}>Decline</button>
+            </div>
+          )}
+          {error && <p role="alert">{error}</p>}
         </div>
       </div>
       <div className="ba-inner ba-composer">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            send(text);
+            void send(message);
           }}
         >
           <textarea
-            ref={inputRef}
             aria-label="Message Billing agent"
-            placeholder="Ask about your invoices…"
+            placeholder="Ask about billing…"
             rows={2}
-            value={text}
-            onChange={(e) => onWriteText(e.target.value)}
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
             onKeyDown={(e) => {
               if (
                 e.key === "Enter" &&
@@ -490,18 +608,24 @@ export function BillingAssistant({
                 !e.nativeEvent.isComposing
               ) {
                 e.preventDefault();
-                send(text);
+                void send(message);
               }
             }}
           />
           <div className="bl-between">
-            <span className="bl-note">Local assistant · Read only</span>
+            <span className="bl-note">
+              {busy ? "Working…" : (connection?.model ?? "Local · Read only")}
+              {auto ? " · Auto-approve on" : ""}
+              {privateOn ? " · Private on" : ""}
+              {bank ? " · Bank details on" : ""}
+            </span>
             <button
-              type="submit"
+              type="button"
               aria-label="Send message"
-              disabled={!text.trim()}
+              disabled={busy || !message.trim()}
+              onClick={() => void send(message)}
             >
-              <ArrowUp aria-hidden />
+              <ArrowUp />
             </button>
           </div>
         </form>
