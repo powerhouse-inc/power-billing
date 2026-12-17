@@ -11,7 +11,8 @@
  *   own publication flow, never through the editor.
  * - `installEditorNetworkGuard` blocks the editor's calls to the
  *   `invoice-addon` subgraph (PDF extraction, Request Finance, Safe), which
- *   would otherwise send private invoice data to the organization host.
+ *   would otherwise send private invoice data to the organization host, and
+ *   the history view's signer lookups while it is open (`holdDraftHistory`).
  */
 import type { DocumentDispatch } from "@powerhousedao/reactor-browser";
 import type { Action } from "document-model";
@@ -263,6 +264,39 @@ export function holdDeviceDraft(draftId: string): () => void {
   };
 }
 
+export class HistoryLookupBlockedError extends Error {
+  constructor(url: string) {
+    super(
+      `Billing stopped the history view from looking up a signer at ${url}. The history of a private draft is read on this device only.`,
+    );
+    this.name = "HistoryLookupBlockedError";
+  }
+}
+
+/**
+ * The design system's revision history looks up each signer's ENS name and
+ * avatar on this host. That would tell a third party whose draft is open.
+ */
+const ENS_LOOKUP_HOST = "api.ensdata.net";
+
+/** Open draft history views. */
+let historyViews = 0;
+
+/**
+ * Marks a draft's history view as open until the returned release runs.
+ * While one is, the network guard refuses the view's signer lookups, so
+ * opening the history sends no request anywhere.
+ */
+export function holdDraftHistory(): () => void {
+  historyViews += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    historyViews -= 1;
+  };
+}
+
 /** Whether a request is a GraphQL write that names an open device-only draft. */
 function writesDeviceDraft(init: RequestInit | undefined): boolean {
   if (deviceDrafts.size === 0) return false;
@@ -297,8 +331,9 @@ const installed = new WeakMap<
 >();
 
 /**
- * Blocks the invoice editor's add-on requests, and every GraphQL write that
- * names an open device-only draft (`holdDeviceDraft`), on `target` (the
+ * Blocks the invoice editor's add-on requests, the history view's signer
+ * lookups (`holdDraftHistory`), and every GraphQL write that names an open
+ * device-only draft (`holdDeviceDraft`), on `target` (the
  * window) while at least one guarded editor is mounted. Returns an idempotent
  * release.
  */
@@ -318,6 +353,11 @@ export function installEditorNetworkGuard(target: GuardTarget): () => void {
       if (isBlockedEditorRequest(url)) {
         return Promise.reject(
           new EditorRequestBlockedError(url.origin + url.pathname),
+        );
+      }
+      if (historyViews > 0 && url.hostname === ENS_LOOKUP_HOST) {
+        return Promise.reject(
+          new HistoryLookupBlockedError(url.origin + url.pathname),
         );
       }
       if (writesDeviceDraft(init)) {

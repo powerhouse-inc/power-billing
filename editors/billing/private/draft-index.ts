@@ -12,6 +12,7 @@
  * access immediately, cancels in-flight transfers and invalidates pending
  * checks without disturbing a newer mount's publication.
  */
+import type { Operation } from "document-model";
 import { useSyncExternalStore } from "react";
 import type { AttachmentService } from "./attachments.js";
 import type { DraftLocation } from "./workspace.js";
@@ -45,6 +46,11 @@ export type DraftIndex =
         checkWrite: WriteCheck,
         signal?: AbortSignal,
       ) => AttachmentService | null;
+      /**
+       * One scope of a draft's history, read through the private storage
+       * port from the on-device reactor (never `window.ph.reactorClient`).
+       */
+      readOperations?: (id: string, scope: string) => Promise<Operation[]>;
     }
   /** The private space is closed: no draft may be opened or written. */
   | { kind: "closed"; reason: string };
@@ -58,6 +64,11 @@ export type DraftAccess =
       checkWrite: WriteCheck;
       /** Where the draft's files are kept, or null when files can't be kept. */
       attachments: AttachmentService | null;
+      /**
+       * The draft's operations of one scope, oldest first, while it is still
+       * one of this session's drafts. Reads the device only.
+       */
+      readHistory: (scope: string) => Promise<Operation[]>;
     }
   | { kind: "closed"; reason: string }
   /** Not one of this account's private drafts (or the space is loading). */
@@ -165,6 +176,34 @@ async function writeProblemOf(
   return problem;
 }
 
+/**
+ * One scope of a draft's history, only while the draft is still in the
+ * published index of the session that opened it: the same ownership check
+ * the editor passed to open it.
+ */
+async function historyOf(
+  id: string,
+  scope: string,
+  boundOwner: object | null,
+): Promise<Operation[]> {
+  const ended = () => boundOwner !== null && currentOwner !== boundOwner;
+  if (ended()) throw new Error(SESSION_ENDED_REASON);
+  const index = current;
+  if (index === null) {
+    throw new Error("Your private workspace is still loading.");
+  }
+  if (index.kind === "closed") throw new Error(index.reason);
+  if (!index.drafts.has(id)) {
+    throw new Error("This draft is no longer in your private workspace.");
+  }
+  if (!index.readOperations) {
+    throw new Error("Billing cannot read the history of this draft here.");
+  }
+  const operations = await index.readOperations(id, scope);
+  if (ended()) throw new Error(SESSION_ENDED_REASON);
+  return operations;
+}
+
 /** The draft's access now; `useDraftAccess` follows it in React. */
 export function draftAccessOf(id: string): DraftAccess {
   const cached = accessCache.get(id);
@@ -184,6 +223,7 @@ export function draftAccessOf(id: string): DraftAccess {
         attachments:
           current.attachmentsFor?.(entry, checkWrite, sessionAbort?.signal) ??
           null,
+        readHistory: (scope) => historyOf(id, scope, boundOwner),
       };
     }
   }

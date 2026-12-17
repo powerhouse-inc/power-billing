@@ -320,6 +320,8 @@ export function usePrivateWorkspace({
                 registry.isOwnedDocument(view.account, id, "draft"),
             }),
           onWriteStopped: refresh,
+          // The history of an open draft, from the on-device reactor only.
+          readOperations: (id, scope) => port.readInvoiceOperations(id, scope),
           // Files stay where the draft is: this browser, or the personal
           // Switchboard named explicitly (never Connect's first backend).
           attachmentsFor: (entry, checkWrite, signal) => {

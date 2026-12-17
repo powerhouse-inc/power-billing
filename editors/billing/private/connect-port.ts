@@ -25,7 +25,7 @@ import {
   ContributorProfile,
   ContributorProfileRefusedError,
 } from "./contributor-profile-model.js";
-import type { Action, PHDocument } from "document-model";
+import type { Action, Operation, PHDocument } from "document-model";
 import {
   addDocument,
   DriveCollectionId,
@@ -108,6 +108,40 @@ export function createConnectStoragePort(
     const local = localReactor();
     if (local.kind === "unavailable") throw new Error(local.reason);
     return local;
+  }
+
+  /**
+   * Every page of a document's operations from the verified local client,
+   * oldest first. Stops with `stuck` when a cursor repeats or there are more
+   * than MAX_PAGES pages, so a broken reader cannot loop for ever.
+   */
+  async function readOperationPages(
+    documentId: string,
+    view: { branch: string; scopes: string[] } | undefined,
+    stuck: string,
+    onPage: (operations: Operation[]) => void,
+  ): Promise<void> {
+    const { client } = requireLocalReactor();
+    const seenCursors = new Set<string>();
+    let page = await client.read.getOperations(documentId, view);
+    for (let count = 0; ; count += 1) {
+      onPage(page.results);
+      if (!page.nextCursor) return;
+      if (seenCursors.has(page.nextCursor) || count >= MAX_PAGES) {
+        throw new Error(stuck);
+      }
+      seenCursors.add(page.nextCursor);
+      const pageOptions = (page as { options?: { limit?: number } }).options;
+      const limit =
+        typeof pageOptions?.limit === "number" ? pageOptions.limit : 100;
+      page =
+        typeof page.next === "function"
+          ? await page.next()
+          : await client.read.getOperations(documentId, view, undefined, {
+              cursor: page.nextCursor,
+              limit,
+            });
+    }
   }
 
   async function hasUnexpectedParent(
@@ -458,34 +492,32 @@ export function createConnectStoragePort(
       const document = await client.read.get(documentId);
       // `get` may leave out the history; a removed file is only there.
       const hashes = new Set(attachmentHashesIn(document.state));
-      const seenCursors = new Set<string>();
-      let page = await client.read.getOperations(documentId);
-      for (let count = 0; ; count += 1) {
-        for (const hash of attachmentHashesIn(page.results)) hashes.add(hash);
-        if (!page.nextCursor) break;
-        if (seenCursors.has(page.nextCursor) || count >= MAX_PAGES) {
-          throw new Error(
-            "Could not read the whole history of this draft. Nothing was deleted.",
-          );
-        }
-        seenCursors.add(page.nextCursor);
-        const pageOptions = (page as { options?: { limit?: number } }).options;
-        const limit =
-          typeof pageOptions?.limit === "number" ? pageOptions.limit : 100;
-        page =
-          typeof page.next === "function"
-            ? await page.next()
-            : await client.read.getOperations(
-                documentId,
-                undefined,
-                undefined,
-                {
-                  cursor: page.nextCursor,
-                  limit,
-                },
-              );
-      }
+      await readOperationPages(
+        documentId,
+        undefined,
+        "Could not read the whole history of this draft. Nothing was deleted.",
+        (operations) => {
+          for (const hash of attachmentHashesIn(operations)) hashes.add(hash);
+        },
+      );
       return [...hashes];
+    },
+
+    async readInvoiceOperations(documentId, scope) {
+      const { client } = requireLocalReactor();
+      if (!(await client.read.isServed(documentId))) {
+        throw new Error("This draft is no longer on this device.");
+      }
+      const operations: Operation[] = [];
+      await readOperationPages(
+        documentId,
+        { branch: "main", scopes: [scope] },
+        "Could not read the whole history of this draft.",
+        (page) => {
+          operations.push(...page);
+        },
+      );
+      return operations;
     },
 
     async deleteInvoice(documentId, driveId) {

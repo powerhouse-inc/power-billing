@@ -1,8 +1,8 @@
 /* =============================================================================
    Billing private workspace styles
    Scoped to the settings panel (.bp-private), the guarded draft editor
-   (.bp-draft, .bp-draft-bar, .bp-draft-warning) and the read-only snapshot
-   (.bp-snapshot, .bp-notice).
+   (.bp-draft, .bp-draft-bar, .bp-draft-warning, .bp-draft-history) and the
+   read-only snapshot (.bp-snapshot, .bp-notice).
 
    Imported by root style.css after design-system/tokens.css. Reads Billing's
    --bl-* tokens (with Connect's semantic theme variables as neutral fallbacks,
@@ -543,6 +543,7 @@ body.bp-draft-open
 .bp-draft-bar :focus-visible,
 .bp-draft-warning :focus-visible,
 .bp-draft-files :focus-visible,
+.bp-draft-history :focus-visible,
 .bp-notice :focus-visible {
   outline: 3px solid var(--bp-ring);
   outline-offset: 2px;
@@ -852,6 +853,32 @@ span.bp-spin {
   padding: 10px 16px;
   border-bottom: 1px solid var(--bp-line);
   background: var(--bp-surface);
+}
+
+/* The history of changes (DraftHistory.tsx): the design system's revision
+   history, in place of the form. Its classes read Connect's theme variables
+   (bg-background, text-foreground, border-border, ...), which follow
+   <html class="dark"> but not Billing's own theme, so a dark Billing page
+   over a light Connect showed a light panel (and the other way round). Inside
+   the view those variables take Billing's tokens. Its popovers are portalled
+   to <body> and keep Connect's theme, like the invoice editor's panels. */
+.bp-draft-history {
+  --background: var(--bp-surface);
+  --foreground: var(--bp-text);
+  --muted: var(--bp-soft);
+  --muted-foreground: var(--bp-muted);
+  --border: var(--bp-line);
+  --input: var(--bp-field);
+  --ring: var(--bp-ring);
+  --destructive: var(--bp-red);
+  --success: var(--bp-green);
+  --warning: var(--bp-amber);
+  color: var(--bp-text);
+  font-family: var(--bl-font, inherit);
+}
+
+.dark .bp-draft-history {
+  color-scheme: dark;
 }
 
 /* Files kept with a private draft (ADR 0020), below the invoice editor. */

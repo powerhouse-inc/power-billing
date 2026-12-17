@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { draftAccessOf, publishDraftIndex } from "./draft-index.js";
+import {
+  draftAccessOf,
+  publishDraftIndex,
+  revokeDraftIndex,
+} from "./draft-index.js";
 import type { DraftEntry } from "./draft-index.js";
 
 const REASON =
@@ -129,5 +133,64 @@ describe("draft index (who may open and write a private draft)", () => {
     open(() => Promise.resolve(null));
     const plain = draftAccessOf("d1");
     expect(plain.kind === "open" ? plain.attachments : "closed").toBeNull();
+  });
+  it("reads a draft's history only while it is one of this session's drafts (ticket 43)", async () => {
+    const owner = {};
+    const readOperations = vi.fn((id: string, scope: string) =>
+      Promise.resolve([{ index: 0, id: `${id}:${scope}` }] as never[]),
+    );
+    publishDraftIndex(
+      {
+        kind: "open",
+        drafts: new Map([["d1", { location: "device", driveId: null }]]),
+        writeProblem: () => Promise.resolve(null),
+        onWriteStopped: vi.fn(),
+        readOperations,
+      },
+      owner,
+    );
+    const access = draftAccessOf("d1");
+    if (access.kind !== "open") throw new Error("not open");
+    expect(await access.readHistory("global")).toEqual([
+      { index: 0, id: "d1:global" },
+    ]);
+    expect(readOperations).toHaveBeenCalledWith("d1", "global");
+
+    // Another account's index: a handler kept from before reads nothing.
+    publishDraftIndex(
+      {
+        kind: "open",
+        drafts: new Map([["d1", { location: "device", driveId: null }]]),
+        writeProblem: () => Promise.resolve(null),
+        onWriteStopped: vi.fn(),
+        readOperations,
+      },
+      {},
+    );
+    await expect(access.readHistory("global")).rejects.toThrow(
+      "Your private workspace session ended.",
+    );
+    // A draft no longer listed, and a space without a reader.
+    publishDraftIndex(
+      {
+        kind: "open",
+        drafts: new Map(),
+        writeProblem: () => Promise.resolve(null),
+        onWriteStopped: vi.fn(),
+        readOperations,
+      },
+      owner,
+    );
+    await expect(access.readHistory("global")).rejects.toThrow(
+      "This draft is no longer in your private workspace.",
+    );
+    revokeDraftIndex(owner);
+    open(() => Promise.resolve(null));
+    const unbound = draftAccessOf("d1");
+    if (unbound.kind !== "open") throw new Error("not open");
+    await expect(unbound.readHistory("global")).rejects.toThrow(
+      "Billing cannot read the history of this draft here.",
+    );
+    expect(readOperations).toHaveBeenCalledTimes(1);
   });
 });
