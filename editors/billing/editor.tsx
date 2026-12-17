@@ -92,6 +92,9 @@ interface DraftExtras {
 }
 
 /** Keys typed into a field must not close the invoice. */
+/** How long a brief notice, such as "Draft deleted", stays on screen. */
+const BRIEF_NOTICE_MS = 5000;
+
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el) return false;
@@ -189,6 +192,16 @@ function AuthenticatedBillingApp({
     errorCode: null,
   });
   const [notice, setNotice] = useState("");
+  // A notice that clears itself, such as "Draft deleted". A new object per
+  // notice restarts the clock when the same text is shown twice in a row.
+  const [briefNotice, setBriefNotice] = useState<{ text: string } | null>(null);
+  useEffect(() => {
+    if (!briefNotice || notice !== briefNotice.text) return;
+    const timer = setTimeout(() => {
+      setNotice((current) => (current === briefNotice.text ? "" : current));
+    }, BRIEF_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [notice, briefNotice]);
   const [creatingDraft, setCreatingDraft] = useState(false);
   const [draftActionError, setDraftActionError] = useState<string | null>(null);
   // Kept in the private index of the drive holding each draft (ticket 10).
@@ -526,7 +539,9 @@ function AuthenticatedBillingApp({
       if (openItem?.kind === "draft" && openItem.draftId === entry.id) {
         handleCloseItem();
       }
-      setNotice(`Draft "${entry.invoiceNo}" deleted.`);
+      const text = `Draft "${entry.invoiceNo}" deleted.`;
+      setNotice(text);
+      setBriefNotice({ text });
     },
     [deletePrivateDraft, openItem, handleCloseItem],
   );
