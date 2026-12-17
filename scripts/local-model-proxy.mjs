@@ -56,6 +56,14 @@ http
       response.writeHead(204, allow ?? {}).end();
       return;
     }
+    // Billing asks this to learn which server the pass-through stands in
+    // front of, so it can use it without the person retyping the address.
+    if (request.url === "/__billing-pass-through") {
+      response
+        .writeHead(200, { "content-type": "application/json", ...allow })
+        .end(JSON.stringify({ target: target.origin }));
+      return;
+    }
     const upstream = http.request(
       {
         hostname: target.hostname,

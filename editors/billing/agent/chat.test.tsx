@@ -592,6 +592,9 @@ it("connects a local model, creates a draft, switches without forgetting, and re
     });
   expect(tree.container.textContent).toContain(defaultModel);
   await click("Connect your own model");
+  // The form starts on this computer's own server, the usual local port.
+  expect(findByLabel(tree, "Base URL")?.value).toBe("http://127.0.0.1:8080/v1");
+  await click("Ollama");
   await submit();
   expect(tree.container.textContent).toContain("local-model");
   await submit();
@@ -629,8 +632,14 @@ it("connects a local model, creates a draft, switches without forgetting, and re
 });
 
 it("shows server-specific hints and permits a typed model after an empty list", async () => {
+  // Each local server that does not answer is followed by a look for the
+  // pass-through, which is not running here.
   const fetch = vi
     .fn()
+    .mockRejectedValueOnce(new Error())
+    .mockRejectedValueOnce(new Error())
+    .mockRejectedValueOnce(new Error())
+    .mockRejectedValueOnce(new Error())
     .mockRejectedValueOnce(new Error())
     .mockRejectedValueOnce(new Error())
     .mockResolvedValueOnce(Response.json({ data: [] }));
@@ -647,6 +656,13 @@ it("shows server-specific hints and permits a typed model after an empty list", 
       );
       await Promise.resolve();
     });
+  // This computer's server, the default: why a web page is refused, and the
+  // pass-through to run in front of it.
+  await submit();
+  expect(tree.container.textContent).toContain(
+    "node scripts/local-model-proxy.mjs --target http://127.0.0.1:8080 --origin https://connect.example",
+  );
+  act(() => findButton(tree, "Ollama")?.click());
   await submit();
   expect(tree.container.textContent).toContain(
     'OLLAMA_ORIGINS="https://connect.example" ollama serve',
