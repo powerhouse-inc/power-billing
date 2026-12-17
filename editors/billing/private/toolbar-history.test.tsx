@@ -8,7 +8,6 @@ import {
   actions as invoiceActions,
   isInvoiceDocument,
 } from "@powerhousedao/invoice/document-models/invoice";
-import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import { ReactorBuilder, ReactorClientBuilder } from "@powerhousedao/reactor";
 import {
   bindPHStoreToWindow,
@@ -53,7 +52,7 @@ describe("real design-system toolbar Undo and Redo controls (M5)", () => {
     await (
       await module.client.write.undo(id, "global")
     ).readable;
-    const doc = (await module.client.read.get(id)) as InvoiceDocument;
+    const doc = await module.client.read.get(id);
     const docPromise = Object.assign(Promise.resolve(doc), {
       status: "fulfilled" as const,
       value: doc,

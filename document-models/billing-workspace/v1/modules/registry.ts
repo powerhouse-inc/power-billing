@@ -11,12 +11,21 @@ import {
   EvidenceKind,
   SubmissionStatus,
 } from "../definition.js";
-import { fail } from "../errors.js";
+import {
+  fail,
+  DuplicateInvoice,
+  Forbidden,
+  IdempotencyConflict,
+  InvalidInput,
+  InvalidState,
+  LimitReached,
+  NotActive,
+  NotFound,
+} from "../errors.js";
 import {
   assertLive,
   CHANGE_NOTE_MAX,
   EVIDENCE_LABEL_MAX,
-  errorsOf,
   findRecord,
   hasRole,
   memberOf,
@@ -109,16 +118,16 @@ export const billingWorkspaceRegistry = billingWorkspaceModel.module(
         description:
           "Reserve a submission: idempotent per id, with the invoice number, replacement, cap and evidence rules.",
         input: ClaimSubmissionInput,
-        errors: errorsOf(
-          "InvalidState",
-          "Forbidden",
-          "NotActive",
-          "IdempotencyConflict",
-          "NotFound",
-          "InvalidInput",
-          "DuplicateInvoice",
-          "LimitReached",
-        ),
+        errors: [
+          InvalidState,
+          Forbidden,
+          NotActive,
+          IdempotencyConflict,
+          NotFound,
+          InvalidInput,
+          DuplicateInvoice,
+          LimitReached,
+        ],
         reduce(state, input, { errors }) {
           const organization = assertLive(
             state.organization,
@@ -363,7 +372,7 @@ export const billingWorkspaceRegistry = billingWorkspaceModel.module(
         description:
           "Link the created invoice document to a publishing record. Idempotent.",
         input: AttachInvoiceInput,
-        errors: errorsOf("InvalidState", "NotFound"),
+        errors: [InvalidState, NotFound],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           const found = findRecord(state.submissions, input.id);
@@ -386,7 +395,7 @@ export const billingWorkspaceRegistry = billingWorkspaceModel.module(
         description:
           "Put a publishing record with its invoice document into review. Idempotent.",
         input: PublishSubmissionInput,
-        errors: errorsOf("InvalidState", "NotFound"),
+        errors: [InvalidState, NotFound],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           const found = findRecord(state.submissions, input.id);
@@ -417,7 +426,7 @@ export const billingWorkspaceRegistry = billingWorkspaceModel.module(
         description:
           "Give up a publishing record: releases its number and its replacement. Idempotent.",
         input: AbandonSubmissionInput,
-        errors: errorsOf("InvalidState", "NotFound", "InvalidInput"),
+        errors: [InvalidState, NotFound, InvalidInput],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           const found = findRecord(state.submissions, input.id);
@@ -452,7 +461,7 @@ export const billingWorkspaceRegistry = billingWorkspaceModel.module(
         description:
           "Repair: set the status mirror to the invoice document's status.",
         input: SyncStatusInput,
-        errors: errorsOf("InvalidState", "NotFound", "InvalidInput"),
+        errors: [InvalidState, NotFound, InvalidInput],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           const found = findRecord(state.submissions, input.id);

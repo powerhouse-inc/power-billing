@@ -9,11 +9,21 @@
 import { ph } from "document-model";
 import { validateOrganizationBillingDetails } from "../../../../billing/organizationBillingDetails.js";
 import { billingWorkspaceModel, Role } from "../definition.js";
-import { fail } from "../errors.js";
+import {
+  fail,
+  Forbidden,
+  InvalidInput,
+  InvalidState,
+  LastAdmin,
+  NotFound,
+  SecondAdminRequired,
+  SelfAdminChange,
+  SetupIncomplete,
+  StaleRevision,
+} from "../errors.js";
 import {
   activationGap,
   assertLive,
-  errorsOf,
   hasRole,
   memberOf,
   ROLES,
@@ -142,15 +152,15 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
         description:
           "Replace the directory: add, remove, rename, assign roles, activate.",
         input: SaveDirectoryInput,
-        errors: errorsOf(
-          "InvalidState",
-          "Forbidden",
-          "StaleRevision",
-          "InvalidInput",
-          "LastAdmin",
-          "SelfAdminChange",
-          "SetupIncomplete",
-        ),
+        errors: [
+          InvalidState,
+          Forbidden,
+          StaleRevision,
+          InvalidInput,
+          LastAdmin,
+          SelfAdminChange,
+          SetupIncomplete,
+        ],
         reduce(state, input, { errors }) {
           const organization = assertLive(
             state.organization,
@@ -267,12 +277,7 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
         description:
           "Set both organization policies (ADR 0002, 0003). Administrators only.",
         input: SetPoliciesInput,
-        errors: errorsOf(
-          "InvalidState",
-          "Forbidden",
-          "StaleRevision",
-          "SecondAdminRequired",
-        ),
+        errors: [InvalidState, Forbidden, StaleRevision, SecondAdminRequired],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           if (!hasRole(state.members, input.actor, "admin")) {
@@ -310,12 +315,7 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
         description:
           "Ask to turn one or both policies off; another administrator confirms (ADR 0013).",
         input: RequestPolicyOffInput,
-        errors: errorsOf(
-          "InvalidState",
-          "Forbidden",
-          "InvalidInput",
-          "SecondAdminRequired",
-        ),
+        errors: [InvalidState, Forbidden, InvalidInput, SecondAdminRequired],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           if (!hasRole(state.members, input.actor, "admin")) {
@@ -375,12 +375,7 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
         description:
           "Another administrator confirms the open request: its policies turn off (ADR 0013).",
         input: ConfirmPolicyOffInput,
-        errors: errorsOf(
-          "InvalidState",
-          "Forbidden",
-          "NotFound",
-          "SecondAdminRequired",
-        ),
+        errors: [InvalidState, Forbidden, NotFound, SecondAdminRequired],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           if (!hasRole(state.members, input.actor, "admin")) {
@@ -414,7 +409,7 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
         description:
           "Withdraw or decline the open request to turn policies off (ADR 0013).",
         input: CancelPolicyOffInput,
-        errors: errorsOf("InvalidState", "Forbidden", "NotFound"),
+        errors: [InvalidState, Forbidden, NotFound],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           if (!hasRole(state.members, input.actor, "admin")) {
@@ -434,12 +429,7 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
         description:
           "Set the organization's shared billing details (ADR 0022). Administrators only.",
         input: SetBillingDetailsInput,
-        errors: errorsOf(
-          "InvalidState",
-          "Forbidden",
-          "StaleRevision",
-          "InvalidInput",
-        ),
+        errors: [InvalidState, Forbidden, StaleRevision, InvalidInput],
         reduce(state, input, { errors }) {
           assertLive(state.organization, errors.InvalidState);
           if (!hasRole(state.members, input.actor, "admin")) {

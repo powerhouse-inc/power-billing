@@ -4,7 +4,7 @@
  */
 import { ph } from "document-model";
 import { billingPrivateIndexModel } from "../definition.js";
-import { errorsOf } from "../errors.js";
+import { InvalidInput, NotInitialized } from "../errors.js";
 
 export const RecordDraftInput = ph.input({
   fields: {
@@ -48,7 +48,7 @@ export const billingPrivateIndexDocuments = billingPrivateIndexModel.module(
         description:
           "Add a device-only draft to the private space. Recording an id twice changes nothing.",
         input: RecordDraftInput,
-        errors: errorsOf("NotInitialized", "InvalidInput"),
+        errors: [NotInitialized, InvalidInput],
         reduce(state, input, { errors }) {
           assertInitialized(state, errors);
           if (input.draftId.trim() === "") {
@@ -66,7 +66,7 @@ export const billingPrivateIndexDocuments = billingPrivateIndexModel.module(
         description:
           "Take a deleted draft out of the private space: its id and its links to submissions. Forgetting an id that is not there changes nothing. The organization's submissions are not touched.",
         input: ForgetDraftInput,
-        errors: errorsOf("NotInitialized", "InvalidInput"),
+        errors: [NotInitialized, InvalidInput],
         reduce(state, input, { errors }) {
           assertInitialized(state, errors);
           if (input.draftId.trim() === "") {
@@ -91,7 +91,7 @@ export const billingPrivateIndexDocuments = billingPrivateIndexModel.module(
         description:
           "Add a private profile document to the private space. Recording an id twice changes nothing.",
         input: RecordProfileInput,
-        errors: errorsOf("NotInitialized", "InvalidInput"),
+        errors: [NotInitialized, InvalidInput],
         reduce(state, input, { errors }) {
           assertInitialized(state, errors);
           if (input.profileId.trim() === "") {
