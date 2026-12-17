@@ -1158,6 +1158,8 @@
   text-align: right;
   width: 5%;
   padding-right: 12px;
+  /* The delete button and the open arrow stay on one line. */
+  white-space: nowrap;
   --bl-icon: 16px;
 }
 
@@ -1165,6 +1167,12 @@
 .billing .bl-table td:last-child svg {
   vertical-align: middle;
   color: var(--bl-muted);
+}
+
+/* Connect makes every svg a block; the open arrow sits beside the delete
+   button, on the same line. */
+.billing .bl-table td:last-child > svg {
+  display: inline-block;
 }
 
 .billing .bl-table td:first-child svg + svg {
@@ -1190,10 +1198,11 @@
 .billing .bl-table .bl-row-delete {
   position: relative;
   z-index: 1;
-  min-height: 32px;
-  padding: 4px 6px;
+  min-height: 28px;
+  padding: 4px;
   margin-right: 4px;
   vertical-align: middle;
+  --bl-icon: 14px;
 }
 
 .billing .bl-table .bl-row-delete:after {
