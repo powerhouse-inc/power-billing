@@ -119,14 +119,18 @@ export function redact(value: unknown, bank: boolean) {
 }
 
 const choices = new Map<string, boolean>();
-export function automatic(person: string, value?: boolean) {
-  const id = "billing:chat-auto-approve:" + person.toLowerCase();
+/**
+ * An on/off choice of one person, kept in this browser so a refresh does not
+ * reset it. Reads it, or saves `value`. Off until the person turns it on.
+ */
+function choice(kind: string, person: string, value?: boolean) {
+  const id = `billing:chat-${kind}:` + person.toLowerCase();
   if (value !== undefined) {
     choices.set(id, value);
     try {
       window.localStorage.setItem(id, value ? "on" : "off");
     } catch {
-      /* Page only. */
+      /* Storage may be unavailable: the choice lasts for this page. */
     }
     return value;
   }
@@ -134,5 +138,42 @@ export function automatic(person: string, value?: boolean) {
     return choices.get(id) ?? window.localStorage.getItem(id) === "on";
   } catch {
     return choices.get(id) ?? false;
+  }
+}
+/** Changes run without asking (Power BD's Auto-approve). */
+export const automatic = (person: string, value?: boolean) =>
+  choice("auto-approve", person, value);
+/** The agent may read and change the person's private space. */
+export const privateSpace = (person: string, value?: boolean) =>
+  choice("private-space", person, value);
+/** Bank details are included in what the agent reads. */
+export const bankDetails = (person: string, value?: boolean) =>
+  choice("bank-details", person, value);
+
+/** How the agent opens: the full page or the side panel. */
+export type ChatView = "full" | "dock";
+const views = new Map<string, ChatView>();
+/**
+ * The view the person last chose, kept per person in this browser so a
+ * refresh opens the agent the same way. Reads it, or saves `value`. The first
+ * time it is the full page, as in Power BD.
+ */
+export function chatView(person: string, value?: ChatView): ChatView {
+  const id = "billing:chat-view:" + person.toLowerCase();
+  if (value !== undefined) {
+    views.set(id, value);
+    try {
+      window.localStorage.setItem(id, value);
+    } catch {
+      /* Storage may be unavailable: the choice lasts for this page. */
+    }
+    return value;
+  }
+  const remembered = views.get(id);
+  if (remembered) return remembered;
+  try {
+    return window.localStorage.getItem(id) === "dock" ? "dock" : "full";
+  } catch {
+    return "full";
   }
 }

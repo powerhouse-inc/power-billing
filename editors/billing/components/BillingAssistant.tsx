@@ -22,6 +22,8 @@ import {
   preferences,
   keyHint,
   type Connection,
+  privateSpace,
+  bankDetails,
 } from "../agent/openrouter.js";
 import type { AgentContext } from "../agent/tools.js";
 import type { BillingEntry } from "../types.js";
@@ -375,8 +377,9 @@ export function BillingAssistant({
   );
   const [setup, setSetup] = useState(false);
   const [auto, setAuto] = useState(() => automatic(person));
-  const [privateOn, setPrivate] = useState(false);
-  const [bank, setBank] = useState(false);
+  // The person's own switches, remembered in this browser like Auto-approve.
+  const [privateOn, setPrivate] = useState(() => privateSpace(person));
+  const [bank, setBank] = useState(() => bankDetails(person));
   const [warning, setWarning] = useState(false);
   const [generation, setGeneration] = useState(0);
   const chat = useKeptChat(access, connection, privateOn, bank);
@@ -422,8 +425,12 @@ export function BillingAssistant({
     clear();
     setWarning(!store.save(next));
     setConnection(next);
-    setPrivate(false);
-    setBank(false);
+    // Removing the key ends the set-up: both disclosure switches go off.
+    // A new key or model keeps what the person chose.
+    if (!next) {
+      setPrivate(privateSpace(person, false));
+      setBank(bankDetails(person, false));
+    }
     setSetup(false);
   }
   const card = visible && (
@@ -443,12 +450,12 @@ export function BillingAssistant({
       privateOn={privateOn}
       togglePrivate={() => {
         clear();
-        setPrivate(!privateOn);
+        setPrivate(privateSpace(person, !privateOn));
       }}
       bank={bank}
       toggleBank={() => {
         clear();
-        setBank(!bank);
+        setBank(bankDetails(person, !bank));
       }}
     />
   );

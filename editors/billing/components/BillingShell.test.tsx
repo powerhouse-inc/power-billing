@@ -1,4 +1,4 @@
-import { preferences, defaultModel } from "../agent/openrouter.js";
+import { chatView, preferences, defaultModel } from "../agent/openrouter.js";
 import { act, useEffect, useLayoutEffect } from "react";
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -209,6 +209,37 @@ describe("BillingShell", () => {
       ),
     );
     expect(box()?.value).toBe("");
+    store.save(null);
+  });
+
+  it("remembers the agent's view: the side panel stays the choice after a refresh", () => {
+    const store = preferences("");
+    store.save({ key: "dummy", model: defaultModel });
+    const shell = () => <BillingShell {...shellProps({})} />;
+    const toggle = (tree: ReturnType<typeof mount>, label: string) =>
+      act(() => findByLabel(tree, label)?.click());
+
+    // The first time, the agent opens as the full page.
+    expect(chatView("")).toBe("full");
+    const first = mount(shell());
+    toggle(first, "Ask the agent");
+    expect(findByLabel(first, "Open beside")).not.toBeNull();
+
+    // Choosing the side panel is remembered in this browser.
+    toggle(first, "Open beside");
+    expect(findByLabel(first, "Open full view")).not.toBeNull();
+    expect(chatView("")).toBe("dock");
+    first.unmount();
+
+    // A fresh shell (a refresh) opens it the same way.
+    const second = mount(shell());
+    toggle(second, "Ask the agent");
+    expect(findByLabel(second, "Open full view")).not.toBeNull();
+    expect(findByLabel(second, "Open beside")).toBeNull();
+
+    toggle(second, "Open full view");
+    expect(chatView("")).toBe("full");
+    second.unmount();
     store.save(null);
   });
 });

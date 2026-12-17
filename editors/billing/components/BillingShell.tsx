@@ -26,6 +26,7 @@ import type { SyncIndicator, SyncTone } from "../lib/syncIndicator.js";
 import { GuardedConnectDocument } from "../private/editor-guards.js";
 import type { BillingEntry, BillingPage } from "../types.js";
 import { BillingAssistant, Mark } from "./BillingAssistant.js";
+import { chatView, type ChatView } from "../agent/openrouter.js";
 import type { AgentContext } from "../agent/tools.js";
 import type { AgentRoles } from "./BillingAssistant.js";
 import { Dialog } from "./Primitives.js";
@@ -129,10 +130,10 @@ export function BillingShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [chat, setChat] = useState<"closed" | "dock" | "full">("closed");
-  // Keep the presentation for this shell only. Billing does not persist it.
-  const presentation = useRef<"full" | "dock">("full");
-  function showChat(next: "full" | "dock") {
-    presentation.current = next;
+  // The person's own choice of view, remembered in this browser (chatView).
+  const person = agent?.account ?? "";
+  function chooseChatView(next: ChatView) {
+    chatView(person, next);
     setChat(next);
   }
   const askButtonRef = useRef<HTMLButtonElement>(null);
@@ -161,7 +162,9 @@ export function BillingShell({
   function go(dest: BillingPage | "Agent") {
     setDrawerOpen(false);
     if (dest === "Agent") {
-      if (!locked) showChat("full");
+      // The Agent page is always the full view; it does not change the
+      // remembered choice for the Ask the agent button.
+      if (!locked) setChat("full");
       return;
     }
     if (fullAgent) setChat("closed");
@@ -430,7 +433,7 @@ export function BillingShell({
                 aria-expanded={showAgent}
                 aria-pressed={showAgent}
                 onClick={() =>
-                  showAgent ? closeChat() : showChat(presentation.current)
+                  showAgent ? closeChat() : setChat(chatView(person))
                 }
               >
                 <Mark />
@@ -464,7 +467,7 @@ export function BillingShell({
               scopeLabel={scopeLabel}
               roles={agentRoles}
               full={fullAgent}
-              onToggleFull={() => showChat(fullAgent ? "dock" : "full")}
+              onToggleFull={() => chooseChatView(fullAgent ? "dock" : "full")}
               onClose={closeChat}
             />
           ) : null}
