@@ -2952,3 +2952,37 @@
     animation: none;
   }
 }
+
+.billing .ba-agent .ba-inner {
+  overflow-wrap: anywhere;
+}
+.billing .ba-answer {
+  white-space: pre-wrap;
+}
+.billing .ba-details {
+  margin: 0;
+}
+.billing .ba-details dt {
+  font-weight: 600;
+  text-transform: capitalize;
+}
+.billing .ba-details dd {
+  margin: 0 0 6px 12px;
+}
+.billing .ba-review .ph-chat-approval > pre {
+  display: none;
+}
+.billing .ba-review .ph-chat-approval > div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.billing .ba-review .ph-chat-approval button {
+  border: 1px solid var(--bl-line);
+  border-radius: 6px;
+  padding: 6px;
+  color: var(--bl-text);
+}
+.billing .ba-review .ph-chat-approval button:hover {
+  background: var(--bl-soft);
+}

@@ -442,8 +442,13 @@ export function BillingShell({
               <section className="bl-content">{view}</section>
             )}
           </div>
-          {showAgent ? (
+          {!locked ? (
             <BillingAssistant
+              visible={showAgent}
+              openInvoice={(entry) => {
+                if (fullAgent) closeChat();
+                onOpenEntry(entry);
+              }}
               key={chatScopeKey}
               entries={entries}
               access={agent}

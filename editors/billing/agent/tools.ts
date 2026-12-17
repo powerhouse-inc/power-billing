@@ -1,3 +1,9 @@
+import type {
+  AiToolDescriptor,
+  AiToolContext,
+} from "@powerhousedao/reactor-browser/ai";
+import { invoiceAction, invoiceSchema, operationInput } from "./invoice.js";
+import { redact } from "./openrouter.js";
 import { z } from "zod";
 import { ROLES, type Command } from "../../../billing/protocol.js";
 import type { UseBillingWorkspaceResult } from "../hooks/useBillingWorkspace.js";
@@ -24,6 +30,7 @@ export interface AgentContext {
     | "saveProfile"
     | "create"
     | "editDraft"
+    | "deleteDraft"
     | "sourceLabel"
     | "locations"
   >;
@@ -36,15 +43,9 @@ export interface AgentContext {
     },
   ) => Promise<void>;
 }
-export type Confirm = (preview: string) => Promise<boolean>;
-export interface Tool {
-  definition: {
-    type: "function";
-    function: { name: string; description: string; parameters: unknown };
-  };
-  run: (args: unknown, confirm: Confirm) => Promise<unknown>;
+export interface BillingTool extends AiToolDescriptor {
+  callback: (args: unknown, context?: AiToolContext) => Promise<unknown>;
 }
-
 const str = z.string().min(1);
 const revision = z.number().int();
 const policies = z.strictObject({
@@ -66,28 +67,46 @@ const payment = { ...target, paymentId: str };
 export function billingTools(
   { billing, space, submit, unsubmitted }: AgentContext,
   privateOn: boolean,
+  bank = false,
 ) {
-  const tools = new Map<string, Tool>();
+  const tools = new Map<string, BillingTool>();
   const ws = billing.workspace;
   const role = ws && deriveRoleViewModel(ws);
-  const org = ws?.organization?.name;
+  // Every tool is a write unless it explicitly opts into read-only execution.
   function add<S extends z.ZodRawShape>(
     name: string,
     description: string,
-    shape: S,
-    execute: (
-      arg: z.output<z.ZodObject<S>>,
-      confirm: Confirm,
-    ) => Promise<unknown>,
+    inputSchema: S,
+    execute: (arg: z.output<z.ZodObject<S>>) => unknown,
+    readOnlyHint = false,
   ) {
-    const schema = z.strictObject(shape);
     tools.set(name, {
-      definition: {
-        type: "function",
-        function: { name, description, parameters: z.toJSONSchema(schema) },
+      name,
+      description,
+      inputSchema,
+      annotations: { readOnlyHint, destructiveHint: name === "deleteDocument" },
+      async callback(input, context) {
+        context?.signal?.throwIfAborted();
+        try {
+          const result = await execute(
+            z.strictObject(inputSchema).parse(input),
+          );
+          return JSON.parse(redact(result ?? "Saved", bank)) as unknown;
+        } catch {
+          throw new Error(
+            "Billing refused the tool or it failed. Check Billing before retrying.",
+          );
+        }
       },
-      run: (args, confirm) => execute(schema.parse(args), confirm),
     });
+  }
+  function read<S extends z.ZodRawShape>(
+    name: string,
+    description: string,
+    inputSchema: S,
+    execute: (arg: z.output<z.ZodObject<S>>) => unknown,
+  ) {
+    add(name, description, inputSchema, execute, true);
   }
   async function command(input: Command) {
     const result = await billing.runCommand(input);
@@ -99,9 +118,9 @@ export function billingTools(
     shape: S,
     description: string,
   ) {
-    add(name, description, shape, async (args, confirm) => {
+    add(name, description, shape, async (args) => {
       const input = { type: name, ...args } as Command;
-      let invoice;
+      // Check the current server actions again after approval.
       if ("submissionId" in input && ws) {
         const detail = await billing.runCommand({
           type: "getSubmission",
@@ -116,29 +135,16 @@ export function billingTools(
         );
         if (![...actions, ...problemActions].some((a) => a === name))
           return "Not allowed";
-        invoice = {
-          number: sub.invoiceNo,
-          contributor: sub.contributor,
-          status: sub.status,
-          total: sub.total,
-          currency: sub.currency,
-        };
       }
-      if (
-        !(await confirm(
-          JSON.stringify({ organization: org, invoice, ...input }, null, 2),
-        ))
-      )
-        return "Declined";
       return command(input);
     });
   }
   if (role && !role.privateOnly && !role.shellLocked) {
-    add("workspace", "Read current queues, permissions and settings", {}, () =>
+    read("workspace", "Read current queues, permissions and settings", {}, () =>
       billing.readWorkspace(),
     );
     if (role.canViewInvoices) {
-      add("getSubmission", "Read one published invoice", target, (args) =>
+      read("getSubmission", "Read one published invoice", target, (args) =>
         command({ type: "getSubmission", ...args }),
       );
       if (role.isContributor || role.isFormerMember || ws.mine.length) {
@@ -199,7 +205,7 @@ export function billingTools(
       );
     }
     if (role.isAdmin) {
-      add(
+      read(
         "directoryHistory",
         "Read directory changes",
         { before: str.optional(), limit: revision.optional() },
@@ -259,129 +265,133 @@ export function billingTools(
     (role && !role.canCreateDraft)
   )
     return tools;
-  add(
-    "privateWorkspace",
-    "Read private profile and list private drafts",
-    {},
-    () =>
-      Promise.resolve({
-        profile: space.profile,
-        linkedCopies: space.drafts
-          .filter((d) => !unsubmitted.has(d.header.id))
-          .map((d) => ({
-            draftId: d.header.id,
-            invoiceNo: d.state.global.invoiceNo,
-          })),
-        drafts: space.drafts
-          .filter((d) => unsubmitted.has(d.header.id))
-          .map((d) => ({
-            draftId: d.header.id,
-            invoiceNo: d.state.global.invoiceNo,
-          })),
-      }),
-  );
-  const draftId = str;
+  const documentId = str;
   function draft(id: string) {
-    const doc = space.drafts.find((d) => d.header.id === id);
-    if (!doc) throw new Error("Unknown draft");
-    return doc;
+    const document = space.drafts.find(
+      (candidate) => candidate.header.id === id,
+    );
+    if (!document) throw new Error("Unknown draft");
+    return document;
   }
-  add("readDraft", "Read private invoice fields", { draftId }, (args) =>
-    Promise.resolve(draft(args.draftId).state.global),
+  read(
+    "getDocumentModelSchema",
+    "List invoice operations or supply a type to inspect its input schema. Only allowedInDraft operations may run.",
+    { type: str.optional() },
+    (args) => invoiceSchema(args.type),
   );
-  add(
-    "createDraft",
-    "Create a private invoice using saved defaults",
+  read(
+    "getDocuments",
+    "List private invoices. Linked copies already have published submissions.",
     {},
-    async (_, confirm) =>
-      (await confirm(
-        "Create private draft in " +
-          space.sourceLabel +
-          " using your saved defaults?",
-      ))
-        ? space.create()
-        : "Declined",
+    () => {
+      const drafts = space.drafts.map((document) => ({
+        documentId: document.header.id,
+        invoiceNo: document.state.global.invoiceNo,
+      }));
+      return {
+        drafts: drafts.filter((item) => unsubmitted.has(item.documentId)),
+        linkedCopies: drafts.filter(
+          (item) => !unsubmitted.has(item.documentId),
+        ),
+      };
+    },
+  );
+  read(
+    "getDocument",
+    "Read one private invoice",
+    { documentId },
+    (args) => draft(args.documentId).state.global,
   );
   add(
-    "editDraft",
-    "Update private draft fields",
+    "createDocument",
+    "Create a private invoice using saved defaults in " + space.sourceLabel,
+    {},
+    () => space.create(),
+  );
+  add(
+    "addActions",
+    "Apply invoice operations in order to a private draft. Inspect the input schemas first.",
+    { documentId, actions: z.array(operationInput).min(1) },
+    (args) =>
+      space.editDraft(
+        draft(args.documentId).header.id,
+        args.actions.map(invoiceAction),
+      ),
+  );
+  add(
+    "deleteDocument",
+    "Delete the private draft and its local files. Published copies remain.",
+    { documentId },
+    (args) => space.deleteDraft(draft(args.documentId).header.id),
+  );
+  read(
+    "getProfile",
+    "Read your private contributor profile",
+    {},
+    () => space.profile,
+  );
+  const postal = address.partial().nullable();
+  const bankFields = z
+    .strictObject({
+      name: nullable,
+      address: postal,
+      ABA: nullable,
+      BIC: nullable,
+      SWIFT: nullable,
+      accountNum: nullable,
+      accountType: nullable,
+      beneficiary: nullable,
+      memo: nullable,
+    })
+    .partial();
+  add(
+    "saveProfile",
+    "Replace supplied private profile fields. Omitted top-level fields stay unchanged.",
     {
-      draftId,
-      changes: z
+      name: str.optional(),
+      country: nullable.optional(),
+      currency: nullable.optional(),
+      address: postal.optional(),
+      id: z
+        .strictObject({ taxId: nullable, corpRegId: nullable })
+        .partial()
+        .nullish(),
+      contactInfo: z
+        .strictObject({ tel: nullable, email: nullable })
+        .partial()
+        .nullish(),
+      paymentRouting: z
         .strictObject({
-          invoiceNo: str,
-          currency: str,
-          dateIssued: str,
-          dateDue: str,
-          dateDelivered: str,
-          notes: z.string(),
+          bank: bankFields
+            .extend({ intermediaryBank: bankFields.nullish() })
+            .nullish(),
+          wallet: z
+            .strictObject({
+              rpc: nullable,
+              chainName: nullable,
+              chainId: nullable,
+              address: nullable,
+            })
+            .partial()
+            .nullish(),
         })
-        .partial(),
+        .nullish(),
     },
-    async (args, confirm) => {
-      const doc = draft(args.draftId);
-      if (
-        !(await confirm(
-          JSON.stringify(
-            {
-              type: "editDraft",
-              location: space.locations[args.draftId],
-              invoiceNo: doc.state.global.invoiceNo,
-              ...args,
-            },
-            null,
-            2,
-          ),
-        ))
-      )
-        return "Declined";
-      await space.editDraft(args.draftId, args.changes);
-      return "Saved";
-    },
-  );
-  add(
-    "editProfile",
-    "Update private profile name, country or currency",
-    { name: str.optional(), currency: str.optional(), country: str.optional() },
-    async (args, confirm) => {
-      if (
-        !(await confirm(
-          JSON.stringify({ type: "editProfile", ...args }, null, 2),
-        ))
-      )
-        return "Declined";
-      await space.saveProfile({ ...space.profile, ...args });
-      return "Saved";
-    },
+    (args) => space.saveProfile({ ...space.profile, ...args }),
   );
   if (role?.canSubmitToOrg)
     add(
       "submit",
-      "Publish invoice fields only, without files",
-      { draftId, replaces: str.optional(), changeNote: str.optional() },
-      async (args, confirm) => {
-        const doc = draft(args.draftId);
-        const payload = {
+      "Publish the private invoice fields to the organization without files",
+      { draftId: str, replaces: str.optional(), changeNote: str.optional() },
+      async (args) => {
+        const document = draft(args.draftId);
+        await submit({
           ...args,
           replaces: args.replaces ?? null,
-          revision: doc.header.revision.global,
-          ...buildSubmissionPayload(doc.state.global, []),
-        };
-        if (
-          !(await confirm(
-            JSON.stringify(
-              {
-                type: "Publish invoice without files",
-                organization: org,
-                ...payload,
-              },
-              null,
-              2,
-            ),
-          ))
-        )
-          return "Declined";
-        await submit(payload);
+          revision: document.header.revision.global,
+          ...buildSubmissionPayload(document.state.global, []),
+        });
         return "Submitted";
       },
     );

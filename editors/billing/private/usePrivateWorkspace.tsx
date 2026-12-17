@@ -1,4 +1,4 @@
-import { actions as invoiceActions } from "@powerhousedao/invoice/document-models/invoice";
+import type { Action } from "document-model";
 import { guardDraftDispatch } from "./guards.js";
 import { draftAccessOf } from "./draft-index.js";
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
@@ -79,11 +79,8 @@ export interface PrivateWorkspace {
   loading: boolean;
   /** Why the private workspace is closed, or null. When set, `drafts` is empty and `create` rejects. */
   error: string | null;
-  /** Apply invoice header changes through the editor guard. */
-  editDraft: (
-    id: string,
-    changes: Parameters<typeof invoiceActions.editInvoice>[0],
-  ) => Promise<void>;
+  /** Apply invoice content changes through the editor guard. */
+  editDraft: (id: string, actions: Action[]) => Promise<void>;
   /** Creates a new private draft where the contributor chose. */
   create: (options?: CreatePrivateDraftOptions) => Promise<string>;
   /** Where new drafts are saved, e.g. "This device" or "Personal Switchboard · alice.example". */
@@ -504,19 +501,20 @@ export function usePrivateWorkspace({
       loading: view === null,
       error: view?.kind === "refused" ? view.reason : null,
       create,
-      async editDraft(id, changes) {
+      async editDraft(id, actions) {
         const draft = ready?.drafts.find((d) => d.document.header.id === id);
         const access = draftAccessOf(id);
         if (!draft || access.kind !== "open")
           throw new Error("Draft unavailable");
-        const action = invoiceActions.editInvoice(changes);
+        if (latestIdentity.current !== identityKey)
+          throw new Error("Account changed");
         await new Promise<void>((resolve, reject) => {
-          const dispatch = guardDraftDispatch(() => {
+          const dispatch = guardDraftDispatch<Action>(() => {
             void port
-              .executeInvoice(id, [action], draft.driveId)
+              .executeInvoice(id, actions, draft.driveId)
               .then(resolve, reject);
           }, access.checkWrite);
-          dispatch(action, (errors) => reject(errors[0]));
+          dispatch(actions, (errors) => reject(errors[0]));
         });
         refresh();
       },
@@ -529,7 +527,16 @@ export function usePrivateWorkspace({
       recordSubmission,
       deleteDraft,
     };
-  }, [view, create, model, recordSubmission, deleteDraft, port, refresh]);
+  }, [
+    view,
+    create,
+    model,
+    recordSubmission,
+    deleteDraft,
+    port,
+    refresh,
+    identityKey,
+  ]);
 }
 
 /** The sync remotes as one comparable string. */

@@ -1,3 +1,7 @@
+import { Conversation } from "../agent/session.js";
+import { Switch, Review } from "../agent/Controls.js";
+import { Button } from "./Primitives.js";
+import type { PendingApproval } from "@powerhousedao/reactor-browser/ai";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -13,10 +17,10 @@ import {
   defaultModel,
   preferences,
   testConnection,
-  turn,
+  models,
   type Connection,
 } from "../agent/openrouter.js";
-import { billingTools, type AgentContext } from "../agent/tools.js";
+import type { AgentContext } from "../agent/tools.js";
 import type { BillingEntry } from "../types.js";
 import {
   formatCurrencyTotals,
@@ -293,9 +297,10 @@ export function suggestedAgentPrompts(roles: AgentRoles): string[] {
   ].slice(0, 3);
 }
 
-type Line = { role: "user" | "assistant"; content: string };
-type Approval = { preview: string; answer: (yes: boolean) => void };
+type Line = { role: "user" | "assistant"; content: string; keys?: string[] };
 export function BillingAssistant({
+  visible = true,
+  openInvoice,
   entries = [],
   access,
   roles,
@@ -304,6 +309,8 @@ export function BillingAssistant({
   onToggleFull,
   onClose,
 }: {
+  visible?: boolean;
+  openInvoice?: (entry: BillingEntry) => void;
   entries?: readonly BillingEntry[];
   access?: AgentContext;
   roles?: AgentRoles;
@@ -318,6 +325,7 @@ export function BillingAssistant({
     store.read(),
   );
   const [model, setModel] = useState(connection?.model ?? defaultModel);
+  const [custom, setCustom] = useState(!models.includes(model));
   const [secret, setSecret] = useState("");
   const [settings, setSettings] = useState(!connection);
   const [auto, setAuto] = useState(() => automatic(person));
@@ -327,17 +335,30 @@ export function BillingAssistant({
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [approval, setApproval] = useState<Approval | null>(null);
+  const [chat] = useState(() => new Conversation());
+  const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const active = useRef<AbortController | null>(null);
   const body = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => () => active.current?.abort(), []);
+  const latestAccess = useRef(access);
   useLayoutEffect(() => {
-    if (body.current) body.current.scrollTop = body.current.scrollHeight;
-  }, [lines, approval, error]);
+    latestAccess.current = access;
+  }, [access]);
+  useLayoutEffect(
+    () => () => {
+      active.current?.abort();
+      chat.reset();
+    },
+    [chat],
+  );
+  useLayoutEffect(() => {
+    if (body.current && !settings)
+      body.current.scrollTop = body.current.scrollHeight;
+  }, [lines, approvals, error, visible, settings]);
   function clear() {
     active.current?.abort();
     active.current = null;
-    setApproval(null);
+    chat.reset();
+    setApprovals([]);
     setBusy(false);
     setLines([]);
     setError("");
@@ -381,10 +402,11 @@ export function BillingAssistant({
       setLines([
         ...lines,
         { role: "user", content: reply.question },
-        { role: "assistant", content: reply.answer },
+        { role: "assistant", content: reply.answer, keys: reply.entryKeys },
       ]);
       return;
     }
+    setSettings(false);
     const controller = new AbortController();
     active.current = controller;
     const { signal } = controller;
@@ -398,34 +420,45 @@ export function BillingAssistant({
     setError("");
     let answer = "";
     try {
-      await turn(
+      await chat.send(
+        question.trim(),
         connection,
-        history,
-        billingTools(access, privateOn),
-        async (preview) => {
-          if (signal.aborted) return false;
-          if (automatic(person)) return true;
-          return new Promise<boolean>((resolve) => {
-            signal.addEventListener("abort", () => resolve(false), {
-              once: true,
-            });
-            setApproval({
-              preview,
-              answer: (yes) => {
-                setApproval(null);
-                resolve(yes && !signal.aborted);
-              },
-            });
-          });
-        },
+        access,
+        privateOn,
         bank,
         signal,
-        (part) => {
-          if (!signal.aborted) {
-            answer += part;
-            setLines([...history, { role: "assistant", content: answer }]);
+        (event) => {
+          if (signal.aborted) return;
+          switch (event.type) {
+            case "approval-request":
+              setApprovals((previous) => [...previous, event]);
+              break;
+            case "approval-resolved":
+              setApprovals((previous) =>
+                previous.filter((item) => item.toolCallId !== event.toolCallId),
+              );
+              break;
+            case "error":
+              setError(
+                "OpenRouter could not finish. Check your key, model and connection.",
+              );
+              break;
+            case "tool-result":
+              if (event.state === "done") return;
+              answer +=
+                event.state === "rejected"
+                  ? "\nChange declined.\n"
+                  : "\nTool refused or failed.\n";
+              break;
+            case "text-delta":
+              answer += event.delta;
+              break;
+            default:
+              return;
           }
+          setLines([...history, { role: "assistant", content: answer }]);
         },
+        () => latestAccess.current,
       );
     } catch {
       if (!signal.aborted)
@@ -436,6 +469,7 @@ export function BillingAssistant({
       if (!signal.aborted) setBusy(false);
     }
   }
+  if (!visible) return null;
   return (
     <section
       className={full ? "ba-agent ba-full" : "ba-agent"}
@@ -466,126 +500,166 @@ export function BillingAssistant({
         </button>
       </div>
       <div className="ba-chat-body" ref={body}>
-        <div className="ba-inner" style={{ overflowWrap: "anywhere" }}>
+        <div className="ba-inner bl-stack">
           <p className="bl-note">{scopeLabel}</p>
           {(settings || !connection) && (
-            <div className="ba-prompts">
+            <div className="bl-panel bl-stack">
               <strong>OpenRouter</strong>
-              <p>
-                Your key stays in this browser for your account and goes only to
-                OpenRouter. Once connected, messages and organization data you
-                can read may go to OpenRouter and the chosen model’s provider.
+              <p className="bl-note">
+                Your key stays in this browser and goes only to OpenRouter. Once
+                connected, messages and organization data you can read may go to
+                OpenRouter and the chosen model’s provider.
               </p>
-              <label>
-                {connection ? "Replace key" : "OpenRouter API key"}
+              <div className="bl-field">
+                <label htmlFor="ba-secret">
+                  {connection ? "Replace key" : "OpenRouter API key"}
+                </label>
                 <input
-                  style={{ display: "block", width: "100%" }}
+                  id="ba-secret"
                   type="password"
                   autoComplete="off"
                   aria-label="OpenRouter API key"
                   value={secret}
-                  onChange={(e) => setSecret(e.target.value)}
+                  onChange={(event) => setSecret(event.target.value)}
                 />
-              </label>
-              <label>
-                Model ID
-                <input
-                  aria-label="Model ID"
-                  style={{ display: "block", width: "100%" }}
-                  list="billing-models"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                />
-              </label>
-              <datalist id="billing-models">
-                <option value={defaultModel} />
-              </datalist>
-              <button
+              </div>
+              <div className="bl-field">
+                <label htmlFor="ba-model">Model</label>
+                <select
+                  id="ba-model"
+                  aria-label="Model"
+                  value={custom ? "other" : model}
+                  onChange={(event) => {
+                    const choice = event.target.value;
+                    setCustom(choice === "other");
+                    setModel(choice === "other" ? "" : choice);
+                  }}
+                >
+                  {models.map((id) => (
+                    <option key={id} value={id}>
+                      {id}
+                    </option>
+                  ))}
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              {custom && (
+                <div className="bl-field">
+                  <label htmlFor="ba-custom">Model ID</label>
+                  <input
+                    id="ba-custom"
+                    aria-label="Model ID"
+                    value={model}
+                    onChange={(event) => setModel(event.target.value)}
+                  />
+                </div>
+              )}
+              <Button
+                kind="primary"
                 disabled={
                   busy || !model.trim() || (!secret.trim() && !connection)
                 }
                 onClick={() => void connect()}
               >
                 {connection ? "Save changes" : "Connect"}
-              </button>
+              </Button>
               {connection && (
                 <>
-                  <button onClick={() => save(null)}>Remove key</button>
-                  <label>
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      aria-label="Auto-approve"
-                      checked={auto}
-                      onChange={(e) =>
-                        setAuto(automatic(person, e.target.checked))
-                      }
-                    />{" "}
-                    Auto-approve
-                  </label>
-                  <p>
-                    Allow changes automatically in all your Billing chats in
-                    this browser. The agent can make mistakes or follow
-                    misleading invoice text.
+                  <Button kind="danger" onClick={() => save(null)}>
+                    Remove key
+                  </Button>
+                  <Switch
+                    label="Auto-approve"
+                    checked={auto}
+                    toggle={() => setAuto(automatic(person, !auto))}
+                  />
+                  <p className="bl-note">
+                    Allow automatic changes in all your Billing chats in this
+                    browser. The agent can make mistakes or follow misleading
+                    invoice text.
                   </p>
-                  <label>
-                    <input
-                      type="checkbox"
-                      aria-label="Private space"
-                      checked={privateOn}
-                      onChange={(e) => {
-                        clear();
-                        setPrivate(e.target.checked);
-                      }}
-                    />{" "}
+                  <Switch
+                    label="Private space"
+                    checked={privateOn}
+                    toggle={() => {
+                      clear();
+                      setPrivate(!privateOn);
+                    }}
+                  />
+                  <p className="bl-note">
                     Allow private tools. Drafts and your private profile may go
                     to OpenRouter and the chosen model’s provider.
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      aria-label="Bank details"
-                      checked={bank}
-                      onChange={(e) => {
-                        clear();
-                        setBank(e.target.checked);
-                      }}
-                    />{" "}
-                    Include bank details in this chat
-                  </label>
-                  <button onClick={() => setSettings(false)}>
+                  </p>
+                  <Switch
+                    label="Bank details"
+                    checked={bank}
+                    toggle={() => {
+                      clear();
+                      setBank(!bank);
+                    }}
+                  />
+                  <p className="bl-note">
+                    Include bank details in responses to the model. Changing
+                    either data setting clears this conversation.
+                  </p>
+                  <Button onClick={() => setSettings(false)}>
                     Back to chat
-                  </button>
+                  </Button>
                 </>
               )}
             </div>
           )}
           {!lines.length && roles && (
             <div className="ba-prompts">
-              {suggestedAgentPrompts(roles).map((q) => (
-                <button key={q} onClick={() => setMessage(q)}>
-                  {q}
+              {suggestedAgentPrompts(roles).map((prompt) => (
+                <button key={prompt} onClick={() => setMessage(prompt)}>
+                  {prompt}
                 </button>
               ))}
             </div>
           )}
           <div role="log">
-            {lines.map((l, i) => (
-              <div className="ba-turn" key={i}>
-                <strong>{l.role === "user" ? "You" : "Billing agent"}</strong>
-                <p style={{ whiteSpace: "pre-wrap" }}>{l.content}</p>
+            {lines.map((line, index) => (
+              <div className="ba-turn" key={index}>
+                <strong>
+                  {line.role === "user" ? "You" : "Billing agent"}
+                </strong>
+                <p className="ba-answer">{line.content}</p>
+                {line.role === "assistant" &&
+                  entries
+                    .filter((entry) =>
+                      line.keys
+                        ? line.keys.includes(entry.key)
+                        : (!entry.isPrivate || privateOn) &&
+                          entry.invoiceNo &&
+                          line.content.includes(entry.invoiceNo),
+                    )
+                    .map((entry) => (
+                      <button
+                        key={entry.key}
+                        className="ba-link"
+                        onClick={() => openInvoice?.(entry)}
+                      >
+                        {entry.invoiceNo} ·{" "}
+                        {formatMoney(entry.amount, entry.currency)}
+                      </button>
+                    ))}
               </div>
             ))}
           </div>
-          {approval && (
-            <div className="ba-prompts">
-              <strong>Allow this change?</strong>
-              <pre style={{ whiteSpace: "pre-wrap" }}>{approval.preview}</pre>
-              <button onClick={() => approval.answer(true)}>Allow</button>
-              <button onClick={() => approval.answer(false)}>Decline</button>
-            </div>
+          {approvals.map((approval) => (
+            <Review
+              key={approval.toolCallId}
+              approval={approval}
+              entries={entries}
+              chat={chat}
+            />
+          ))}
+          {error && (
+            <p className="bl-callout" data-tone="red" role="alert">
+              {error}
+            </p>
           )}
-          {error && <p role="alert">{error}</p>}
         </div>
       </div>
       <div className="ba-inner ba-composer">

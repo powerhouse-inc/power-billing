@@ -1,3 +1,5 @@
+import { Conversation } from "./session.js";
+import { isWriteTool } from "@powerhousedao/reactor-browser/ai";
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Role, SubmissionDetail } from "../../../billing/protocol.js";
@@ -11,13 +13,7 @@ import {
   findByLabel,
   findButton,
 } from "../components/test-fixtures.js";
-import {
-  automatic,
-  defaultModel,
-  preferences,
-  redact,
-  turn,
-} from "./openrouter.js";
+import { automatic, defaultModel, preferences, redact } from "./openrouter.js";
 import { billingTools, type AgentContext } from "./tools.js";
 
 function context(roles: Role[] = ["contributor"], detail = makeDetail()) {
@@ -46,13 +42,12 @@ function context(roles: Role[] = ["contributor"], detail = makeDetail()) {
       saveProfile: vi.fn(),
       create: vi.fn().mockResolvedValue("new-id"),
       editDraft: vi.fn(),
+      deleteDraft: vi.fn(),
     },
     submit: vi.fn(),
   };
   return fake as unknown as AgentContext;
 }
-const allow = () => Promise.resolve(true);
-const deny = () => Promise.resolve(false);
 afterEach(() => vi.unstubAllGlobals());
 it("isolates settings by person and removes keys", () => {
   const data = new Map<string, string>();
@@ -157,71 +152,93 @@ it.each(cases)(
     const c = context(["contributor", "admin", "reviewer", "payments"], detail);
     const args = status ? { ...fields, submissionId: detail.id } : fields;
     const t = billingTools(c, false).get(name);
-    expect(await t?.run(args, deny)).toBe("Declined");
+    expect(isWriteTool(t?.annotations)).toBe(true);
     expect(c.billing.runCommand).not.toHaveBeenCalledWith({
       type: name,
       ...args,
     });
-    await t?.run(args, allow);
+    await t?.callback(args);
     expect(c.billing.runCommand).toHaveBeenLastCalledWith({
       type: name,
       ...args,
     });
   },
 );
-it("reads from the client and only calls private methods after approval", async () => {
-  const c = context(["admin", "contributor"]);
-  const tools = billingTools(c, true);
-  for (const name of [
-    "workspace",
-    "directoryHistory",
-    "getSubmission",
-    "privateWorkspace",
-    "readDraft",
-  ]) {
-    expect(
-      await tools
-        .get(name)
-        ?.run(
-          name === "readDraft"
-            ? { draftId: "one" }
-            : name === "getSubmission"
-              ? { submissionId: "s" }
-              : {},
-          deny,
-        ),
-    ).toBeDefined();
-  }
-  expect(c.billing.readWorkspace).toHaveBeenCalledOnce();
-  for (const [name, args, spy] of [
-    [
-      "editDraft",
-      { draftId: "one", changes: { invoiceNo: "2" } },
-      c.space.editDraft,
-    ],
-    ["createDraft", {}, c.space.create],
-    ["editProfile", { name: "Alice" }, c.space.saveProfile],
-    ["submit", { draftId: "one" }, c.submit],
+it("marks reads and scopes document changes to private invoices", async () => {
+  const access = context(["admin", "contributor"]);
+  const tools = billingTools(access, true);
+  const documentId = "one";
+  for (const [name, input] of [
+    ["workspace", {}],
+    ["directoryHistory", {}],
+    ["getSubmission", { submissionId: "s" }],
+    ["getProfile", {}],
+    ["getDocuments", {}],
+    ["getDocument", { documentId }],
+    ["getDocumentModelSchema", { type: "ADD_LINE_ITEM" }],
   ] as const) {
-    const t = tools.get(name);
-    await t?.run(args, deny);
-    expect(spy).not.toHaveBeenCalled();
-    await t?.run(args, allow);
+    const tool = tools.get(name);
+    expect(isWriteTool(tool?.annotations)).toBe(false);
+    expect(await tool?.callback(input)).toBeDefined();
+  }
+  expect(access.billing.readWorkspace).toHaveBeenCalledOnce();
+  const actions = [
+    {
+      type: "ADD_LINE_ITEM",
+      input: { quantity: 2, id: "l2", currency: "USD", description: "Design" },
+    },
+  ];
+  for (const [name, input, spy] of [
+    ["addActions", { documentId, actions }, access.space.editDraft],
+    ["createDocument", {}, access.space.create],
+    ["saveProfile", { name: "Alice" }, access.space.saveProfile],
+    ["submit", { draftId: documentId }, access.submit],
+    ["deleteDocument", { documentId }, access.space.deleteDraft],
+  ] as const) {
+    const tool = tools.get(name);
+    expect(isWriteTool(tool?.annotations)).toBe(true);
+    await tool?.callback(input);
     expect(spy).toHaveBeenCalledOnce();
   }
+  expect(access.space.editDraft).toHaveBeenCalledWith(documentId, [
+    expect.objectContaining({ type: "ADD_LINE_ITEM" }),
+  ]);
+  await expect(
+    tools
+      .get("addActions")
+      ?.callback({ documentId, actions: [{ type: "EDIT_STATUS", input: {} }] }),
+  ).rejects.toThrow();
+  await expect(
+    tools.get("deleteDocument")?.callback({ documentId: "foreign" }),
+  ).rejects.toThrow();
+  expect(access.space.deleteDraft).toHaveBeenCalledOnce();
 });
 function stream(...parts: unknown[]) {
+  const finish = JSON.stringify(parts).includes("tool_calls")
+    ? "tool_calls"
+    : "stop";
+  const events = parts.map((delta) => ({
+    choices: [{ index: 0, delta, finish_reason: null }],
+  }));
   return new Response(
-    parts
-      .map(
-        (delta) => "data: " + JSON.stringify({ choices: [{ delta }] }) + "\r\n",
-      )
-      .join("") + "data: [DONE]\n",
+    [...events, { choices: [{ index: 0, delta: {}, finish_reason: finish }] }]
+      .map((chunk) => "data: " + JSON.stringify(chunk) + "\n\n")
+      .join("") + "data: [DONE]\n\n",
+    { headers: { "Content-Type": "text/event-stream" } },
   );
 }
 function call(name: string) {
   return stream(
-    { tool_calls: [{ index: 0, id: "c", function: { name, arguments: "{" } }] },
+    {
+      tool_calls: [
+        {
+          index: 0,
+          type: "function",
+          id: "c",
+          function: { name, arguments: "{" },
+        },
+      ],
+    },
     { tool_calls: [{ index: 0, function: { arguments: "}" } }] },
   );
 }
@@ -232,15 +249,20 @@ it("streams a tool round trip with credentials only on OpenRouter requests", asy
     .mockResolvedValueOnce(stream({ content: "Hi" }, { content: "!" }));
   vi.stubGlobal("fetch", fetch);
   const parts: string[] = [];
-  await turn(
-    { model: "custom", key: "dummy" },
-    [],
-    billingTools(context(), false),
-    deny,
-    false,
-    new AbortController().signal,
-    (t) => parts.push(t),
-  );
+  const chat = new Conversation();
+  const send = (question: string) =>
+    chat.send(
+      question,
+      { model: "custom", key: "dummy" },
+      context(),
+      false,
+      false,
+      new AbortController().signal,
+      (event) => {
+        if (event.type === "text-delta") parts.push(event.delta);
+      },
+    );
+  await send("read");
   expect(parts.join("")).toBe("Hi!");
   const [url, init] = fetch.mock.calls[1] as [string, RequestInit];
   expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
@@ -248,29 +270,36 @@ it("streams a tool round trip with credentials only on OpenRouter requests", asy
   expect(new Headers(init.headers).has("Authorization")).toBe(true);
   expect(init.body).not.toContain("dummy");
   expect(init.body).toContain('"role":"tool"');
+  fetch.mockResolvedValueOnce(stream({ content: "Again" }));
+  await send("again");
+  const later = fetch.mock.calls[2][1] as RequestInit;
+  expect(later.body).toContain('"role":"tool"');
+  expect(later.body).toContain("Powerhouse");
 });
 it("connects, picks a model, gates writes, refuses unknown tools and handles errors", async () => {
   const c = context();
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(new Response())
-    .mockResolvedValueOnce(call("createDraft"))
+    .mockResolvedValueOnce(call("createDocument"))
     .mockResolvedValueOnce(stream({ content: "Declined" }))
-    .mockResolvedValueOnce(call("createDraft"))
+    .mockResolvedValueOnce(call("createDocument"))
     .mockResolvedValueOnce(stream({ content: "Created" }))
     .mockResolvedValueOnce(call("unknown"))
     .mockResolvedValueOnce(stream({ content: "No" }))
     .mockResolvedValueOnce(new Response(null, { status: 401 }));
   vi.stubGlobal("fetch", fetch);
-  const tree = mount(
+  const panel = (visible: boolean) => (
     <BillingAssistant
+      visible={visible}
       access={c}
       scopeLabel="Test"
       full={false}
       onClose={() => {}}
       onToggleFull={() => {}}
-    />,
+    />
   );
+  const tree = mount(panel(true));
   const label = (name: string) => findByLabel(tree, name);
   const click = async (name: string) => {
     await act(async () => {
@@ -282,7 +311,8 @@ it("connects, picks a model, gates writes, refuses unknown tools and handles err
     act(() => {
       label(name)?.setInputValue(value);
     });
-  expect(label("Model ID")?.value).toBe(defaultModel);
+  expect(tree.container.textContent).toContain(defaultModel);
+  type("Model", "other");
   type("Model ID", "custom");
   type("OpenRouter API key", "dummy");
   await click("Connect");
@@ -294,22 +324,28 @@ it("connects, picks a model, gates writes, refuses unknown tools and handles err
     await click("Send message");
   };
   await send();
-  expect(tree.container.textContent).toContain("Allow this change?");
-  await click("Decline");
+  expect(tree.container.textContent).toContain("Approval required");
+  tree.rerender(panel(false));
+  expect(tree.container.textContent).toBe("");
+  tree.rerender(panel(true));
+  expect(tree.container.textContent).toContain("Approval required");
+  await click("Reject");
   expect(c.space.create).not.toHaveBeenCalled();
+  await click("Chat settings");
   await click("Auto-approve");
   await send();
   expect(c.space.create).toHaveBeenCalledOnce();
   await send();
-  expect(tree.container.textContent).toContain("Refused");
+  expect(tree.container.textContent).toContain("refused");
   await send();
   expect(tree.container.textContent).toContain("could not finish");
+  await click("Chat settings");
   fetch.mockResolvedValueOnce(new Response());
   type("OpenRouter API key", "replacement");
   await click("Save changes");
   await click("Chat settings");
-  expect(label("Private space")?.checked).toBe(false);
-  expect(label("Auto-approve")?.checked).toBe(true);
+  expect(label("Private space")?.getAttribute("aria-checked")).toBe("false");
+  expect(label("Auto-approve")?.getAttribute("aria-checked")).toBe("true");
   expect(tree.container.textContent).not.toContain("Created");
   await click("Remove key");
   expect(label("Private space")).toBeNull();
@@ -319,6 +355,54 @@ it("separates retained private copies from unsubmitted drafts", async () => {
   const c = context();
   c.unsubmitted = new Set();
   expect(
-    await billingTools(c, true).get("privateWorkspace")?.run({}, deny),
-  ).toMatchObject({ drafts: [], linkedCopies: [{ draftId: "one" }] });
+    await billingTools(c, true).get("getDocuments")?.callback({}),
+  ).toMatchObject({ drafts: [], linkedCopies: [{ documentId: "one" }] });
+});
+
+it("provides an input schema for every installed operation", async () => {
+  const schema = billingTools(context(), true).get("getDocumentModelSchema")!;
+  const operations = (await schema.callback({})) as { type: string }[];
+  expect(operations.length).toBeGreaterThan(20);
+  for (const operation of operations)
+    expect(await schema.callback({ type: operation.type })).toMatchObject({
+      input: { type: "object" },
+    });
+});
+it("approves all only for this turn", async () => {
+  const access = context();
+  access.account = "turn-only";
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(call("createDocument"))
+    .mockResolvedValueOnce(call("createDocument"))
+    .mockResolvedValueOnce(stream({ content: "Done" }))
+    .mockResolvedValueOnce(call("createDocument"))
+    .mockResolvedValueOnce(stream({ content: "Skipped" }));
+  vi.stubGlobal("fetch", fetch);
+  const chat = new Conversation();
+  const approvals: string[] = [];
+  const send = () =>
+    chat.send(
+      "Create",
+      { model: "custom", key: "dummy" },
+      access,
+      true,
+      false,
+      new AbortController().signal,
+      (event) => {
+        if (event.type === "approval-request") {
+          approvals.push(event.name);
+          queueMicrotask(() => {
+            if (approvals.length === 1) chat.approveAll();
+            else chat.reject(event.toolCallId);
+          });
+        }
+      },
+    );
+  await send();
+  expect(approvals).toHaveLength(1);
+  expect(access.space.create).toHaveBeenCalledTimes(2);
+  await send();
+  expect(approvals).toHaveLength(2);
+  expect(access.space.create).toHaveBeenCalledTimes(2);
 });
