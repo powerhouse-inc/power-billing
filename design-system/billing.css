@@ -1187,10 +1187,10 @@
 .billing .bl-table .bl-row-delete {
   position: relative;
   z-index: 1;
-  min-height: 32px;
-  padding: 4px 6px;
-  margin-right: 4px;
+  min-height: 28px;
+  padding: 4px;
   vertical-align: middle;
+  --bl-icon: 14px;
 }
 
 .billing .bl-table .bl-row-delete:after {
@@ -2535,6 +2535,13 @@
   .billing .bl-table td:nth-child(3),
   .billing .bl-table td:last-child {
     display: none;
+  }
+  /* A draft's delete button keeps its cell, on a line of its own. */
+  .billing .bl-table td:last-child:has(.bl-row-delete) {
+    display: block;
+    grid-column: 1 / -1;
+    width: auto;
+    text-align: right;
   }
   .billing .bl-table td:nth-child(5) {
     grid-area: 1 / 2;

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpDown,
-  ChevronRight,
   CircleCheck,
   FileText,
   Inbox,
@@ -449,7 +448,7 @@ export function InvoiceRegister({
               <th>Date</th>
               <th>Status</th>
               <th>Amount</th>
-              <th aria-label={onDeleteDraft ? "Actions" : "Open"} />
+              <th aria-label={onDeleteDraft ? "Actions" : undefined} />
             </tr>
           </thead>
           <tbody>
@@ -549,10 +548,7 @@ export function InvoiceRegister({
                   <td className="bl-money">
                     {formatMoney(item.amount, item.currency)}
                   </td>
-                  <td>
-                    {item.kind === "draft" ? deleteButton(item) : null}
-                    <ChevronRight aria-hidden="true" />
-                  </td>
+                  <td>{item.kind === "draft" ? deleteButton(item) : null}</td>
                 </tr>
               );
             })}

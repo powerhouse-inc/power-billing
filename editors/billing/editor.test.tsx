@@ -514,6 +514,7 @@ describe("Billing Drive App Editor", () => {
     });
     mockDrafts.mockReturnValue([draft]);
     mockDeleteDraft.mockResolvedValue(undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const tree = mountEditor();
     const control = findLabel(tree, "Delete draft INV-DRAFT");
     expect(control).not.toBeNull();
@@ -531,6 +532,19 @@ describe("Billing Drive App Editor", () => {
     });
     expect(mockDeleteDraft).toHaveBeenCalledWith(draft.header.id);
     expect(tree.container.textContent).toContain('Draft "INV-DRAFT" deleted.');
+
+    // The notice is brief: it is still there just before 5 seconds, then gone.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4900);
+    });
+    expect(tree.container.textContent).toContain('Draft "INV-DRAFT" deleted.');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(tree.container.textContent).not.toContain(
+      'Draft "INV-DRAFT" deleted.',
+    );
+    vi.useRealTimers();
   });
 
   it("shows a neutral 'not available to you' screen on FORBIDDEN getSubmission, keeps Decided by you on Back, and drops an open detail when workspace access is lost", async () => {
