@@ -302,11 +302,19 @@ export function billingTools(
     { documentId },
     (args) => draft(args.documentId).state.global,
   );
+  // The same start as the New invoice button: the issuer comes from the saved
+  // profile and the payer from the organization's billing details (ADR 0022).
   add(
     "createDocument",
-    "Create a private invoice using saved defaults in " + space.sourceLabel,
+    "Create a private invoice in " +
+      space.sourceLabel +
+      ". It starts like the New invoice button: issuer from your saved profile, payer from the organization's billing details. Read it back before asking for either.",
     {},
-    () => space.create(),
+    async () => ({
+      documentId: await space.create({
+        organizationBillingDetails: ws?.billingDetails ?? null,
+      }),
+    }),
   );
   add(
     "addActions",

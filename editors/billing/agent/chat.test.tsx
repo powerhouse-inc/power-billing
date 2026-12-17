@@ -172,6 +172,16 @@ it.each(cases)(
 );
 it("marks reads and scopes document changes to private invoices", async () => {
   const access = context(["admin", "contributor"]);
+  const billingDetails = {
+    legalName: "Org Inc",
+    address: null,
+    taxId: null,
+    corpRegId: null,
+    email: null,
+    tel: null,
+  };
+  if (access.billing.workspace)
+    access.billing.workspace.billingDetails = billingDetails;
   const tools = billingTools(access, true);
   const documentId = "one";
   for (const [name, input] of [
@@ -209,6 +219,10 @@ it("marks reads and scopes document changes to private invoices", async () => {
   expect(access.space.editDraft).toHaveBeenCalledWith(documentId, [
     expect.objectContaining({ type: "ADD_LINE_ITEM" }),
   ]);
+  // A draft the agent creates gets the organization as payer, like New invoice.
+  expect(access.space.create).toHaveBeenCalledWith({
+    organizationBillingDetails: billingDetails,
+  });
   await expect(
     tools
       .get("addActions")
