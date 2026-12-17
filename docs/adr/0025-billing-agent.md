@@ -55,3 +55,15 @@ With a locally running model, inference data stays on this machine. A remote ser
 ### Hosted Connect and localhost
 
 An HTTPS page can fetch HTTP localhost because [browsers treat loopback as a secure origin for mixed content](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Mixed_content). [Chrome introduced Local Network Access in 142](https://developer.chrome.com/blog/local-network-access), replacing the earlier Private Network Access preflight proposal. Allow access when prompted. Newer Chrome versions [separate Loopback network from Local network](https://developer.chrome.com/docs/modern-web-guidance/guides/security/local-network-access). After a denial check the site’s Loopback network permission for localhost. Ordinary cross-origin checks still apply. Allow the exact Connect origin, including scheme and any non-default port. Restart Ollama with the OLLAMA_ORIGINS command shown in Set-up or turn on Enable CORS in LM Studio. Other servers must allow the origin and any preflight for JSON and authorization headers. Browser policy or a site's content security policy can still prevent access.
+
+### Invoices the agent creates (2026-12-17)
+
+The user asked that an invoice created through the chat starts as complete as Billing can make it. `createDocument` passes the organization's billing details (payer, ADR 0022), today's date as the issue date and the next invoice number, in the same guarded write as the issuer prefill. The number is `INV-<year>-<running number>` (for example `INV-2026-0007`), counted from the person's own private invoices in that year: unique and in sequence, as invoice rules such as article 226 of the EU VAT Directive ask. It is a starting value; the New invoice button still leaves the number and date empty.
+
+The instructions tell the agent to read the invoice back, ask once for what is still empty, and never invent a value.
+
+Line item tags are the invoice editor's two: the accounting period and the expense account. The invoice package does not export its account list, so `agent/tags.ts` holds a copy from @powerhousedao/invoice 2.0.3 that must be kept in step. `tagLineItems` takes an account code and a month and builds the tag itself, so the agent cannot write an account that does not exist; a refusal comes back in fixed words so the agent can ask the user. The agent sets the expense account only when a line clearly fits one, and otherwise asks.
+
+### The OpenRouter model list (2026-12-17)
+
+Change model offers OpenRouter's own public list (`GET /api/v1/models`, sent without the key), filtered to models that support tool calling, with a search. There is no typed model id. If the list cannot be loaded, the three reference models are offered.
