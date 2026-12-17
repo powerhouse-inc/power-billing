@@ -1,3 +1,4 @@
+import { type Answerer, credential } from "./connections.js";
 import { useLayoutEffect, useRef, useState } from "react";
 import type {
   AgentEvent,
@@ -6,12 +7,12 @@ import type {
   PendingApproval,
   UseReactorChatResult,
 } from "@powerhousedao/reactor-browser/ai";
-import type { Connection } from "./openrouter.js";
+
 import type { AgentContext } from "./tools.js";
 import { Conversation } from "./session.js";
 
 const failure =
-  "OpenRouter could not finish. Check your key, model and connection.";
+  "The model could not finish. Check your key, model and connection.";
 function updateParts(
   parts: ChatPart[],
   event: AgentEvent,
@@ -60,7 +61,7 @@ function updateParts(
 // Like Power BD's held chat, adapt platform events without inheriting Connect services.
 export function useKeptChat(
   access: AgentContext | undefined,
-  connection: Connection | null,
+  connection: Answerer | null,
   privateOn: boolean,
   bank: boolean,
 ): UseReactorChatResult {
@@ -111,7 +112,8 @@ export function useKeptChat(
   async function send(text: string) {
     const question = text.trim();
     if (!access || !connection || active.current || !question) return;
-    if (question.includes(connection.key)) {
+    const key = credential(connection);
+    if (key && question.includes(key)) {
       setError("Keep keys out of messages.");
       return;
     }
@@ -189,7 +191,10 @@ export function useKeptChat(
     settings: {
       enabled: !!connection,
       apiKey: "",
-      baseUrl: "https://openrouter.ai/api/v1",
+      baseUrl:
+        connection && "baseUrl" in connection
+          ? connection.baseUrl
+          : "https://openrouter.ai/api/v1",
       model: connection?.model ?? "",
       autoApproveWrites: false,
     },

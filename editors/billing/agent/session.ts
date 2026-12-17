@@ -1,12 +1,9 @@
+import { type Answerer, credential, ownConnection } from "./connections.js";
 import {
   ReactorChatAgent,
   type AgentEvent,
 } from "@powerhousedao/reactor-browser/ai";
-import {
-  automatic,
-  openRouterConnection,
-  type Connection,
-} from "./openrouter.js";
+import { automatic, openRouterConnection } from "./openrouter.js";
 import { billingTools, type AgentContext } from "./tools.js";
 
 // The shell keeps this instance across dock changes. Only the platform keeps model history.
@@ -27,7 +24,7 @@ export class Conversation {
   }
   async send(
     question: string,
-    connection: Connection,
+    connection: Answerer,
     access: AgentContext,
     privateOn: boolean,
     bank: boolean,
@@ -35,9 +32,13 @@ export class Conversation {
     onEvent: (event: AgentEvent) => void,
     latest: () => AgentContext | undefined = () => access,
   ) {
-    if (question.includes(connection.key))
+    const key = credential(connection);
+    if (key && question.includes(key))
       throw new Error("Keep keys out of messages");
-    const transport = openRouterConnection(connection);
+    const transport =
+      "baseUrl" in connection
+        ? ownConnection(connection)
+        : openRouterConnection(connection);
     // A previous step may have created or edited a draft. Resolve the same
     // named tool against the latest workspace without expanding the tool list.
     const tools = [...billingTools(access, privateOn, bank).values()].map(

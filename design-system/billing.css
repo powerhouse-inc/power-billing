@@ -2989,6 +2989,16 @@
 .billing .ba-key__text {
   color: var(--bl-muted);
 }
+/* A small action inside a sentence, such as "Try again". */
+.billing .ba-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--bl-link);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 .billing .ba-key__form {
   display: grid;
   gap: 10px;
@@ -3712,4 +3722,20 @@
   .billing .ba-chat-view__ready {
     display: none;
   }
+}
+
+.billing .ba-server {
+  overflow-wrap: anywhere;
+}
+.billing .ba-server :is(input, select, .bl-btn) {
+  min-width: 0;
+  max-width: 100%;
+}
+.billing .ba-server .bl-btn {
+  white-space: normal;
+  height: auto;
+  min-height: 32px;
+}
+.billing .ba-server .bl-btn[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px currentColor;
 }
