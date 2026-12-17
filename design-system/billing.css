@@ -1072,6 +1072,25 @@
   cursor: pointer;
 }
 
+/* A private draft's delete control sits above the row's open overlay. */
+.billing .bl-table .bl-row-delete {
+  position: relative;
+  z-index: 1;
+  min-height: 32px;
+  padding: 4px 6px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.billing .bl-table .bl-row-delete:after {
+  content: none;
+}
+
+.billing .bl-row-delete:is(:hover, :focus-visible) svg,
+.billing .bl-table tbody tr:hover .bl-row-delete:is(:hover, :focus-visible) {
+  color: var(--bl-red);
+}
+
 .billing .bl-table tr:last-child td {
   border-bottom: 0;
 }

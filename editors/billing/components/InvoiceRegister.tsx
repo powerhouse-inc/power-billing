@@ -8,6 +8,7 @@ import {
   Loader2,
   LockKeyhole,
   Plus,
+  Trash2,
 } from "lucide-react";
 import { formatClosureReason } from "../lib/correctionComparison.js";
 import { paidMonthlyTotals } from "../lib/paidTotals.js";
@@ -26,6 +27,7 @@ import {
   isFinalRejection,
 } from "../vocabulary.js";
 import type { Stage } from "../vocabulary.js";
+import { DeleteDraftDialog } from "./DeleteDraftDialog.js";
 import { Button, Segment, Status } from "./Primitives.js";
 import { SummaryCards } from "./SummaryCards.js";
 
@@ -155,6 +157,7 @@ export function InvoiceRegister({
   onOpen,
   onOpenSubmission,
   onCreateDraft,
+  onDeleteDraft,
   financeQueues,
   restoreFocusKey = null,
 }: {
@@ -181,6 +184,11 @@ export function InvoiceRegister({
   /** Open a submission's detail by id (Drafts "View submission"). */
   onOpenSubmission?: (submissionId: string) => void;
   onCreateDraft: () => void;
+  /**
+   * Deletes a private draft after the contributor confirms (ticket 41);
+   * rejects with a message to show. Without it, rows have no delete control.
+   */
+  onDeleteDraft?: (entry: DraftBillingEntry) => Promise<void>;
   /** The finance queues this user holds a role for (summary tiles, D13). */
   financeQueues?: { review: boolean; payments: boolean };
   /**
@@ -207,6 +215,22 @@ export function InvoiceRegister({
   }, []);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilterKey>("All");
+  const [deleting, setDeleting] = useState<DraftBillingEntry | null>(null);
+  const deleteButton = (draft: DraftBillingEntry) =>
+    onDeleteDraft ? (
+      <Button
+        kind="quiet"
+        className="bl-row-delete"
+        aria-label={`Delete draft ${draft.invoiceNo}`}
+        title="Delete draft"
+        onClick={(event) => {
+          event.stopPropagation();
+          setDeleting(draft);
+        }}
+      >
+        <Trash2 aria-hidden="true" />
+      </Button>
+    ) : null;
   const [sortChoice, setSortChoice] = useState<SortKey | null>(null);
   const [localReviewTab, setLocalReviewTab] =
     useState<ReviewTab>("Waiting for review");
@@ -425,7 +449,7 @@ export function InvoiceRegister({
               <th>Date</th>
               <th>Status</th>
               <th>Amount</th>
-              <th aria-label="Open" />
+              <th aria-label={onDeleteDraft ? "Actions" : "Open"} />
             </tr>
           </thead>
           <tbody>
@@ -526,6 +550,7 @@ export function InvoiceRegister({
                     {formatMoney(item.amount, item.currency)}
                   </td>
                   <td>
+                    {item.kind === "draft" ? deleteButton(item) : null}
                     <ChevronRight aria-hidden="true" />
                   </td>
                 </tr>
@@ -646,11 +671,20 @@ export function InvoiceRegister({
                       View submission
                     </Button>
                   ) : null}
+                  {deleteButton(draft)}
                 </li>
               );
             })}
           </ul>
         </section>
+      ) : null}
+
+      {deleting && onDeleteDraft ? (
+        <DeleteDraftDialog
+          entry={deleting}
+          onConfirm={() => onDeleteDraft(deleting)}
+          onClose={() => setDeleting(null)}
+        />
       ) : null}
     </>
   );

@@ -506,6 +506,10 @@ describe("DraftEditor files (ticket 27, ADR 0020)", () => {
         files.set(hash, file);
         return Promise.resolve();
       },
+      delete: (hash) => {
+        files.delete(hash);
+        return Promise.resolve();
+      },
     });
     const bytes = new TextEncoder().encode(text);
     const digest = await crypto.subtle.digest("SHA-256", bytes);

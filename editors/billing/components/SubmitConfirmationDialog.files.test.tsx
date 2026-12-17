@@ -366,6 +366,10 @@ describe("Submit dialog: files in the private draft (ticket 27, ADR 0020)", () =
         files.set(hash, file);
         return Promise.resolve();
       },
+      delete: (hash) => {
+        files.delete(hash);
+        return Promise.resolve();
+      },
     };
     const service = createDeviceAttachmentService(backend);
     for (const text of [BASE, TIME]) {

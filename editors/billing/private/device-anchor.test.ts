@@ -169,3 +169,20 @@ describe("device anchors", () => {
     }
   });
 });
+
+describe("unbinding a deleted draft (ticket 41)", () => {
+  it("drops only that draft of that account, and can run again", () => {
+    const anchors = storageDeviceAnchors(memoryStorage());
+    anchors.bindDocument(alice, "draft-1", "draft");
+    anchors.bindDocument(alice, "draft-2", "draft");
+    anchors.bindDocument(alice, "profile-1", "profile");
+    anchors.bindDocument(bob, "draft-3", "draft");
+    anchors.unbindDocument(alice, "draft-1", "draft");
+    anchors.unbindDocument(alice, "draft-1", "draft");
+    anchors.unbindDocument(alice, "draft-3", "draft");
+    expect(anchors.isOwnedDocument(alice, "draft-1", "draft")).toBe(false);
+    expect(anchors.isOwnedDocument(alice, "draft-2", "draft")).toBe(true);
+    expect(anchors.isOwnedDocument(alice, "profile-1", "profile")).toBe(true);
+    expect(anchors.isOwnedDocument(bob, "draft-3", "draft")).toBe(true);
+  });
+});

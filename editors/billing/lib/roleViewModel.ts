@@ -282,6 +282,8 @@ export function draftToBillingEntry(params: {
   displayName: string;
   sourceLabel: string;
   linkedSubmissionId: string | null;
+  /** Where the draft is kept, when known. */
+  location?: DraftLocation;
   /** The contributor's own submissions, to resolve the link (`workspace.mine`). */
   mine?: readonly SubmissionSummary[];
 }): DraftBillingEntry {
@@ -322,6 +324,7 @@ export function draftToBillingEntry(params: {
     isPrivate: true,
     rejection: null,
     scope: "contributor",
+    ...(params.location ? { location: params.location } : {}),
     draftDoc: params.doc,
     linkedSubmissionId: params.linkedSubmissionId,
     linkedSubmission,
@@ -547,6 +550,7 @@ export function buildWorkspaceCollections(params: {
           ),
           linkedSubmissionId:
             draftLinks.get(doc.header.id)?.submissionId ?? null,
+          location: locations[doc.header.id],
           mine: workspace?.mine,
         }),
       )
