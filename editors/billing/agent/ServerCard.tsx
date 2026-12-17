@@ -28,7 +28,14 @@ function ServerHint({ url }: { url: string }) {
       ) : kind === "lmstudio" ? (
         "Turn on Enable CORS in LM Studio’s server settings."
       ) : (
-        "Allow this page’s origin in the server’s CORS settings."
+        <>
+          The server has to accept calls from this page,{" "}
+          <code>{new URL(window.location.href).origin}</code>, in its CORS
+          settings. A desktop app can reach a server that a web page cannot: the
+          browser asks the server for this permission first. For a server
+          without such a setting, Billing’s repository has a small pass-through
+          to run in front of it: <code>scripts/local-model-proxy.mjs</code>.
+        </>
       )}
     </div>
   );
