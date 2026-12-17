@@ -3,7 +3,9 @@ import type {
   AiToolContext,
 } from "@powerhousedao/reactor-browser/ai";
 import { invoiceAction, invoiceSchema, operationInput } from "./invoice.js";
+import { issueDate, nextInvoiceNumber } from "./numbering.js";
 import { redact } from "./openrouter.js";
+import { TagProblem, tagActions, tagOptions } from "./tags.js";
 import { z } from "zod";
 import { ROLES, type Command } from "../../../billing/protocol.js";
 import type { UseBillingWorkspaceResult } from "../hooks/useBillingWorkspace.js";
@@ -304,17 +306,34 @@ export function billingTools(
   );
   // The same start as the New invoice button: the issuer comes from the saved
   // profile and the payer from the organization's billing details (ADR 0022).
+  // The agent's drafts also start with today's date and the next number, so
+  // the person is not asked for either. Numbers given out in this turn count
+  // too: the list of drafts is only as fresh as the turn.
+  const numbered: string[] = [];
   add(
     "createDocument",
     "Create a private invoice in " +
       space.sourceLabel +
-      ". It starts like the New invoice button: issuer from your saved profile, payer from the organization's billing details. Read it back before asking for either.",
+      ". It starts like the New invoice button (issuer from your saved profile, payer from the organization's billing details) and already has today's issue date and the next invoice number, which this returns. Do not ask for or set any of these unless the user names a different value.",
     {},
-    async () => ({
-      documentId: await space.create({
+    async () => {
+      const now = new Date();
+      const dateIssued = issueDate(now);
+      const invoiceNo = nextInvoiceNumber(
+        [
+          ...space.drafts.map((document) => document.state.global.invoiceNo),
+          ...numbered,
+        ],
+        now.getFullYear(),
+      );
+      const documentId = await space.create({
         organizationBillingDetails: ws?.billingDetails ?? null,
-      }),
-    }),
+        invoiceNo,
+        dateIssued,
+      });
+      numbered.push(invoiceNo);
+      return { documentId, invoiceNo, dateIssued };
+    },
   );
   add(
     "addActions",
@@ -325,6 +344,48 @@ export function billingTools(
         draft(args.documentId).header.id,
         args.actions.map(invoiceAction),
       ),
+  );
+  // The line item tags of the invoice editor: read the choices, then set
+  // them by account code and month. Billing builds the tag, so a wrong code
+  // or a made-up label cannot be written.
+  read(
+    "getLineItemTagOptions",
+    "The tags a line item can have: an accounting period and an expense account, with the list of expense accounts.",
+    {},
+    () => tagOptions(),
+  );
+  add(
+    "tagLineItems",
+    "Set the accounting period (YYYY-MM) and the expense account (a code from getLineItemTagOptions) on line items of a private draft.",
+    {
+      documentId,
+      tags: z
+        .array(
+          z.strictObject({
+            lineItemId: str,
+            accountingPeriod: str.optional(),
+            expenseAccount: str.optional(),
+          }),
+        )
+        .min(1),
+    },
+    async (args) => {
+      const document = draft(args.documentId);
+      const known = new Set(
+        document.state.global.lineItems.map((item) => item.id),
+      );
+      let actions;
+      try {
+        if (args.tags.some((tag) => !known.has(tag.lineItemId)))
+          throw new TagProblem("Unknown line item. Read the invoice first.");
+        actions = tagActions(args.tags);
+      } catch (error) {
+        if (!(error instanceof TagProblem)) throw error;
+        return { saved: false, problem: error.message };
+      }
+      await space.editDraft(document.header.id, actions);
+      return { saved: true };
+    },
   );
   add(
     "deleteDocument",

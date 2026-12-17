@@ -251,6 +251,24 @@ export function profilePrefillActions(
 }
 
 /**
+ * The invoice number and issue date a new draft starts with, when the caller
+ * names them (the agent does; the New invoice button leaves both empty).
+ */
+export function invoiceStartActions(
+  start: { invoiceNo?: string; dateIssued?: string } | undefined,
+): Action[] {
+  const invoiceNo = start?.invoiceNo?.trim();
+  const dateIssued = start?.dateIssued?.trim();
+  if (!invoiceNo && !dateIssued) return [];
+  return [
+    invoiceActions.editInvoice({
+      ...(invoiceNo ? { invoiceNo } : {}),
+      ...(dateIssued ? { dateIssued } : {}),
+    }),
+  ];
+}
+
+/**
  * Turns the organization's shared billing details (ADR 0022) into an
  * `editPayer` invoice action so a new private draft has its bill-to party
  * ("To") prefilled through the same guarded write path as the private profile.
