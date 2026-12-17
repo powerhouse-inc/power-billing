@@ -3,7 +3,11 @@
  * it. It sits under `modules/` so reducer coverage measures it.
  */
 import type { SourceOf } from "document-model";
-import { fail, WORKSPACE_ERRORS, type WorkspaceErrorKey } from "../errors.js";
+import {
+  fail,
+  WORKSPACE_ERROR_CLASSES,
+  type WorkspaceErrorKey,
+} from "../errors.js";
 import type { Role as RoleType } from "../definition.js";
 
 export type Role = SourceOf<typeof RoleType>;
@@ -18,13 +22,14 @@ export const ROLES: readonly Role[] = [
   "payments",
 ];
 
-/** The declarations of the named errors, for an operation's `errors`. */
-export function errorsOf<const K extends WorkspaceErrorKey>(
-  ...keys: K[]
-): { readonly [P in K]: (typeof WORKSPACE_ERRORS)[P] } {
-  return Object.fromEntries(
-    keys.map((key) => [key, WORKSPACE_ERRORS[key]]),
-  ) as { readonly [P in K]: (typeof WORKSPACE_ERRORS)[P] };
+/** The classes of the named errors, for an operation's `errors`. */
+export function errorsOf<const K extends readonly WorkspaceErrorKey[]>(
+  ...keys: K
+): { [I in keyof K]: (typeof WORKSPACE_ERROR_CLASSES)[K[I]] } {
+  // A mapped array is typed by its union; the keys' order is the tuple's.
+  return keys.map((key) => WORKSPACE_ERROR_CLASSES[key]) as unknown as {
+    [I in keyof K]: (typeof WORKSPACE_ERROR_CLASSES)[K[I]];
+  };
 }
 
 export const NAME_MAX = 70;
