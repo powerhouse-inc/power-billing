@@ -11,7 +11,7 @@ import {
   reducer as invoiceReducer,
 } from "@powerhousedao/invoice/document-models/invoice";
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
-import type { Action } from "document-model";
+import type { Action, Operation } from "document-model";
 import { deviceAnchorKey, storageDeviceAnchors } from "./device-anchor.js";
 import { attachmentHashesIn } from "./draft-files.js";
 import {
@@ -149,6 +149,19 @@ export function memoryReactor() {
           ? attachmentHashesIn([entry.doc.state, entry.doc.operations])
           : [],
       );
+    },
+    readInvoiceOperations: (documentId, scope) => {
+      const entry = invoices.get(documentId);
+      if (!entry) {
+        return Promise.reject(
+          new Error("This draft is no longer on this device."),
+        );
+      }
+      const operations = entry.doc.operations as Record<
+        string,
+        Operation[] | undefined
+      >;
+      return Promise.resolve([...(operations[scope] ?? [])]);
     },
     deleteInvoice: (documentId, driveId) => {
       const entry = invoices.get(documentId);

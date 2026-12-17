@@ -44,7 +44,7 @@ Behaviour the shell can rely on
 - Live sync detection (not prevention): every draft edit, undo/redo, and file upload (`reserve` and `send`) checks sync remotes and isolation right before writing, and the space re-checks on `onSyncStatusChange` and every 2 s. Unmounting on sign-out or switching accounts revokes the owning publication in layout cleanup (without disturbing a newer account's publication), invalidates pending checks, and cancels in-flight file sends. If an old retired drive gains a remote to the organization's host, if the personal drive syncs with the organization's host or an unidentifiable host, or if a private draft, the profile or the index gains a parent or sync status, open drafts close ("Billing stopped editing this draft") and the space refuses. What was already in the drive syncs out as soon as the remote is added.
 - Recovery and Reset: refusals carry a `recovery` (`none`, `reset`, `settings`, or `connect`), and Settings shows only allowed actions. **Reset** retires this device's index anchors (never read again, though retired drives stay watched for organization-host sync) and drops legacy browser-storage entries, while keeping device-wide confirmed personal drive ids. The next draft starts a new private index (no drive), while older drafts stay on this device, unlisted, until site data is cleared. Reset is disabled under `connect` recovery so the sync warning stays on until the sync/link is resolved.
 - `DraftEditor` opens only ids that `usePrivateWorkspace` listed for the current account. Anything else shows "This draft is not in your private workspace". Keep the hook mounted while a `DraftEditor` is open (`editor.tsx` already does).
-- `DraftEditor` renders its own bar: Back, title, location badge, Download .phd, guarded version-aware Undo/Redo (passed `document` and click overrides running inside the serialized edit queue through the verified local client), and "Submit for payment" calling `onSubmit(state)`. Submit is disabled unless status is `DRAFT`. If `onSubmit` rejects, its message is shown in the bar.
+- `DraftEditor` renders its own bar: Back, title, location badge, guarded version-aware Undo/Redo (passed `document` and click overrides running inside the serialized edit queue through the verified local client), the history of changes, Download .phd, and "Submit for payment" calling `onSubmit(state)`. Submit is disabled unless status is `DRAFT`. If `onSubmit` rejects, its message is shown in the bar.
 - Inside the editor, status and payment actions are refused and the invoice-addon calls (PDF extraction, Request Finance, Safe) are blocked. The editor's own file buttons keep files in the draft's private store (ADR 0020): this browser's IndexedDB for a device-only draft, the personal Switchboard (its confirmed origin, named explicitly) for a synced one, with both `reserve` and `send` guarded and cancelled on access close. Billing API and attachment requests set `referrerPolicy: "no-referrer"`, and draft URLs use opaque session-local route handles instead of raw draft ids. Nothing uploads to the organization before Submit. Any other document (Connect's own editor, `PublishedInvoice`) is still refused.
 - `PublishedInvoice` is inert and read-only, falling back to a plain summary if the editor cannot render it.
 - Neither root carries `bl-invoice-embed` any more: the shell wrappers already add it.
@@ -54,6 +54,19 @@ Requests (non-blocking)
 1. UI agent (done): `.billing .bl-invoice-embed` now uses `overflow: clip` in `design-system/billing.css`, and `style.css` imports `./design-system/private.css`.
 2. UI agent (optional): when `!canSubmitToOrg`, the Submit button still calls `onSubmit`. Either refuse in `openConfirmForState`, or add a `canSubmit` prop.
 3. PM / package owner (withdrawn in F3): `@powerhousedao/reactor-attachments` is not needed while private attachments are refused.
+
+## 2026-12-17 — Ticket 43: history of changes in the draft editor (additive)
+
+- The draft bar has the platform's `ToolbarHistoryButton` after Undo and Redo, with Billing's own click. It shows the
+  platform's `RevisionHistory` (`DraftHistory.tsx`) in place of the form, as Connect's document view does; its back
+  arrow or the button again brings the form back. Every scope the draft has is offered, newest operation first.
+- The operations come from `PrivateStoragePort.readInvoiceOperations(id, scope)`: every page of one scope from the
+  verified on-device reactor (same page limit and moving-cursor guard as `readInvoiceFileHashes`), never
+  `window.ph.reactorClient` or a server. The editor reaches it through `DraftAccess.readHistory`, which reads only while
+  the draft is still in the session's published index. The view reads again when the scope's revision changes, so it
+  follows edits, undo and redo.
+- While the view is open, the network guard refuses its signer lookups (`holdDraftHistory`: `api.ensdata.net`).
+  Inside `.bp-draft-history`, Connect's theme variables take Billing's tokens (`private.css`).
 
 ## 2026-12-17 — Ticket 41: delete a private draft (additive, ADR 0024)
 

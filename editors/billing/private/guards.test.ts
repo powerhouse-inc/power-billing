@@ -4,6 +4,7 @@ import {
   DraftWriteStoppedError,
   guardDraftDispatch,
   holdDeviceDraft,
+  holdDraftHistory,
   installEditorNetworkGuard,
   readOnlyDispatch,
 } from "./guards.js";
@@ -178,6 +179,32 @@ describe("installEditorNetworkGuard", () => {
     releaseDraft();
     releaseDraft(); // idempotent
     await post(write, "draft-xyz"); // closed: no longer a draft this editor holds
+    expect(sent).toHaveLength(3);
+    release();
+  });
+
+  it("refuses the history view's signer lookups while a history is open, and only then", async () => {
+    const { sent, target } = fakeWindow();
+    const release = installEditorNetworkGuard(target);
+    const address = "0x1234567890abcdef1234567890abcdef12345678";
+    await target.fetch(`https://api.ensdata.net/${address}`);
+    expect(sent).toHaveLength(1);
+
+    const releaseHistory = holdDraftHistory();
+    await expect(
+      target.fetch(`https://api.ensdata.net/${address}`),
+    ).rejects.toThrow(
+      "Billing stopped the history view from looking up a signer at https://api.ensdata.net",
+    );
+    await target.fetch("https://alice.example/graphql");
+    expect(sent).toEqual([
+      `https://api.ensdata.net/${address}`,
+      "https://alice.example/graphql",
+    ]);
+
+    releaseHistory();
+    releaseHistory(); // idempotent
+    await target.fetch(`https://api.ensdata.net/${address}`);
     expect(sent).toHaveLength(3);
     release();
   });

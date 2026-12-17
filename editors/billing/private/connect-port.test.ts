@@ -846,3 +846,87 @@ describe("createConnectStoragePort deleting a draft (ticket 41)", () => {
     expect(await port.readInvoiceFileHashes("gone")).toEqual([]);
   });
 });
+
+describe("createConnectStoragePort reading a draft's history (ticket 43)", () => {
+  function setup(
+    pages: Record<string, { results: unknown[]; nextCursor?: string }>,
+  ) {
+    const fake = makeFakeReactor("1");
+    const getOperations = vi.fn(
+      (
+        _id: string,
+        _view?: unknown,
+        _filter?: unknown,
+        paging?: { cursor: string; limit: number },
+      ) => {
+        const page = pages[paging?.cursor ?? "first"];
+        return Promise.resolve({
+          ...page,
+          options: { cursor: paging?.cursor ?? "0", limit: 2 },
+        });
+      },
+    );
+    const client = fake.client as unknown as { read: Record<string, unknown> };
+    client.read.getOperations = getOperations;
+    const port = createConnectStoragePort({
+      getClient: () => fake.client,
+      getLocalSync: (candidate) =>
+        candidate === fake.client ? fake.sync : undefined,
+      addDriveDocument: fake.addDriveDocument,
+    });
+    return { fake, port, getOperations };
+  }
+
+  it("reads every page of one scope from the local client, oldest first", async () => {
+    const { port, getOperations } = setup({
+      first: { results: [{ index: 0 }, { index: 1 }], nextCursor: "c2" },
+      c2: { results: [{ index: 2 }, { index: 3 }], nextCursor: "c3" },
+      c3: { results: [{ index: 4 }] },
+    });
+    const operations = await port.readInvoiceOperations("draft-1", "local");
+    expect(operations.map((operation) => operation.index)).toEqual([
+      0, 1, 2, 3, 4,
+    ]);
+    expect(getOperations).toHaveBeenCalledTimes(3);
+    const view = { branch: "main", scopes: ["local"] };
+    expect(getOperations).toHaveBeenNthCalledWith(1, "draft-1", view);
+    expect(getOperations).toHaveBeenNthCalledWith(
+      2,
+      "draft-1",
+      view,
+      undefined,
+      { cursor: "c2", limit: 2 },
+    );
+  });
+
+  it("stops when the cursor does not move", async () => {
+    const { port, getOperations } = setup({
+      first: { results: [{ index: 0 }], nextCursor: "same" },
+      same: { results: [{ index: 1 }], nextCursor: "same" },
+    });
+    await expect(
+      port.readInvoiceOperations("draft-1", "global"),
+    ).rejects.toThrow("Could not read the whole history of this draft.");
+    expect(getOperations).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a draft that is not on this device, without reading operations", async () => {
+    const { fake, port, getOperations } = setup({ first: { results: [] } });
+    fake.isServed.mockResolvedValue(false);
+    await expect(port.readInvoiceOperations("gone", "global")).rejects.toThrow(
+      "This draft is no longer on this device.",
+    );
+    expect(getOperations).not.toHaveBeenCalled();
+  });
+
+  it("reads nothing without a verified local reactor", async () => {
+    const port = createConnectStoragePort({
+      getClient: () => undefined,
+      getLocalSync: () => undefined,
+      addDriveDocument: () => Promise.reject(new Error("unused")),
+    });
+    await expect(
+      port.readInvoiceOperations("draft-1", "global"),
+    ).rejects.toThrow(NO_LOCAL_REACTOR_REASON);
+  });
+});

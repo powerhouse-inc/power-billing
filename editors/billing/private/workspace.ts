@@ -11,7 +11,7 @@
  * creates, detaches, adopts or deletes a drive.
  */
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
-import type { Action } from "document-model";
+import type { Action, Operation } from "document-model";
 import { validateContributorProfile } from "../../../billing/contributorProfile.js";
 import type { ContributorProfileValues } from "../../../billing/contributorProfile.js";
 import type { OrganizationBillingDetails } from "../../../billing/organizationBillingDetails.js";
@@ -105,6 +105,15 @@ export interface PrivateStoragePort {
    * anywhere in its history; empty when the document is gone.
    */
   readInvoiceFileHashes(documentId: string): Promise<string[]>;
+  /**
+   * Every operation of one scope of a private draft, oldest first, read from
+   * the verified on-device reactor, never from a server. Rejects when the
+   * draft is gone or its history cannot be read whole.
+   */
+  readInvoiceOperations(
+    documentId: string,
+    scope: string,
+  ): Promise<Operation[]>;
   /**
    * Deletes a private draft invoice: a loose one (`driveId: null`), or one in
    * the personal drive, with its file node. Re-checks isolation right before

@@ -24,6 +24,18 @@ const mockSpace: { closed: string | null; writeProblem: string | null } = {
 const mockEditorDispatch: { current: DocumentDispatch | null } = {
   current: null,
 };
+const mockReadHistory = vi.fn((_scope: string) =>
+  Promise.resolve([] as unknown[]),
+);
+const mockRevisionHistory: {
+  props: {
+    operations: readonly unknown[];
+    isLoading: boolean;
+    scope: string;
+    scopes: readonly string[];
+    onClose: () => void;
+  } | null;
+} = { props: null };
 
 vi.mock("./draft-index.js", () => ({
   useDraftAccess: (id: string) => {
@@ -37,6 +49,7 @@ vi.mock("./draft-index.js", () => ({
           location,
           checkWrite: () => mockSpace.writeProblem,
           attachments: mockDraftAttachments.get(id) ?? null,
+          readHistory: mockReadHistory,
         }
       : { kind: "missing" };
   },
@@ -61,6 +74,34 @@ vi.mock("@powerhousedao/reactor-browser", async (importOriginal) => {
 });
 
 vi.mock("@powerhousedao/design-system/connect", () => ({
+  ToolbarHistoryButton: (props: {
+    document?: InvoiceDocument;
+    onClick?: () => void;
+  }) => (
+    <button
+      type="button"
+      aria-label="Open document revision history"
+      disabled={!props.document}
+      onClick={props.onClick}
+    >
+      History
+    </button>
+  ),
+  RevisionHistory: (props: NonNullable<typeof mockRevisionHistory.props>) => {
+    mockRevisionHistory.props = props;
+    return (
+      <div data-testid="mock-revision-history">
+        <button
+          type="button"
+          aria-label="Close history"
+          onClick={props.onClose}
+        >
+          Close
+        </button>
+        {props.operations.length} operations
+      </div>
+    );
+  },
   ToolbarUndoButton: (props: {
     document?: InvoiceDocument;
     onClick?: () => void;
@@ -149,6 +190,150 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     mockSpace.closed = null;
     mockSpace.writeProblem = null;
     mockEditorDispatch.current = null;
+    mockReadHistory.mockReset();
+    mockReadHistory.mockImplementation(() => Promise.resolve([]));
+    mockRevisionHistory.props = null;
+  });
+
+  it("opens the history of changes in place of the form from the bar, and the form comes back on close (ticket 43)", async () => {
+    const draft = makeInvoiceDraft("draft-ops-1", "INV-303");
+    mockDraftLocations.set("draft-ops-1", "device");
+    mockDocumentById.mockReturnValue([draft, vi.fn()]);
+    const operations = [
+      { index: 0, action: { type: "EDIT_INVOICE" } },
+      { index: 1, action: { type: "UNDO" } },
+    ];
+    mockReadHistory.mockImplementation(() => Promise.resolve(operations));
+    mounted = mountReact(
+      <DraftEditor
+        id="draft-ops-1"
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />,
+    );
+    const container = mounted.container;
+    const editor = () =>
+      container.findOne(
+        (el) => el.getAttribute("data-testid") === "mock-invoice-editor",
+      );
+    const view = () =>
+      container.findOne(
+        (el) => el.getAttribute("data-testid") === "mock-revision-history",
+      );
+    const historyButton = container.findOne(
+      (el) =>
+        el.getAttribute("aria-label") === "Open document revision history",
+    );
+    // In the bar, after undo and redo and before Download .phd.
+    const actions = container.findOne((el) => el.className === "bp-actions");
+    const labels = (
+      actions?.findAll((el) => el.tagName === "BUTTON") ?? []
+    ).map((el) => el.getAttribute("aria-label") ?? el.textContent);
+    expect(labels.slice(0, 3)).toEqual([
+      "Undo",
+      "Redo",
+      "Open document revision history",
+    ]);
+    expect(labels[3]).toContain("Download .phd");
+    expect(historyButton?.disabled).toBe(false);
+    expect(editor()).not.toBeNull();
+    expect(view()).toBeNull();
+
+    await act(async () => {
+      historyButton?.click();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(editor()).toBeNull();
+    expect(view()).not.toBeNull();
+    expect(mockReadHistory).toHaveBeenCalledWith("global");
+    expect(mockRevisionHistory.props).toMatchObject({
+      operations,
+      isLoading: false,
+      scope: "global",
+    });
+    expect(mockRevisionHistory.props?.scopes).toContain("global");
+    // The device-only warning stays above the history.
+    expect(container.textContent).toContain("only on this device");
+
+    // The view's own close button brings the form back.
+    await act(async () => {
+      container
+        .findOne((el) => el.getAttribute("aria-label") === "Close history")
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(view()).toBeNull();
+    expect(editor()).not.toBeNull();
+
+    // The bar's button opens and closes it too.
+    await act(async () => {
+      historyButton?.click();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(view()).not.toBeNull();
+    await act(async () => {
+      historyButton?.click();
+      await Promise.resolve();
+    });
+    expect(view()).toBeNull();
+    expect(editor()).not.toBeNull();
+  });
+
+  it("reads the history again after an edit, an undo or a redo changes the draft (ticket 43)", async () => {
+    const first = makeInvoiceDraft("draft-ops-2", "INV-1");
+    mockDraftLocations.set("draft-ops-2", "personal");
+    mockDocumentById.mockReturnValue([first, vi.fn()]);
+    mockReadHistory.mockImplementation(() =>
+      Promise.resolve([{ index: 0, action: { type: "EDIT_INVOICE" } }]),
+    );
+    const element = (
+      <DraftEditor
+        id="draft-ops-2"
+        onBack={vi.fn()}
+        onSubmit={vi.fn(() => Promise.resolve())}
+      />
+    );
+    mounted = mountReact(element);
+    await act(async () => {
+      mounted?.container
+        .findOne(
+          (el) =>
+            el.getAttribute("aria-label") === "Open document revision history",
+        )
+        ?.click();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(mockReadHistory).toHaveBeenCalledTimes(1);
+    expect(mockRevisionHistory.props?.operations).toHaveLength(1);
+
+    // An undo adds an operation: the revision moves and the view reads again.
+    const undone = {
+      ...first,
+      header: {
+        ...first.header,
+        revision: { ...first.header.revision, global: 2 },
+        lastModifiedAtUtcIso: "2026-12-17T10:00:00.000Z",
+      },
+    };
+    mockDocumentById.mockReturnValue([undone, vi.fn()]);
+    mockReadHistory.mockImplementation(() =>
+      Promise.resolve([
+        { index: 0, action: { type: "EDIT_INVOICE" } },
+        { index: 1, action: { type: "UNDO" } },
+      ]),
+    );
+    await act(async () => {
+      mounted?.rerender(
+        <DraftEditor
+          id="draft-ops-2"
+          onBack={vi.fn()}
+          onSubmit={vi.fn(() => Promise.resolve())}
+        />,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(mockReadHistory).toHaveBeenCalledTimes(2);
+    expect(mockRevisionHistory.props?.operations).toHaveLength(2);
   });
 
   it("enables toolbar Undo and Redo with the draft document and guards both through the verified local client queue (M5)", async () => {

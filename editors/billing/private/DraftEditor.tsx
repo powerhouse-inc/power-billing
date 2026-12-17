@@ -1,8 +1,9 @@
 /**
  * A private draft in the real @powerhousedao/invoice editor.
  *
- * Billing adds only a bar (back, where the draft lives, submit) and the
- * guards: content edits reach the draft, status and payment actions do not,
+ * Billing adds only a bar (back, where the draft lives, undo, redo, the
+ * history of changes, download, submit) and the guards: content edits reach
+ * the draft, status and payment actions do not,
  * the editor's add-on requests (PDF extraction, Request Finance, Safe) are
  * blocked, and the editor's file buttons keep files in the draft's private
  * store (this browser or the personal Switchboard, ADR 0020), never on the
@@ -19,6 +20,7 @@ import type {
 } from "@powerhousedao/invoice/document-models/invoice";
 import { Invoice } from "@powerhousedao/invoice/editors";
 import {
+  ToolbarHistoryButton,
   ToolbarRedoButton,
   ToolbarUndoButton,
 } from "@powerhousedao/design-system/connect";
@@ -39,6 +41,7 @@ import { openDraftAttachments } from "./attachments.js";
 import type { AttachmentService } from "./attachments.js";
 import { DeviceOnlyWarning } from "./DeviceOnlyWarning.js";
 import { DraftFiles } from "./DraftFiles.js";
+import { DraftHistory } from "./DraftHistory.js";
 import {
   DownloadDraftButton,
   DownloadErrorCallout,
@@ -47,6 +50,7 @@ import { resolveLocalReactor } from "./connect-port.js";
 import { useDraftAccess } from "./draft-index.js";
 import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
 import { createGuardedDraftQueue, holdDeviceDraft } from "./guards.js";
+import type { DraftAccess } from "./draft-index.js";
 import type { DraftLocation } from "./workspace.js";
 
 export interface DraftEditorProps {
@@ -118,11 +122,13 @@ export function DraftEditor({
         >
           <Suspense fallback={<Loading />}>
             <GuardedDraft
+              key={id}
               id={id}
               embedded={embedded}
               location={access.location}
               checkWrite={access.checkWrite}
               attachments={access.attachments ?? null}
+              readHistory={access.readHistory}
               onBack={onBack}
               onSubmit={onSubmit}
             />
@@ -139,6 +145,7 @@ function GuardedDraft({
   location,
   checkWrite,
   attachments,
+  readHistory,
   onBack,
   onSubmit,
 }: DraftEditorProps & {
@@ -146,8 +153,11 @@ function GuardedDraft({
   location: DraftLocation;
   checkWrite: () => Promise<string | null>;
   attachments: AttachmentService | null;
+  readHistory: Extract<DraftAccess, { kind: "open" }>["readHistory"];
 }) {
   const [document, dispatch] = useDocumentById(id);
+  // The history of changes shows in place of the form, as in Connect.
+  const [historyOpen, setHistoryOpen] = useState(false);
   useDraftBodyClass(isInvoiceDocument(document));
   // The editor's file buttons use this draft's private store while it is
   // open; a layout effect, so it is in place before the editor's handlers.
@@ -211,6 +221,7 @@ function GuardedDraft({
         onSubmit={onSubmit}
         onUndo={(onError) => runHistory("undo", onError)}
         onRedo={(onError) => runHistory("redo", onError)}
+        onToggleHistory={() => setHistoryOpen((open) => !open)}
       />
       {/* Scrolls sideways on narrow screens below the toolbar, so the
           toolbar's sticky position still follows the page scroll (C14). */}
@@ -220,13 +231,23 @@ function GuardedDraft({
             <DeviceOnlyWarning scope="draft" />
           </div>
         ) : null}
-        <InvoiceEditor document={document} dispatch={guarded} />
-        <DraftFiles
-          draftId={id}
-          state={state}
-          location={location}
-          attachments={attachments}
-        />
+        {historyOpen ? (
+          <DraftHistory
+            document={document}
+            readHistory={readHistory}
+            onClose={() => setHistoryOpen(false)}
+          />
+        ) : (
+          <>
+            <InvoiceEditor document={document} dispatch={guarded} />
+            <DraftFiles
+              draftId={id}
+              state={state}
+              location={location}
+              attachments={attachments}
+            />
+          </>
+        )}
       </div>
     </EditorDocumentProvider>
   );
@@ -243,6 +264,7 @@ function DraftBar({
   onSubmit,
   onUndo,
   onRedo,
+  onToggleHistory,
 }: {
   id: string;
   document: InvoiceDocument;
@@ -254,6 +276,7 @@ function DraftBar({
   onSubmit: (state: InvoiceState) => Promise<void>;
   onUndo: (onError: (message: string) => void) => void;
   onRedo: (onError: (message: string) => void) => void;
+  onToggleHistory: () => void;
 }) {
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -321,6 +344,8 @@ function DraftBar({
             onRedo(setProblem);
           }}
         />
+        {/* Our own click: the default opens Connect's view, not this one. */}
+        <ToolbarHistoryButton document={document} onClick={onToggleHistory} />
         <DownloadDraftButton id={id} onError={setDownloadError} />
         {!embedded ? (
           <button
