@@ -1,3 +1,4 @@
+import { preferences, defaultModel } from "../agent/openrouter.js";
 import { act, useEffect, useLayoutEffect } from "react";
 import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -165,6 +166,8 @@ describe("BillingShell", () => {
   });
 
   it("clears the agent conversation when the roles or storage key changes, even with the same label, and offers prompts for the actual roles", () => {
+    const store = preferences("");
+    store.save({ key: "dummy", model: defaultModel });
     const reviewerOnly = {
       isContributor: false,
       isReviewer: true,
@@ -206,5 +209,6 @@ describe("BillingShell", () => {
       ),
     );
     expect(box()?.value).toBe("");
+    store.save(null);
   });
 });

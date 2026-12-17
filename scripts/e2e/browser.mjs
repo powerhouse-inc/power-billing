@@ -376,6 +376,8 @@ try {
     const { context, page, entry } = await openAs("alice", "02");
     await step(entry, page, "02-alice-agent", async () => {
       await page.getByLabel("Ask the agent").click();
+      const setup = page.getByRole("button", { name: "Open set-up" });
+      if (await setup.isVisible()) await setup.click();
       await page.getByLabel("OpenRouter API key").waitFor();
       await page.getByLabel("Close agent").click();
     });

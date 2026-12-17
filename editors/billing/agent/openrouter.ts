@@ -41,7 +41,7 @@ export function preferences(person: string) {
 export const models = [
   defaultModel,
   "openai/gpt-4.1-mini",
-  "google/gemini-2.5-flash",
+  "google/gemini-2.5-flash-lite",
 ];
 const baseUrl = "https://openrouter.ai/api/v1";
 
@@ -58,12 +58,24 @@ function authenticated(key: string, init?: RequestInit): RequestInit {
   };
 }
 
+export function keyHint(key: string) {
+  const prefix = /^sk-or-v\d+-/.exec(key)?.[0] ?? "";
+  return prefix + "…" + (key.length - prefix.length >= 16 ? key.slice(-4) : "");
+}
+
 export async function testConnection(key: string, signal: AbortSignal) {
-  const response = await fetch(
-    baseUrl + "/key",
-    authenticated(key, { signal }),
-  );
-  if (!response.ok) throw new Error("OpenRouter refused the request");
+  try {
+    const response = await fetch(
+      baseUrl + "/key",
+      authenticated(key, { signal }),
+    );
+    if (response.ok) return "accepted";
+    return response.status === 401 || response.status === 403
+      ? "refused"
+      : "unreachable";
+  } catch {
+    return "unreachable";
+  }
 }
 
 // The platform builds the request. Only the transport knows the key.

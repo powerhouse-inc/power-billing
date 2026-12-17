@@ -1,101 +1,322 @@
 import {
-  ApprovalCard,
-  type PendingApproval,
-} from "@powerhousedao/reactor-browser/ai";
-import type { Conversation } from "./session.js";
-import type { BillingEntry } from "../types.js";
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import { Lock, Info, AlertCircle } from "lucide-react";
+import { defaultModel, models, testConnection } from "./openrouter.js";
+import { Button } from "../components/Primitives.js";
 
-export function Switch({
+function Choice({
   label,
   checked,
   toggle,
+  children,
 }: {
   label: string;
   checked: boolean;
   toggle: () => void;
+  children: ReactNode;
 }) {
   return (
-    <div className="bl-between">
-      <strong>{label}</strong>
-      <button
-        type="button"
-        className="bm-switch"
-        role="switch"
-        aria-label={label}
-        aria-checked={checked}
-        onClick={toggle}
-      >
-        <span className="bm-switch-thumb" aria-hidden="true" />
-      </button>
+    <div className="ba-key__auto">
+      <label className="ba-choice">
+        <input
+          type="checkbox"
+          className="ba-switch"
+          role="switch"
+          aria-label={label}
+          checked={checked}
+          onChange={toggle}
+        />
+        {label}
+      </label>
+      <p className="ba-reassure">
+        <Info />
+        {children}
+      </p>
     </div>
   );
 }
-
-function Details({ value }: { value: unknown }) {
-  if (value === null) return <>None</>;
-  if (
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  )
-    return <>{String(value)}</>;
-  if (typeof value !== "object") return null;
-  return (
-    <dl className="ba-details">
-      {Object.entries(value as Record<string, unknown>).map(
-        ([field, child]) => (
-          <div key={field}>
-            <dt>
-              {Array.isArray(value)
-                ? Number(field) + 1
-                : field.replace(/([A-Z])/g, " $1")}
-            </dt>
-            <dd>
-              <Details value={child} />
-            </dd>
-          </div>
-        ),
-      )}
-    </dl>
-  );
+interface Props {
+  saved?: { model: string; hint: string };
+  save: (key: string) => void;
+  setModelId: (model: string) => void;
+  removeKey: () => void;
+  auto: boolean;
+  toggleAuto: () => void;
+  privateOn: boolean;
+  togglePrivate: () => void;
+  bank: boolean;
+  toggleBank: () => void;
 }
+const NOT_KEPT = {
+  refused: "OpenRouter didn't accept this key. Check it and try again.",
+  unreachable:
+    "OpenRouter couldn't be reached. Check your connection and try again.",
+};
+export function OwnKeyCard({
+  saved,
+  save,
+  setModelId,
+  removeKey,
+  auto,
+  toggleAuto,
+  privateOn,
+  togglePrivate,
+  bank,
+  toggleBank,
+}: Props) {
+  const [custom, setCustom] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const [editing, setEditing] = useState<"key" | "model" | "remove">();
+  // The key stays in the field alone: a controlled field would copy it into
+  // the page's HTML as the input's value attribute.
+  const field = useRef<HTMLInputElement>(null);
+  const [typed, setTyped] = useState(false);
+  const [model, setModel] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [error, setError] = useState<string>();
+  const keyForm = !saved || editing === "key";
 
-// The stock card truncates long arguments. Show the complete fields separately.
-export function Review({
-  approval,
-  chat,
-  entries,
-}: {
-  approval: PendingApproval;
-  chat: Conversation;
-  entries: readonly BillingEntry[];
-}) {
-  const args = approval.args as Record<string, unknown>;
-  const id = args.documentId ?? args.draftId ?? args.submissionId;
-  const invoice = entries.find((entry) => entry.id === id);
+  const close = () => {
+    setEditing(undefined);
+    if (field.current) field.current.value = "";
+    setTyped(false);
+    setError(undefined);
+  };
+  const saveKey = async (event: FormEvent) => {
+    event.preventDefault();
+    const key = field.current?.value.trim() ?? "";
+    if (!key || testing) return;
+    setTesting(true);
+    setError(undefined);
+    try {
+      const controller = new AbortController();
+      request.current = controller;
+      const outcome = await testConnection(key, controller.signal);
+      if (controller.signal.aborted) return;
+      if (outcome === "accepted") {
+        close();
+        save(key);
+      } else {
+        setError(NOT_KEPT[outcome]);
+      }
+    } finally {
+      setTesting(false);
+    }
+  };
+  const chooseModel = (event: FormEvent) => {
+    event.preventDefault();
+    if (!model.trim() || model.trim() === saved?.model) return;
+    setModelId(model.trim());
+    close();
+  };
+  const remove = () => {
+    removeKey();
+    close();
+  };
+
   return (
-    <section className="bl-panel bl-stack ba-review">
-      {invoice && (
-        <strong>
-          {invoice.invoiceNo} · {invoice.amount} {invoice.currency}
-        </strong>
-      )}
-      {approval.name === "submit" && (
-        <p>Publish all invoice fields without files to this organization.</p>
-      )}
-      {approval.name === "deleteDocument" && (
-        <p role="alert">
-          Delete this private draft and its local files permanently.
+    <section className="ba-key" aria-label="Your OpenRouter key">
+      <div className="ba-key__head">
+        <Lock />
+        <span className="ba-key__title">Your OpenRouter key</span>
+        {saved ? (
+          <span className="ba-tag ba-tag--green">Set</span>
+        ) : (
+          <span className="ba-tag ba-tag--gray">Not set</span>
+        )}
+      </div>
+      {saved ? (
+        <p className="ba-key__set">
+          <code>{saved.hint}</code>
+          <span>in this browser</span>
+          <span className="ba-faint">model {saved.model}</span>
+        </p>
+      ) : (
+        <p className="ba-key__text">
+          This server doesn't run the agent for you. With your own key from
+          OpenRouter, it runs here in this browser instead.
         </p>
       )}
-      <Details value={args} />
-      <ApprovalCard
-        approval={{ ...approval, args: null }}
-        onApprove={(call) => chat.approve(call)}
-        onApproveAll={() => chat.approveAll()}
-        onReject={(call) => chat.reject(call)}
-      />
-      <p className="bl-note">Approve all applies to the rest of this turn.</p>
+      {keyForm ? (
+        <form
+          className="ba-key__form"
+          onSubmit={(event) => void saveKey(event)}
+        >
+          <label className="bl-field">
+            <span className="ba-field__label">{saved ? "New key" : "Key"}</span>
+            <input
+              className={error ? "ba-input is-invalid" : "ba-input"}
+              type="password"
+              name="openrouter-key"
+              aria-label="OpenRouter API key"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="sk-or-v1-…"
+              ref={field}
+              readOnly={testing}
+              aria-invalid={error ? true : undefined}
+              onChange={(event) => setTyped(event.target.value.trim() !== "")}
+            />
+            {error ? (
+              <span className="bl-field-error" role="alert">
+                <AlertCircle />
+                {error}
+              </span>
+            ) : (
+              <span className="bl-note">
+                {saved
+                  ? "Your current key stays until this one passes the test."
+                  : "Tested with OpenRouter before it is kept. The test spends nothing."}
+              </span>
+            )}
+          </label>
+          <div className="ba-key__actions">
+            <Button type="submit" kind="primary" disabled={testing || !typed}>
+              {testing ? "Testing…" : "Save and test"}
+            </Button>
+            {saved ? (
+              <Button
+                type="button"
+                kind="quiet"
+                disabled={testing}
+                onClick={close}
+              >
+                Cancel
+              </Button>
+            ) : null}
+          </div>
+        </form>
+      ) : editing === "model" ? (
+        <form className="ba-key__form" onSubmit={chooseModel}>
+          <label className="bl-field">
+            <span className="ba-field__label">Model</span>
+            <select
+              aria-label="Model"
+              value={custom ? "other" : model}
+              onChange={(event) => {
+                const choice = event.target.value;
+                setCustom(choice === "other");
+                setModel(choice === "other" ? "" : choice);
+              }}
+            >
+              {models.map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+              <option value="other">Other</option>
+            </select>
+          </label>
+          {custom && (
+            <label className="bl-field">
+              <span>Model ID</span>
+              <input
+                aria-label="Model ID"
+                name="openrouter-model"
+                autoComplete="off"
+                spellCheck={false}
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+              />
+            </label>
+          )}
+          <span className="bl-note">
+            An OpenRouter model id, such as {defaultModel}.
+          </span>
+          <div className="ba-key__actions">
+            <Button
+              type="submit"
+              kind="primary"
+              disabled={model.trim() === "" || model.trim() === saved.model}
+            >
+              Use this model
+            </Button>
+            <Button type="button" kind="quiet" onClick={close}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : editing === "remove" ? (
+        <div className="ba-key__confirm">
+          <p className="ba-medium">Remove your key from this browser?</p>
+          <p className="ba-small">
+            The agent stops until you add a key again. The key itself stays
+            valid at OpenRouter.
+          </p>
+          <div className="ba-key__actions">
+            <Button type="button" kind="danger" onClick={remove}>
+              Remove key
+            </Button>
+            <Button type="button" kind="quiet" onClick={close}>
+              Keep it
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="ba-key__actions">
+          <Button
+            type="button"
+            kind="secondary"
+            onClick={() => setEditing("key")}
+          >
+            Replace key
+          </Button>
+          <Button
+            type="button"
+            kind="secondary"
+            onClick={() => {
+              setModel(saved.model);
+              setCustom(!models.includes(saved.model));
+              setEditing("model");
+            }}
+          >
+            Change model
+          </Button>
+          <Button
+            type="button"
+            kind="danger"
+            onClick={() => setEditing("remove")}
+          >
+            Remove key
+          </Button>
+        </div>
+      )}
+      <p className="ba-reassure">
+        <Lock />
+        Your key stays in this browser, for you only, and goes only to
+        OpenRouter. The agent never sees it.
+      </p>
+      <p className="ba-key__note">
+        <Info />
+        Once connected, your messages and organization data you may read can go
+        to OpenRouter and the chosen model’s provider.
+      </p>
+      {saved && (
+        <>
+          <Choice label="Auto-approve" checked={auto} toggle={toggleAuto}>
+            When on, the agent changes records and takes the steps you ask for
+            without asking you first. It is yours alone, in this browser.
+          </Choice>
+          <Choice
+            label="Private space"
+            checked={privateOn}
+            toggle={togglePrivate}
+          >
+            When on, your private drafts and profile may go to OpenRouter and
+            the chosen model’s provider. Changing this clears the conversation.
+          </Choice>
+          <Choice label="Bank details" checked={bank} toggle={toggleBank}>
+            Include bank details in what the agent sends to OpenRouter and the
+            chosen model’s provider. Changing this clears the conversation.
+          </Choice>
+        </>
+      )}
     </section>
   );
 }

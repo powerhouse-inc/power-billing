@@ -129,6 +129,12 @@ export function BillingShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [chat, setChat] = useState<"closed" | "dock" | "full">("closed");
+  // Keep the presentation for this shell only. Billing does not persist it.
+  const presentation = useRef<"full" | "dock">("full");
+  function showChat(next: "full" | "dock") {
+    presentation.current = next;
+    setChat(next);
+  }
   const askButtonRef = useRef<HTMLButtonElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -155,7 +161,7 @@ export function BillingShell({
   function go(dest: BillingPage | "Agent") {
     setDrawerOpen(false);
     if (dest === "Agent") {
-      if (!locked) setChat("full");
+      if (!locked) showChat("full");
       return;
     }
     if (fullAgent) setChat("closed");
@@ -419,10 +425,13 @@ export function BillingShell({
                 type="button"
                 className="ba-ask"
                 aria-label="Ask the agent"
-                title="Ask the agent"
+                title={showAgent ? "Close the agent" : "Ask the agent"}
                 ref={askButtonRef}
                 aria-expanded={showAgent}
-                onClick={() => (showAgent ? closeChat() : setChat("dock"))}
+                aria-pressed={showAgent}
+                onClick={() =>
+                  showAgent ? closeChat() : showChat(presentation.current)
+                }
               >
                 <Mark />
                 <span>Ask the agent</span>
@@ -455,7 +464,7 @@ export function BillingShell({
               scopeLabel={scopeLabel}
               roles={agentRoles}
               full={fullAgent}
-              onToggleFull={() => setChat(fullAgent ? "dock" : "full")}
+              onToggleFull={() => showChat(fullAgent ? "dock" : "full")}
               onClose={closeChat}
             />
           ) : null}

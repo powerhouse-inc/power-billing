@@ -13,7 +13,13 @@ import {
   findByLabel,
   findButton,
 } from "../components/test-fixtures.js";
-import { automatic, defaultModel, preferences, redact } from "./openrouter.js";
+import {
+  automatic,
+  defaultModel,
+  preferences,
+  redact,
+  keyHint,
+} from "./openrouter.js";
 import { billingTools, type AgentContext } from "./tools.js";
 
 function context(roles: Role[] = ["contributor"], detail = makeDetail()) {
@@ -311,42 +317,88 @@ it("connects, picks a model, gates writes, refuses unknown tools and handles err
     act(() => {
       label(name)?.setInputValue(value);
     });
+  const submit = async () =>
+    act(async () => {
+      tree.container
+        .findOne(
+          (element) =>
+            element.tagName === "FORM" &&
+            element.getAttribute("class") === "ba-key__form",
+        )
+        ?.dispatchEvent(
+          new window.Event("submit", {
+            bubbles: true,
+            cancelable: true,
+          }) as never,
+        );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  expect(tree.container.textContent).toContain("Not set");
+  type("OpenRouter API key", "dummy");
+  await submit();
+  expect(tree.container.textContent).toContain("Anything that changes");
+  await click("Open set-up");
   expect(tree.container.textContent).toContain(defaultModel);
+  await click("Change model");
   type("Model", "other");
   type("Model ID", "custom");
-  type("OpenRouter API key", "dummy");
-  await click("Connect");
-  expect(tree.container.textContent).toContain("custom");
-  await click("Chat settings");
+  await submit();
+  await click("Open set-up");
+  expect(tree.container.textContent).toContain("model custom");
   await click("Private space");
+  await click("Back to the conversation");
   const send = async () => {
-    type("Message Billing agent", "please");
+    act(() => {
+      tree.container
+        .findOne((element) => element.tagName === "TEXTAREA")
+        ?.setInputValue("please");
+    });
     await click("Send message");
   };
   await send();
   expect(tree.container.textContent).toContain("Approval required");
   tree.rerender(panel(false));
-  expect(tree.container.textContent).toBe("");
+  expect(
+    tree.container
+      .findOne((element) => element.tagName === "ASIDE")
+      ?.getAttribute("hidden"),
+  ).not.toBeNull();
   tree.rerender(panel(true));
   expect(tree.container.textContent).toContain("Approval required");
   await click("Reject");
   expect(c.space.create).not.toHaveBeenCalled();
-  await click("Chat settings");
+  await click("Open set-up");
   await click("Auto-approve");
+  await click("Back to the conversation");
   await send();
   expect(c.space.create).toHaveBeenCalledOnce();
   await send();
-  expect(tree.container.textContent).toContain("refused");
+  expect(tree.container.textContent).toContain("unknown");
   await send();
   expect(tree.container.textContent).toContain("could not finish");
-  await click("Chat settings");
-  fetch.mockResolvedValueOnce(new Response());
+  await click("Open set-up");
+  fetch
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(new Response());
+  await click("Replace key");
   type("OpenRouter API key", "replacement");
-  await click("Save changes");
-  await click("Chat settings");
-  expect(label("Private space")?.getAttribute("aria-checked")).toBe("false");
-  expect(label("Auto-approve")?.getAttribute("aria-checked")).toBe("true");
+  await submit();
+  expect(tree.container.textContent).toContain(
+    "OpenRouter didn't accept this key. Check it and try again.",
+  );
+  await submit();
+  expect(tree.container.textContent).toContain(
+    "OpenRouter couldn't be reached. Check your connection and try again.",
+  );
+  expect(tree.container.textContent).toContain("model custom");
+  await submit();
+  await click("Open set-up");
+  expect(label("Private space")?.checked).toBe(false);
+  expect(label("Auto-approve")?.checked).toBe(true);
   expect(tree.container.textContent).not.toContain("Created");
+  await click("Remove key");
+  expect(tree.container.textContent).toContain("Keep it");
   await click("Remove key");
   expect(label("Private space")).toBeNull();
 });
@@ -405,4 +457,37 @@ it("approves all only for this turn", async () => {
   await send();
   expect(approvals).toHaveLength(2);
   expect(access.space.create).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the composer while moving between the full view and dock", () => {
+  const access = context();
+  access.account = "presentation";
+  const store = preferences(access.account);
+  store.save({ key: "dummy", model: defaultModel });
+  const panel = (full: boolean, visible = true) => (
+    <BillingAssistant
+      access={access}
+      visible={visible}
+      full={full}
+      scopeLabel="Test"
+      onClose={() => {}}
+      onToggleFull={() => {}}
+    />
+  );
+  const tree = mount(panel(true));
+  const composer = () =>
+    tree.container.findOne((element) => element.tagName === "TEXTAREA");
+  expect(tree.container.textContent).toContain("Ready");
+  expect(tree.container.textContent).toContain("What the agent reads");
+  act(() => composer()?.setInputValue("unfinished"));
+  tree.rerender(panel(false));
+  expect(composer()?.value).toBe("unfinished");
+  tree.rerender(panel(false, false));
+  tree.rerender(panel(true));
+  expect(composer()?.value).toBe("unfinished");
+  store.save(null);
+});
+it("masks short keys completely and shows only a hint for longer keys", () => {
+  expect(keyHint("short")).toBe("…");
+  expect(keyHint("x".repeat(18) + "last")).toBe("…last");
 });
