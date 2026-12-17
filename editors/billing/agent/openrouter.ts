@@ -18,7 +18,7 @@ export function preferences(person: string) {
           typeof value.model === "string" &&
           value.model
         )
-          return value;
+          return { key: value.key, model: value.model };
       } catch {
         /* Storage may be unavailable. */
       }

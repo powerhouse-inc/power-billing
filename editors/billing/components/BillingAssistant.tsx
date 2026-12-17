@@ -10,16 +10,22 @@ import {
   X,
   Ellipsis,
   Building2,
-  Circle,
   ChevronLeft,
 } from "lucide-react";
-import { OwnKeyCard } from "../agent/Controls.js";
+import {
+  connections,
+  selected,
+  keep,
+  hostLabel,
+  type Connections,
+} from "../agent/connections.js";
+import { ServerCard, disclosure } from "../agent/ServerCard.js";
+import { OwnKeyCard, AgentChoices } from "../agent/Controls.js";
 import { useKeptChat } from "../agent/useKeptChat.js";
 import { Button } from "./Primitives.js";
 import {
   automatic,
   defaultModel,
-  preferences,
   keyHint,
   type Connection,
   privateSpace,
@@ -302,22 +308,6 @@ export function suggestedAgentPrompts(roles: AgentRoles): string[] {
   ].slice(0, 3);
 }
 
-function OwnKeyChecks({ where }: { where: string }) {
-  return (
-    <ul className="ba-checks">
-      <li className="ba-checks__item">
-        <Circle />
-        On for you on this server
-        <span className="ba-checks__detail">Not here</span>
-      </li>
-      <li className="ba-checks__item is-bad">
-        <Lock />
-        Your own key<span className="ba-checks__detail">{where}</span>
-      </li>
-    </ul>
-  );
-}
-
 function Welcome({
   name,
   auto,
@@ -371,10 +361,12 @@ export function BillingAssistant({
   onClose: () => void;
 }) {
   const person = access?.account ?? "";
-  const store = preferences(person);
-  const [connection, setConnection] = useState<Connection | null>(() =>
-    store.read(),
-  );
+  const store = connections(person);
+  const [state, setState] = useState<Connections>(() => store.read());
+  const connection = selected(state);
+  const own = connection && "baseUrl" in connection ? connection : null;
+  const [editing, setEditing] = useState<"server" | "router" | "remove">();
+  const router = state.router;
   const [setup, setSetup] = useState(false);
   const [auto, setAuto] = useState(() => automatic(person));
   // The person's own switches, remembered in this browser like Auto-approve.
@@ -421,43 +413,142 @@ export function BillingAssistant({
     chat.clear();
     setGeneration((previous) => previous + 1);
   }
-  function save(next: Connection | null) {
+  function change(next: Connections) {
     clear();
     setWarning(!store.save(next));
-    setConnection(next);
-    // Removing the key ends the set-up: both disclosure switches go off.
-    // A new key or model keeps what the person chose.
-    if (!next) {
+    setState(next);
+    setEditing(undefined);
+    if (!selected(next)) {
       setPrivate(privateSpace(person, false));
       setBank(bankDetails(person, false));
     }
     setSetup(false);
   }
+  function save(router: Connection | null) {
+    change({ ...state, router, active: router ? "openrouter" : null });
+  }
   const card = visible && (
-    <OwnKeyCard
-      saved={
-        connection
-          ? { model: connection.model, hint: keyHint(connection.key) }
-          : undefined
-      }
-      save={(key) => save({ key, model: connection?.model ?? defaultModel })}
-      removeKey={() => save(null)}
-      setModelId={(model) => {
-        if (connection) save({ ...connection, model });
-      }}
-      auto={auto}
-      toggleAuto={() => setAuto(automatic(person, !auto))}
-      privateOn={privateOn}
-      togglePrivate={() => {
-        clear();
-        setPrivate(privateSpace(person, !privateOn));
-      }}
-      bank={bank}
-      toggleBank={() => {
-        clear();
-        setBank(bankDetails(person, !bank));
-      }}
-    />
+    <>
+      <section className="ba-key ba-server" aria-label="Connection">
+        <strong>Who answers</strong>
+        <div className="ba-key__actions">
+          <Button
+            type="button"
+            aria-pressed={!!connection && !own}
+            onClick={() => {
+              if (router) change({ ...state, active: "openrouter" });
+              else setEditing("router");
+            }}
+            disabled={!!connection && !own && !editing}
+          >
+            OpenRouter
+          </Button>
+          {state.own.map((item) => (
+            <Button
+              type="button"
+              title={item.baseUrl}
+              key={item.baseUrl}
+              disabled={item === own && !editing}
+              aria-pressed={item === own}
+              onClick={() => change({ ...state, active: item.baseUrl })}
+            >
+              {hostLabel(item.baseUrl)} · {item.model}
+            </Button>
+          ))}
+          <Button type="button" onClick={() => setEditing("server")}>
+            Connect your own model
+          </Button>
+        </div>
+        <p className="bl-note">
+          Changing connections clears the conversation and keeps your switches.
+        </p>
+      </section>
+      {editing === "server" ? (
+        <ServerCard
+          cancel={() => setEditing(undefined)}
+          save={(item) => change(keep(state, item))}
+        />
+      ) : own && editing !== "router" ? (
+        <section className="ba-key ba-server">
+          <strong>{own.model}</strong>
+          <span className="ba-faint">{own.baseUrl}</span>
+          <p className="ba-key__note">{disclosure(own.baseUrl)}</p>
+          {editing === "remove" ? (
+            <>
+              <p>Remove this server and its key from this browser?</p>
+              <div className="ba-key__actions">
+                <Button
+                  kind="danger"
+                  onClick={() =>
+                    change({
+                      ...state,
+                      active: null,
+                      own: state.own.filter((item) => item !== own),
+                    })
+                  }
+                >
+                  Remove server
+                </Button>
+                <Button kind="quiet" onClick={() => setEditing(undefined)}>
+                  Keep it
+                </Button>
+              </div>
+            </>
+          ) : (
+            <div className="ba-key__actions">
+              <Button kind="danger" onClick={() => setEditing("remove")}>
+                Remove server
+              </Button>
+            </div>
+          )}
+        </section>
+      ) : (
+        <>
+          {(!router || connection) && (
+            <OwnKeyCard
+              saved={
+                router
+                  ? { model: router.model, hint: keyHint(router.key) }
+                  : undefined
+              }
+              save={(key) =>
+                save({ key, model: router?.model ?? defaultModel })
+              }
+              removeKey={() => save(null)}
+              setModelId={(model) => {
+                if (router) save({ ...router, model });
+              }}
+            />
+          )}
+          {own && (
+            <Button kind="quiet" onClick={() => setEditing(undefined)}>
+              Cancel
+            </Button>
+          )}
+        </>
+      )}
+      {connection && (
+        <AgentChoices
+          destination={
+            own
+              ? hostLabel(own.baseUrl)
+              : "OpenRouter and the chosen model’s provider"
+          }
+          auto={auto}
+          toggleAuto={() => setAuto(automatic(person, !auto))}
+          privateOn={privateOn}
+          togglePrivate={() => {
+            clear();
+            setPrivate(privateSpace(person, !privateOn));
+          }}
+          bank={bank}
+          toggleBank={() => {
+            clear();
+            setBank(bankDetails(person, !bank));
+          }}
+        />
+      )}
+    </>
   );
   const reads = (
     <>
@@ -505,7 +596,9 @@ export function BillingAssistant({
           {full && connection && (
             <span className="ba-chat-view__ready">
               Ready{" "}
-              <span className="ba-chat-view__model">{connection.model}</span>
+              <span className="ba-chat-view__model">
+                {own ? hostLabel(own.baseUrl) : connection.model}
+              </span>
             </span>
           )}
           <div className="ba-chat__head-end">
@@ -573,24 +666,21 @@ export function BillingAssistant({
           {full && !connection && (
             <div className="ba-chat__state ba-chat-view__empty">
               <Lock />
-              <strong>Use your own key in this browser</strong>
+              <strong>Choose a connection in Set-up</strong>
               <p>
-                This server doesn't run the agent for you. With your own key
-                from OpenRouter, it runs here in this browser, for you only.
+                Use OpenRouter or connect a model running on your own machine.
               </p>
-              <OwnKeyChecks where="Add it in Set-up" />
               <Button
                 className="ba-chat-view__add-key"
                 kind="primary"
                 onClick={() => setSetup(true)}
               >
-                Add your key
+                Open Set-up
               </Button>
             </div>
           )}
           {!full && showSetup && (
             <div className="ba-chat__state">
-              {!connection && <OwnKeyChecks where="Add it below" />}
               {card}
               {connection && (
                 <div className="ba-key__actions">

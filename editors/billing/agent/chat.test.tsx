@@ -1,3 +1,4 @@
+import { ServerCard } from "./ServerCard.js";
 import { Conversation } from "./session.js";
 import { isWriteTool } from "@powerhousedao/reactor-browser/ai";
 import { act } from "react";
@@ -524,4 +525,113 @@ it("remembers each person's switches and view, off and full until chosen", () =>
   expect(chatView("0xremember")).toBe("dock");
   expect(chatView("0xsomeone-else")).toBe("full");
   chatView("0xremember", "full");
+});
+
+it("connects a local model, creates a draft, switches without forgetting, and removes it", async () => {
+  const c = context();
+  c.account = "local-test";
+  preferences(c.account).save({ key: "dummy", model: defaultModel });
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: [{ id: "local-model" }] }))
+    .mockResolvedValueOnce(call("createDocument"))
+    .mockResolvedValueOnce(stream({ content: "Local response" }));
+  vi.stubGlobal("fetch", send);
+  const tree = mount(
+    <BillingAssistant
+      access={c}
+      scopeLabel="Test"
+      full
+      onClose={() => {}}
+      onToggleFull={() => {}}
+    />,
+  );
+  const click = async (name: string) =>
+    act(async () => {
+      (findByLabel(tree, name) ?? findButton(tree, name))?.click();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  const submit = async () =>
+    act(async () => {
+      findByLabel(tree, "Connect your own model")?.dispatchEvent(
+        new window.Event("submit", {
+          bubbles: true,
+          cancelable: true,
+        }) as never,
+      );
+      await Promise.resolve();
+    });
+  expect(tree.container.textContent).toContain(defaultModel);
+  await click("Connect your own model");
+  await submit();
+  expect(tree.container.textContent).toContain("local-model");
+  await submit();
+  expect(tree.container.textContent).toContain("stay on this machine");
+  await click("Private space");
+  act(() =>
+    tree.container
+      .findOne((element) => element.tagName === "TEXTAREA")
+      ?.setInputValue("create a draft"),
+  );
+  await click("Send message");
+  expect(tree.container.textContent).toContain("Approval required");
+  await click("Approve");
+  expect(c.space.create).toHaveBeenCalledOnce();
+  expect(tree.container.textContent).toContain("Local response");
+  expect(send.mock.calls.map((args) => args[0] as string)).toEqual([
+    "http://localhost:11434/v1/models",
+    ...Array<string>(2).fill("http://localhost:11434/v1/chat/completions"),
+  ]);
+  const init = send.mock.calls[1][1] as RequestInit;
+  expect(new Headers(init.headers).has("Authorization")).toBe(false);
+  expect(JSON.parse(init.body as string)).toMatchObject({
+    model: "local-model",
+  });
+  await click("OpenRouter");
+  expect(tree.container.textContent).not.toContain("Local response");
+  expect(tree.container.textContent).toContain(defaultModel);
+  expect(findByLabel(tree, "Private space")?.checked).toBe(true);
+  await click("localhost:11434 · local-model");
+  await click("Remove server");
+  await click("Remove server");
+  expect(tree.container.textContent).not.toContain("localhost:11434");
+  await click("OpenRouter");
+  expect(tree.container.textContent).toContain(defaultModel);
+});
+
+it("shows server-specific hints and permits a typed model after an empty list", async () => {
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new Error())
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValueOnce(Response.json({ data: [] }));
+  vi.stubGlobal("fetch", fetch);
+  const save = vi.fn();
+  const tree = mount(<ServerCard save={save} cancel={() => {}} />);
+  const submit = async () =>
+    act(async () => {
+      findByLabel(tree, "Connect your own model")?.dispatchEvent(
+        new window.Event("submit", {
+          bubbles: true,
+          cancelable: true,
+        }) as never,
+      );
+      await Promise.resolve();
+    });
+  await submit();
+  expect(tree.container.textContent).toContain(
+    'OLLAMA_ORIGINS="https://connect.example" ollama serve',
+  );
+  act(() => findButton(tree, "LM Studio")?.click());
+  await submit();
+  expect(tree.container.textContent).toContain("Enable CORS");
+  await submit();
+  expect(save).not.toHaveBeenCalled();
+  act(() => findByLabel(tree, "Server model ID")?.setInputValue("typed"));
+  await submit();
+  expect(save).toHaveBeenCalledWith({
+    baseUrl: "http://localhost:1234/v1",
+    model: "typed",
+    apiKey: null,
+  });
 });

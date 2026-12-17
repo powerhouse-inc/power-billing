@@ -154,6 +154,27 @@ describe("installEditorNetworkGuard", () => {
     release();
   });
 
+  it("passes chat with an open draft ID unless the body also contains mutation", async () => {
+    const { sent, target } = fakeWindow();
+    const release = installEditorNetworkGuard(target);
+    const close = holdDeviceDraft("draft-xyz");
+    try {
+      const url = "http://localhost:11434/v1/chat/completions";
+      const chat = (content: string) =>
+        target.fetch(url, {
+          method: "POST",
+          body: JSON.stringify({ messages: [{ role: "user", content }] }),
+        });
+      await chat("read draft-xyz");
+      await expect(chat("mutation draft-xyz")).rejects.toThrow(
+        "Billing stopped",
+      );
+      expect(sent).toEqual([url]);
+    } finally {
+      close();
+      release();
+    }
+  });
   it("refuses a GraphQL write that names an open device-only draft, on any host, and lets its reads through", async () => {
     const { sent, target } = fakeWindow();
     const release = installEditorNetworkGuard(target);

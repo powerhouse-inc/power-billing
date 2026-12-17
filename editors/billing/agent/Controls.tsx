@@ -45,30 +45,13 @@ interface Props {
   save: (key: string) => void;
   setModelId: (model: string) => void;
   removeKey: () => void;
-  auto: boolean;
-  toggleAuto: () => void;
-  privateOn: boolean;
-  togglePrivate: () => void;
-  bank: boolean;
-  toggleBank: () => void;
 }
 const NOT_KEPT = {
   refused: "OpenRouter didn't accept this key. Check it and try again.",
   unreachable:
     "OpenRouter couldn't be reached. Check your connection and try again.",
 };
-export function OwnKeyCard({
-  saved,
-  save,
-  setModelId,
-  removeKey,
-  auto,
-  toggleAuto,
-  privateOn,
-  togglePrivate,
-  bank,
-  toggleBank,
-}: Props) {
+export function OwnKeyCard({ saved, save, setModelId, removeKey }: Props) {
   const [custom, setCustom] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -246,7 +229,7 @@ export function OwnKeyCard({
         <div className="ba-key__confirm">
           <p className="ba-medium">Remove your key from this browser?</p>
           <p className="ba-small">
-            The agent stops until you add a key again. The key itself stays
+            Choose another connection to keep chatting. The key itself stays
             valid at OpenRouter.
           </p>
           <div className="ba-key__actions">
@@ -297,26 +280,40 @@ export function OwnKeyCard({
         Once connected, your messages and organization data you may read can go
         to OpenRouter and the chosen model’s provider.
       </p>
-      {saved && (
-        <>
-          <Choice label="Auto-approve" checked={auto} toggle={toggleAuto}>
-            When on, the agent changes records and takes the steps you ask for
-            without asking you first. It is yours alone, in this browser.
-          </Choice>
-          <Choice
-            label="Private space"
-            checked={privateOn}
-            toggle={togglePrivate}
-          >
-            When on, your private drafts and profile may go to OpenRouter and
-            the chosen model’s provider. Changing this clears the conversation.
-          </Choice>
-          <Choice label="Bank details" checked={bank} toggle={toggleBank}>
-            Include bank details in what the agent sends to OpenRouter and the
-            chosen model’s provider. Changing this clears the conversation.
-          </Choice>
-        </>
-      )}
+    </section>
+  );
+}
+export function AgentChoices({
+  destination,
+  auto,
+  toggleAuto,
+  privateOn,
+  togglePrivate,
+  bank,
+  toggleBank,
+}: {
+  destination: string;
+  auto: boolean;
+  toggleAuto: () => void;
+  privateOn: boolean;
+  togglePrivate: () => void;
+  bank: boolean;
+  toggleBank: () => void;
+}) {
+  return (
+    <section className="ba-key" aria-label="Agent permissions">
+      <Choice label="Auto-approve" checked={auto} toggle={toggleAuto}>
+        When on, the agent changes records and takes the steps you ask for
+        without asking you first. It is yours alone, in this browser.
+      </Choice>
+      <Choice label="Private space" checked={privateOn} toggle={togglePrivate}>
+        When on, your private drafts and profile may go to {destination}.
+        Changing this clears the conversation.
+      </Choice>
+      <Choice label="Bank details" checked={bank} toggle={toggleBank}>
+        Include bank details in what the agent sends to {destination}. Changing
+        this clears the conversation.
+      </Choice>
     </section>
   );
 }
