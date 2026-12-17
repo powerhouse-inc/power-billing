@@ -2008,6 +2008,26 @@ describe("organization billing details payer prefill (ADR 0022)", () => {
     });
   });
 
+  it("starts a draft with the invoice number and issue date it is given, and leaves both empty otherwise", async () => {
+    const { reactor, load } = aliceSetup();
+    const view = await load();
+    if (view.kind !== "ready") throw new Error(view.reason);
+
+    const numbered = await view.create({
+      invoiceNo: " INV-2026-0003 ",
+      dateIssued: "2026-12-17",
+    });
+    const state = reactor.invoices.get(numbered)?.doc.state.global;
+    expect(state?.invoiceNo).toBe("INV-2026-0003");
+    expect(state?.dateIssued).toContain("2026-12-17");
+    expect(state?.status).toBe("DRAFT");
+
+    const plain = await view.create();
+    const empty = reactor.invoices.get(plain)?.doc.state.global;
+    expect(empty?.invoiceNo ?? "").toBe("");
+    expect(empty?.dateIssued ?? "").toBe("");
+  });
+
   it("falls back to corpRegId when taxId is null, matching issuer prefill", async () => {
     const { reactor, load } = aliceSetup();
     const view = await load();

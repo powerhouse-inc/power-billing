@@ -1,4 +1,6 @@
 import { ServerCard } from "./ServerCard.js";
+import { accountingPeriod, expenseAccounts, tagActions } from "./tags.js";
+import { issueDate, nextInvoiceNumber } from "./numbering.js";
 import { Conversation } from "./session.js";
 import { isWriteTool } from "@powerhousedao/reactor-browser/ai";
 import { act } from "react";
@@ -224,8 +226,17 @@ it("marks reads and scopes document changes to private invoices", async () => {
     expect.objectContaining({ type: "ADD_LINE_ITEM" }),
   ]);
   // A draft the agent creates gets the organization as payer, like New invoice.
+  // It also starts with today's date and the next invoice number.
+  const year = new Date().getFullYear();
   expect(access.space.create).toHaveBeenCalledWith({
     organizationBillingDetails: billingDetails,
+    invoiceNo: `INV-${year}-0001`,
+    dateIssued: issueDate(),
+  });
+  // A second invoice in the same turn gets the following number.
+  expect(await tools.get("createDocument")?.callback({})).toMatchObject({
+    documentId: "new-id",
+    invoiceNo: `INV-${year}-0002`,
   });
   await expect(
     tools
@@ -634,4 +645,93 @@ it("shows server-specific hints and permits a typed model after an empty list", 
     model: "typed",
     apiKey: null,
   });
+});
+
+it("numbers invoices in sequence within the year and dates them today", () => {
+  expect(nextInvoiceNumber([], 2026)).toBe("INV-2026-0001");
+  expect(
+    nextInvoiceNumber(
+      ["INV-2026-0002", " inv-2026-0009 ", "INV-2025-0040", "PH-77", null, ""],
+      2026,
+    ),
+  ).toBe("INV-2026-0010");
+  // A new year starts again; a long sequence keeps counting.
+  expect(nextInvoiceNumber(["INV-2026-0009"], 2027)).toBe("INV-2027-0001");
+  expect(nextInvoiceNumber(["INV-2026-9999"], 2026)).toBe("INV-2026-10000");
+  // The person's own calendar day, not the UTC one.
+  expect(issueDate(new Date(2026, 0, 5, 23, 30))).toBe("2026-01-05");
+});
+
+it("tags line items as the invoice editor does and refuses what it cannot set correctly", async () => {
+  expect(accountingPeriod("2026-03")).toEqual({
+    value: "2026/3",
+    label: "March 2026",
+  });
+  expect(() => accountingPeriod("March")).toThrow("YYYY-MM");
+  expect(() => accountingPeriod("2026-13")).toThrow("YYYY-MM");
+  expect(new Set(expenseAccounts.map((a) => a.code)).size).toBe(
+    expenseAccounts.length,
+  );
+  expect(
+    tagActions([
+      { lineItemId: "l1", accountingPeriod: "2026-12", expenseAccount: "4009" },
+    ]).map((action) => action.input),
+  ).toEqual([
+    {
+      lineItemId: "l1",
+      dimension: "accounting-period",
+      value: "2026/12",
+      label: "December 2026",
+    },
+    {
+      lineItemId: "l1",
+      dimension: "xero-expense-account",
+      value: "4009",
+      label: "4009 - Contractor Fees",
+    },
+  ]);
+  expect(() =>
+    tagActions([{ lineItemId: "l1", expenseAccount: "Consulting" }]),
+  ).toThrow("Unknown expense account");
+  expect(() => tagActions([{ lineItemId: "l1" }])).toThrow("No tag");
+
+  // Through the tools: the choices are a read, setting them is a write on a
+  // line item of the person's own draft.
+  const access = context();
+  const lineItemId = "line-1";
+  const draft = (
+    access.space.drafts[0] as unknown as {
+      state: { global: { lineItems: { id: string }[] } };
+    }
+  ).state.global;
+  draft.lineItems = [{ id: lineItemId }];
+  const tools = billingTools(access, true);
+  const options = tools.get("getLineItemTagOptions");
+  expect(isWriteTool(options?.annotations)).toBe(false);
+  expect(JSON.stringify(await options?.callback({}))).toContain(
+    "4009 - Contractor Fees",
+  );
+  const tag = tools.get("tagLineItems");
+  expect(isWriteTool(tag?.annotations)).toBe(true);
+  await tag?.callback({
+    documentId: "one",
+    tags: [{ lineItemId, accountingPeriod: "2026-12", expenseAccount: "4009" }],
+  });
+  expect(access.space.editDraft).toHaveBeenCalledWith("one", [
+    expect.objectContaining({ type: "SET_LINE_ITEM_TAG" }),
+    expect.objectContaining({ type: "SET_LINE_ITEM_TAG" }),
+  ]);
+  // A tag Billing cannot set correctly is not written, and the agent is told
+  // why so it can ask the user.
+  for (const [tags, problem] of [
+    [[{ lineItemId: "other", expenseAccount: "4009" }], "Unknown line item"],
+    [[{ lineItemId, expenseAccount: "9999" }], "Unknown expense account"],
+    [[{ lineItemId, accountingPeriod: "next month" }], "YYYY-MM"],
+  ] as const) {
+    expect(await tag?.callback({ documentId: "one", tags })).toMatchObject({
+      saved: false,
+      problem: expect.stringContaining(problem) as string,
+    });
+  }
+  expect(access.space.editDraft).toHaveBeenCalledOnce();
 });
