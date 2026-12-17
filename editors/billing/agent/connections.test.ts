@@ -51,6 +51,8 @@ it("tries only the models endpoint, distinguishing refusal, missing lists and ne
   const send = vi
     .fn()
     .mockRejectedValueOnce(new Error())
+    // No pass-through is running either.
+    .mockRejectedValueOnce(new Error())
     .mockResolvedValueOnce(new Response(null, { status: 403 }))
     .mockResolvedValueOnce(new Response(null, { status: 404 }))
     .mockResolvedValueOnce(Response.json({ data: [] }));
@@ -59,11 +61,43 @@ it("tries only the models endpoint, distinguishing refusal, missing lists and ne
   expect(await tryServer(baseUrl, own.apiKey)).toEqual({ problem: "refused" });
   for (let i = 0; i < 2; i++)
     expect(await tryServer(baseUrl, null)).toEqual({ baseUrl, listed: [] });
-  const [url, init] = send.mock.calls[1] as [string, RequestInit];
+  const [url, init] = send.mock.calls[2] as [string, RequestInit];
   expect(url).toBe(baseUrl + "/models");
   expect(init.body).toBeUndefined();
   expect(new Headers(init.headers).has("authorization")).toBe(true);
   expect(init.redirect).toBe("error");
+});
+it("reaches a local server without CORS through the pass-through, only when it fronts that server", async () => {
+  const local = "http://localhost:8080/v1";
+  const models = Response.json({ data: [{ id: "qwen" }] });
+  const send = vi
+    .fn()
+    // The server refuses the page; the pass-through fronts the same server.
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValueOnce(Response.json({ target: "http://127.0.0.1:8080" }))
+    .mockResolvedValueOnce(models)
+    // The pass-through fronts another server: it is not used.
+    .mockRejectedValueOnce(new Error())
+    .mockResolvedValueOnce(Response.json({ target: "http://127.0.0.1:9999" }))
+    // A server elsewhere is never retried through it.
+    .mockRejectedValueOnce(new Error());
+  vi.stubGlobal("fetch", send);
+  expect(serverKind(local)).toBe("local");
+  expect(await tryServer(local, null)).toEqual({
+    baseUrl: "http://127.0.0.1:8081/v1",
+    listed: [{ id: "qwen", name: "qwen" }],
+    through: local,
+  });
+  expect(send.mock.calls.map((call) => call[0] as string)).toEqual([
+    local + "/models",
+    "http://127.0.0.1:8081/__billing-pass-through",
+    "http://127.0.0.1:8081/v1/models",
+  ]);
+  expect(await tryServer(local, null)).toEqual({ problem: "unreachable" });
+  expect(await tryServer("https://models.example/v1", null)).toEqual({
+    problem: "unreachable",
+  });
+  expect(send).toHaveBeenCalledTimes(6);
 });
 it("scopes chat credentials to the exact endpoint and refuses a body containing them", async () => {
   const send = vi.fn().mockResolvedValue(new Response());

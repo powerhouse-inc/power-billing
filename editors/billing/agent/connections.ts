@@ -12,6 +12,9 @@ export const credential = (value: Answerer) =>
 
 // Server conventions and model discovery follow Atelier's kit/chat/connections.
 export const LOCAL_SERVERS = [
+  // The first is what the connect form starts with: the port llama.cpp's
+  // server and others like it use.
+  { id: "local", label: "This computer", baseUrl: "http://127.0.0.1:8080/v1" },
   { id: "ollama", label: "Ollama", baseUrl: "http://localhost:11434/v1" },
   { id: "lmstudio", label: "LM Studio", baseUrl: "http://localhost:1234/v1" },
 ] as const;
@@ -71,6 +74,7 @@ export function serverKind(baseUrl: string): ServerKind {
   try {
     const url = new URL(baseUrl);
     if (!isLocalEndpoint(baseUrl)) return "other";
+    if (url.port === "8080") return "local";
     if (url.port === "11434") return "ollama";
     if (url.port === "1234") return "lmstudio";
     return "other";
@@ -217,16 +221,54 @@ export function ownConnection({
   };
 }
 
+/**
+ * Where Billing's pass-through listens when the person runs it
+ * (scripts/local-model-proxy.mjs): the way to a local server that sends no
+ * CORS headers, which a web page cannot call directly.
+ */
+export const PASS_THROUGH = "http://127.0.0.1:8081";
+
+const sameMachine = (host: string) =>
+  host.replace(/^(localhost|\[::1\]|0\.0\.0\.0)(?=:|$)/i, "127.0.0.1");
+
+/**
+ * The pass-through's address for a local server, when one is running and
+ * says it stands in front of exactly that server; otherwise null.
+ */
+async function passThroughFor(baseUrl: string, signal?: AbortSignal) {
+  try {
+    const response = await request(
+      PASS_THROUGH + "/__billing-pass-through",
+      null,
+      { signal },
+    );
+    if (!response.ok) return null;
+    const { target } = (await response.json()) as { target?: unknown };
+    if (typeof target !== "string") return null;
+    const wanted = new URL(baseUrl);
+    const fronted = new URL(target);
+    return wanted.protocol === fronted.protocol &&
+      sameMachine(wanted.host) === sameMachine(fronted.host)
+      ? PASS_THROUGH + wanted.pathname
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 type Trial =
-  | { baseUrl: string; listed: ListedModel[] }
+  | {
+      baseUrl: string;
+      listed: ListedModel[];
+      /** The address the person gave, when it is reached by the pass-through. */
+      through?: string;
+    }
   | { problem: "invalid" | "unreachable" | "refused" | "failed" };
-export async function tryServer(
-  raw: string,
+async function tryDirect(
+  baseUrl: string,
   apiKey: string | null,
   signal?: AbortSignal,
 ): Promise<Trial> {
-  const baseUrl = normalizeBaseUrl(raw);
-  if (!validEndpoint(baseUrl, apiKey)) return { problem: "invalid" };
   try {
     const response = await request(baseUrl + "/models", apiKey, { signal });
     if (response.status === 401 || response.status === 403)
@@ -245,6 +287,31 @@ export async function tryServer(
   } catch {
     return { problem: "unreachable" };
   }
+}
+/**
+ * Asks a server for its models before it is kept. A server on this machine
+ * that does not answer this page is tried once more through the pass-through,
+ * when one is running in front of it.
+ */
+export async function tryServer(
+  raw: string,
+  apiKey: string | null,
+  signal?: AbortSignal,
+): Promise<Trial> {
+  const baseUrl = normalizeBaseUrl(raw);
+  if (!validEndpoint(baseUrl, apiKey)) return { problem: "invalid" };
+  const direct = await tryDirect(baseUrl, apiKey, signal);
+  if (
+    !("problem" in direct) ||
+    direct.problem !== "unreachable" ||
+    !isLocalEndpoint(baseUrl) ||
+    baseUrl.startsWith(PASS_THROUGH + "/")
+  )
+    return direct;
+  const via = await passThroughFor(baseUrl, signal);
+  if (!via) return direct;
+  const relayed = await tryDirect(via, apiKey, signal);
+  return "problem" in relayed ? direct : { ...relayed, through: baseUrl };
 }
 
 export type Connections = {
