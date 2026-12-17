@@ -8,6 +8,7 @@
  * field, when there is one): `CODE: text` or `CODE [field]: text`.
  * `parseWorkspaceError` turns a stored message back into a protocol error.
  */
+import { ph } from "document-model";
 
 export const WORKSPACE_ERRORS = {
   Forbidden: {
@@ -78,6 +79,50 @@ export const WORKSPACE_ERRORS = {
     description:
       "Turning a policy off needs a second administrator to confirm (ADR 0013).",
   },
+} as const;
+
+/**
+ * One `ph.error` class per declared error, under its key, with the code and
+ * description above. An operation lists the ones it throws with `errorsOf`.
+ */
+export const WORKSPACE_ERROR_CLASSES = {
+  Forbidden: ph.error("Forbidden", WORKSPACE_ERRORS.Forbidden),
+  NotFound: ph.error("NotFound", WORKSPACE_ERRORS.NotFound),
+  InvalidInput: ph.error("InvalidInput", WORKSPACE_ERRORS.InvalidInput),
+  InvalidState: ph.error("InvalidState", WORKSPACE_ERRORS.InvalidState),
+  StaleRevision: ph.error("StaleRevision", WORKSPACE_ERRORS.StaleRevision),
+  LastAdmin: ph.error("LastAdmin", WORKSPACE_ERRORS.LastAdmin),
+  SelfAdminChange: ph.error(
+    "SelfAdminChange",
+    WORKSPACE_ERRORS.SelfAdminChange,
+  ),
+  SetupIncomplete: ph.error(
+    "SetupIncomplete",
+    WORKSPACE_ERRORS.SetupIncomplete,
+  ),
+  NotActive: ph.error("NotActive", WORKSPACE_ERRORS.NotActive),
+  AlreadyConfigured: ph.error(
+    "AlreadyConfigured",
+    WORKSPACE_ERRORS.AlreadyConfigured,
+  ),
+  SelfAction: ph.error("SelfAction", WORKSPACE_ERRORS.SelfAction),
+  IdempotencyConflict: ph.error(
+    "IdempotencyConflict",
+    WORKSPACE_ERRORS.IdempotencyConflict,
+  ),
+  DuplicateInvoice: ph.error(
+    "DuplicateInvoice",
+    WORKSPACE_ERRORS.DuplicateInvoice,
+  ),
+  PayAfterNotReached: ph.error(
+    "PayAfterNotReached",
+    WORKSPACE_ERRORS.PayAfterNotReached,
+  ),
+  LimitReached: ph.error("LimitReached", WORKSPACE_ERRORS.LimitReached),
+  SecondAdminRequired: ph.error(
+    "SecondAdminRequired",
+    WORKSPACE_ERRORS.SecondAdminRequired,
+  ),
 } as const;
 
 export type WorkspaceErrorKey = keyof typeof WORKSPACE_ERRORS;
