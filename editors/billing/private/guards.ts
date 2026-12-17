@@ -49,6 +49,10 @@ const DRAFT_ACTIONS: ReadonlySet<string> = new Set([
   "NOOP",
 ]);
 
+export function allowsDraftAction(type: string) {
+  return DRAFT_ACTIONS.has(type);
+}
+
 export class DraftActionBlockedError extends Error {
   readonly blockedTypes: readonly string[];
   constructor(blockedTypes: readonly string[]) {
@@ -121,7 +125,7 @@ export function createGuardedDraftQueue<TAction extends Action>(
   ) => {
     if (actionOrActions === undefined) return;
     const blocked = typesOf(actionOrActions).filter(
-      (type) => !DRAFT_ACTIONS.has(type),
+      (type) => !allowsDraftAction(type),
     );
     if (blocked.length > 0) {
       onErrors?.([new DraftActionBlockedError(blocked)]);
