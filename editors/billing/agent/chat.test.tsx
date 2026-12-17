@@ -19,6 +19,9 @@ import {
   preferences,
   redact,
   keyHint,
+  privateSpace,
+  bankDetails,
+  chatView,
 } from "./openrouter.js";
 import { billingTools, type AgentContext } from "./tools.js";
 
@@ -408,7 +411,8 @@ it("connects, picks a model, gates writes, refuses unknown tools and handles err
   expect(tree.container.textContent).toContain("model custom");
   await submit();
   await click("Open set-up");
-  expect(label("Private space")?.checked).toBe(false);
+  // A new key keeps the person's switches.
+  expect(label("Private space")?.checked).toBe(true);
   expect(label("Auto-approve")?.checked).toBe(true);
   expect(tree.container.textContent).not.toContain("Created");
   await click("Remove key");
@@ -504,4 +508,20 @@ it("keeps the composer while moving between the full view and dock", () => {
 it("masks short keys completely and shows only a hint for longer keys", () => {
   expect(keyHint("short")).toBe("…");
   expect(keyHint("x".repeat(18) + "last")).toBe("…last");
+});
+
+it("remembers each person's switches and view, off and full until chosen", () => {
+  for (const choice of [automatic, privateSpace, bankDetails]) {
+    expect(choice("0xremember")).toBe(false);
+    choice("0xRemember", true);
+    expect(choice("0xremember")).toBe(true);
+    expect(choice("0xsomeone-else")).toBe(false);
+    choice("0xremember", false);
+    expect(choice("0xremember")).toBe(false);
+  }
+  expect(chatView("0xremember")).toBe("full");
+  chatView("0xRemember", "dock");
+  expect(chatView("0xremember")).toBe("dock");
+  expect(chatView("0xsomeone-else")).toBe("full");
+  chatView("0xremember", "full");
 });
