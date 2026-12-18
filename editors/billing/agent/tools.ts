@@ -53,6 +53,7 @@ const revision = z.number().int();
 const policies = z.strictObject({
   separateApproverAndPayer: z.boolean(),
   adminRoleChangesNeedAnotherAdmin: z.boolean(),
+  ownInvoiceNeedsAnotherReviewer: z.boolean(),
 });
 const nullable = z.string().nullable();
 const address = z.strictObject({

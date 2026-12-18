@@ -8,6 +8,7 @@ import type {
   DirectoryHistoryEntry,
   DirectoryHistoryPage,
   Policies,
+  PoliciesInput,
 } from "../../../billing/protocol.js";
 import { BillingWorkspace } from "../../../document-models/billing-workspace/index.js";
 import {
@@ -34,10 +35,13 @@ import {
 
 type Team = Awaited<ReturnType<typeof activeTeam>>;
 
-const OFF: Policies = {
+const OFF: PoliciesInput = {
   separateApproverAndPayer: false,
   adminRoleChangesNeedAnotherAdmin: false,
 };
+
+/** What a new workspace reads: ADR 0026's policy starts on. */
+const DEFAULTS: Policies = { ...OFF, ownInvoiceNeedsAnotherReviewer: true };
 
 async function revisionOf(t: Team) {
   return ok(await t.workspace(ADMIN)).directory!.revision;
@@ -141,7 +145,7 @@ describe("policies are read-only for members", () => {
   it("both start off, and every member reads them", async () => {
     const t = await activeTeam();
     for (const who of [ADMIN, ALICE, REVIEWER, PAYER]) {
-      expect(ok(await t.workspace(who)).policies).toEqual(OFF);
+      expect(ok(await t.workspace(who)).policies).toEqual(DEFAULTS);
     }
   });
 
@@ -177,6 +181,7 @@ describe("setPolicies", () => {
     expect(out.workspace.policies).toEqual({
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: true,
     });
     expect(out.workspace.directory?.revision).toBe(before + 1);
     expect(ok(await t.workspace(ALICE)).policies).toEqual(
@@ -208,7 +213,7 @@ describe("setPolicies", () => {
       });
     }
     expect(t.documents.operationLog(id)).toHaveLength(logged);
-    expect(ok(await t.workspace(ADMIN)).policies).toEqual(OFF);
+    expect(ok(await t.workspace(ADMIN)).policies).toEqual(DEFAULTS);
   });
 
   it("refuses a stale revision with STALE_REVISION", async () => {
@@ -229,7 +234,7 @@ describe("setPolicies", () => {
           "Settings or access changed since you loaded them. Reload and try again.",
       },
     });
-    expect(ok(await t.workspace(ADMIN)).policies).toEqual(OFF);
+    expect(ok(await t.workspace(ADMIN)).policies).toEqual(DEFAULTS);
   });
 
   it("validates its input", async () => {
@@ -829,6 +834,8 @@ describe("directory history", () => {
       policies: {
         updatedBy: state.policies.updatedBy,
         updatedAt: state.policies.updatedAt,
+        ownInvoiceNeedsAnotherReviewer:
+          state.policies.ownInvoiceNeedsAnotherReviewer,
         adminRoleChangesNeedAnotherAdmin:
           state.policies.adminRoleChangesNeedAnotherAdmin,
         separateApproverAndPayer: state.policies.separateApproverAndPayer,
@@ -1030,6 +1037,13 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
   const ALL_ON: Policies = {
     separateApproverAndPayer: true,
     adminRoleChangesNeedAnotherAdmin: true,
+    ownInvoiceNeedsAnotherReviewer: true,
+  };
+
+  /** The two policies of ADR 0002 and 0003, named in one request. */
+  const BOTH = {
+    separateApproverAndPayer: true,
+    adminRoleChangesNeedAnotherAdmin: true,
   };
 
   it("setPolicies refuses turning a policy off in plain words and writes nothing; turning on is immediate", async () => {
@@ -1094,7 +1108,11 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     });
     const request = {
       id: requestId,
-      turnOff: { ...OFF, adminRoleChangesNeedAnotherAdmin: true },
+      turnOff: {
+        ...OFF,
+        adminRoleChangesNeedAnotherAdmin: true,
+        ownInvoiceNeedsAnotherReviewer: false,
+      },
       requestedBy: ADMIN,
       requestedByName: "Ada Admin",
       requestedAt: askedAt,
@@ -1133,6 +1151,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     expect(out.workspace.policies).toEqual({
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: true,
     });
     expect(out.workspace.policyRequest).toBeNull();
     expect(out.workspace.directory!.revision).toBe(before + 1);
@@ -1263,6 +1282,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     expect(out.workspace.policies).toEqual({
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: true,
     });
   });
 
@@ -1339,7 +1359,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     const t = await twoAdminsBothOn();
     ok(await history(t));
     const other = setup(t.db);
-    const id = await requestOff(other, ALL_ON);
+    const id = await requestOff(other, BOTH);
     ok(await cancelOff(other, id, BOB));
     expect(
       ok(await history(t))
@@ -1355,7 +1375,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     ok(await history(t));
     expect(counter.reads).toBe(1);
     // Request then cancel leaves the same snapshot; the revision still moves.
-    const id = await requestOff(t, ALL_ON);
+    const id = await requestOff(t, BOTH);
     ok(await cancelOff(t, id, BOB));
     expect(
       ok(await history(t))
@@ -1377,13 +1397,13 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     ok(await cancelOff(t, first, BOB));
     advance(1_000);
     const secondAt = nowIso();
-    const second = await requestOff(t, ALL_ON, BOB);
+    const second = await requestOff(t, BOTH, BOB);
     advance(1_000);
     const withdrawnAt = nowIso();
     ok(await cancelOff(t, second, BOB));
     advance(1_000);
     const thirdAt = nowIso();
-    const third = await requestOff(t, ALL_ON, BOB);
+    const third = await requestOff(t, BOTH, BOB);
     advance(1_000);
     const confirmedAt = nowIso();
     ok(await confirmOff(t, third, ADMIN));

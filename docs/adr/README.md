@@ -27,3 +27,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0023. Live updates use a data-free change subscription with polling as fallback](0023-live-updates-via-data-free-subscription.md)
 - [0024. A contributor can delete a private draft; the organization's records stay](0024-deleting-a-private-draft.md)
 - [0025. The Billing agent uses the signed-in person’s tools](0025-billing-agent.md)
+- [0026. Administrators reviewing their own invoices is an organization setting](0026-admins-reviewing-their-own-invoices.md)

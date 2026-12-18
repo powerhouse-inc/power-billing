@@ -21,10 +21,11 @@ const ALICE = "0x1111111111111111111111111111111111111111";
 const BOB = "0x2222222222222222222222222222222222222222";
 
 describe("policiesAndHistory helpers", () => {
-  it("exposes the exact ADR 0002 and ADR 0003 policy labels with one-line explanations", () => {
+  it("exposes the exact ADR 0002, 0003 and 0026 policy labels with one-line explanations", () => {
     expect(POLICY_LIST.map((p) => p.label)).toEqual([
       "Payment must be made by someone other than the approver",
       "Only another admin can change your roles",
+      "Only another reviewer can review your invoice",
     ]);
     for (const policy of POLICY_LIST) {
       expect(policy.description.length).toBeGreaterThan(20);
@@ -79,11 +80,13 @@ describe("policiesAndHistory helpers", () => {
     const bothOff = {
       separateApproverAndPayer: false,
       adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: true,
     };
     const sepOn = togglePolicyValue(bothOff, "separateApproverAndPayer", true);
     expect(sepOn).toEqual({
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: true,
     });
     const bothOn = togglePolicyValue(
       sepOn,
@@ -93,6 +96,7 @@ describe("policiesAndHistory helpers", () => {
     expect(bothOn).toEqual({
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: true,
+      ownInvoiceNeedsAnotherReviewer: true,
     });
     expect(formatPolicyToggleNotice("separateApproverAndPayer", true)).toBe(
       'Turned on "Payment must be made by someone other than the approver".',
@@ -347,11 +351,18 @@ describe("policiesAndHistory helpers", () => {
     expect(buildSinglePolicyTurnOff("separateApproverAndPayer")).toEqual({
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: false,
+    });
+    expect(buildSinglePolicyTurnOff("ownInvoiceNeedsAnotherReviewer")).toEqual({
+      separateApproverAndPayer: false,
+      adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: true,
     });
     expect(
       policyNamesFromTurnOff({
         separateApproverAndPayer: true,
         adminRoleChangesNeedAnotherAdmin: true,
+        ownInvoiceNeedsAnotherReviewer: false,
       }),
     ).toEqual(["separateApproverAndPayer", "adminRoleChangesNeedAnotherAdmin"]);
     expect(formatPolicyNames(["adminRoleChangesNeedAnotherAdmin"])).toBe(
@@ -363,6 +374,7 @@ describe("policiesAndHistory helpers", () => {
       turnOff: {
         separateApproverAndPayer: true,
         adminRoleChangesNeedAnotherAdmin: false,
+        ownInvoiceNeedsAnotherReviewer: false,
       },
       requestedBy: ALICE,
       requestedByName: "Alice Admin",

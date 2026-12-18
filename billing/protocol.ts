@@ -164,10 +164,18 @@ const WORKSPACE_FRAGMENTS = /* GraphQL */ `
     decided { ...BillingApiSummaryFields }
     paid { ...BillingApiSummaryFields }
     serverTime
-    policies { separateApproverAndPayer adminRoleChangesNeedAnotherAdmin }
+    policies {
+      separateApproverAndPayer
+      adminRoleChangesNeedAnotherAdmin
+      ownInvoiceNeedsAnotherReviewer
+    }
     policyRequest {
       id
-      turnOff { separateApproverAndPayer adminRoleChangesNeedAnotherAdmin }
+      turnOff {
+        separateApproverAndPayer
+        adminRoleChangesNeedAnotherAdmin
+        ownInvoiceNeedsAnotherReviewer
+      }
       requestedBy
       requestedByName
       requestedAt
@@ -380,6 +388,7 @@ export const COMMAND_INPUT_SHAPES: Record<CommandType, InputShape> = {
     policies: {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: true,
+      ownInvoiceNeedsAnotherReviewer: true,
     },
   },
   setBillingDetails: {
@@ -398,6 +407,7 @@ export const COMMAND_INPUT_SHAPES: Record<CommandType, InputShape> = {
     turnOff: {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: true,
+      ownInvoiceNeedsAnotherReviewer: true,
     },
   },
   confirmPolicyOff: { requestId: true },
@@ -575,9 +585,9 @@ export type Workspace = {
 };
 
 /**
- * Added 2026-12-16 (07i; ADR 0002, 0003). Both start false. The workspace
- * records who changed them last and when; administrators read that in
- * `directoryHistory`.
+ * Added 2026-12-16 (07i; ADR 0002, 0003). Both start false; the third, added
+ * by ADR 0026, starts on. The workspace records who changed them last and
+ * when; administrators read that in `directoryHistory`.
  */
 export type Policies = {
   /**
@@ -592,9 +602,24 @@ export type Policies = {
    * (`SELF_ADMIN_CHANGE`).
    */
   adminRoleChangesNeedAnotherAdmin: boolean;
+  /**
+   * Added 2026-12-18 (ADR 0026), "Only another reviewer can review your
+   * invoice". On unless an organization turned it off. When false, an
+   * administrator who is also a reviewer can accept or reject their own
+   * invoice; nobody ever pays their own invoice.
+   */
+  ownInvoiceNeedsAnotherReviewer: boolean;
 };
 
 export type PolicyName = keyof Policies;
+
+/**
+ * `setPolicies` input. A client older than ADR 0026 omits
+ * `ownInvoiceNeedsAnotherReviewer`, which leaves it as it is.
+ */
+export type PoliciesInput = Omit<Policies, "ownInvoiceNeedsAnotherReviewer"> & {
+  ownInvoiceNeedsAnotherReviewer?: boolean;
+};
 
 /**
  * Added 2026-12-16 (ADR 0013): the policies a request turns off, true for
@@ -603,7 +628,18 @@ export type PolicyName = keyof Policies;
 export type PolicyTurnOff = {
   separateApproverAndPayer: boolean;
   adminRoleChangesNeedAnotherAdmin: boolean;
+  /** Added 2026-12-18 (ADR 0026). */
+  ownInvoiceNeedsAnotherReviewer: boolean;
 };
+
+/**
+ * `requestPolicyOff` input. A client older than ADR 0026 omits
+ * `ownInvoiceNeedsAnotherReviewer`, which is then not turned off.
+ */
+export type PolicyTurnOffInput = Omit<
+  PolicyTurnOff,
+  "ownInvoiceNeedsAnotherReviewer"
+> & { ownInvoiceNeedsAnotherReviewer?: boolean };
 
 /**
  * Added 2026-12-16 (ADR 0013): an administrator's request to turn policies
@@ -1041,9 +1077,16 @@ export type Command =
    * they paid (ADR 0017).
    */
   | { type: "getSubmission"; submissionId: string }
-  /** Reviewer, not the owner, status ISSUED. `payAfter` defaults to now. */
+  /**
+   * Reviewer, not the owner (an owner who is an administrator once
+   * `ownInvoiceNeedsAnotherReviewer` is off, ADR 0026), status ISSUED.
+   * `payAfter` defaults to now.
+   */
   | { type: "accept"; submissionId: string; payAfter?: string | null }
-  /** Reviewer, not the owner, status ISSUED. Reason 1–1000 characters. */
+  /**
+   * Reviewer, not the owner (except as for `accept`, ADR 0026), status
+   * ISSUED. Reason 1–1000 characters.
+   */
   | { type: "reject"; submissionId: string; reason: string; final: boolean }
   /**
    * Payment operator, not the owner, status ACCEPTED, payAfter reached.
@@ -1107,7 +1150,7 @@ export type Command =
    * `STALE_REVISION`, and an accepted change increments it. The server
    * records the caller and its own time.
    */
-  | { type: "setPolicies"; revision: number; policies: Policies }
+  | { type: "setPolicies"; revision: number; policies: PoliciesInput }
   /**
    * Added 2026-12-16 (ADR 0022). Administrator only, phase `setup` or
    * `active`. Replaces the organization's shared billing details. `revision`
@@ -1134,7 +1177,7 @@ export type Command =
    * server records the caller, its own time and a new request id
    * (`policyRequest.id`). Does not move `directory.revision`.
    */
-  | { type: "requestPolicyOff"; turnOff: PolicyTurnOff }
+  | { type: "requestPolicyOff"; turnOff: PolicyTurnOffInput }
   /**
    * Added 2026-12-16 (ADR 0013). Administrator only, not the one who asked
    * (`SECOND_ADMIN_REQUIRED`): turns off the policies the open request

@@ -35,6 +35,7 @@ import {
   DETAIL_MAX,
   findRecord,
   hasRole,
+  mayReviewOwn,
   REASON_MAX,
   sameAddress,
   type Role,
@@ -44,7 +45,10 @@ type Action = SourceOf<typeof TransitionAction>;
 type Status = SourceOf<typeof SubmissionStatus>;
 
 type Rule = {
-  /** A role held by an actor who is not the owner, or "owner". */
+  /**
+   * A role held by an actor who is not the owner (with one exception: an
+   * administrator reviewing their own invoice, ADR 0026), or "owner".
+   */
   by: Exclude<Role, "admin" | "contributor"> | "owner";
   from: readonly Status[];
   /** The invoice status the invoice model's action reaches. */
@@ -306,7 +310,7 @@ export const billingWorkspaceTransitions = billingWorkspaceModel.module(
             if (!hasRole(state.members, actor, rule.by)) {
               fail(errors.Forbidden, "Your role does not allow this.");
             }
-            if (own) {
+            if (own && !mayReviewOwn(state, actor, rule.by)) {
               fail(
                 errors.SelfAction,
                 "Nobody can approve or pay their own invoice.",

@@ -14,7 +14,7 @@ import {
   type InvoiceSnapshot,
   type Member,
   type OrganizationBillingDetails,
-  type Policies,
+  type PoliciesInput,
   type Role,
   type ClosureReason,
 } from "../../billing/protocol.js";
@@ -555,9 +555,13 @@ function flag(value: unknown, field: string): boolean {
   return value;
 }
 
-/** Both policies, each true or false (07i). */
-export function policies(value: unknown, field = "policies"): Policies {
+/**
+ * Each policy true or false (07i); ADR 0026's may be left out by a client
+ * older than it.
+ */
+export function policies(value: unknown, field = "policies"): PoliciesInput {
   const input = record(value, field);
+  const own = input.ownInvoiceNeedsAnotherReviewer;
   return {
     separateApproverAndPayer: flag(
       input.separateApproverAndPayer,
@@ -567,6 +571,14 @@ export function policies(value: unknown, field = "policies"): Policies {
       input.adminRoleChangesNeedAnotherAdmin,
       `${field}.adminRoleChangesNeedAnotherAdmin`,
     ),
+    ...(own === undefined || own === null
+      ? {}
+      : {
+          ownInvoiceNeedsAnotherReviewer: flag(
+            own,
+            `${field}.ownInvoiceNeedsAnotherReviewer`,
+          ),
+        }),
   };
 }
 
