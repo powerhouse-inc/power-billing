@@ -307,6 +307,7 @@ describe("Billing Workspace directory: SET_POLICIES", () => {
     expect(document.state.global.policies).toStrictEqual({
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: true,
+      ownInvoiceNeedsAnotherReviewer: true,
       updatedAt: at(2),
       updatedBy: ADMIN,
     });
@@ -462,6 +463,7 @@ describe("Billing Workspace directory: turning a policy off (ADR 0013)", () => {
       turnOff: {
         separateApproverAndPayer: false,
         adminRoleChangesNeedAnotherAdmin: true,
+        ownInvoiceNeedsAnotherReviewer: false,
       },
       requestedBy: ADMIN,
       requestedAt: at(5),
@@ -483,6 +485,7 @@ describe("Billing Workspace directory: turning a policy off (ADR 0013)", () => {
     expect(document.state.global.policies).toStrictEqual({
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: true,
       updatedAt: at(6),
       updatedBy: ADMIN2,
     });

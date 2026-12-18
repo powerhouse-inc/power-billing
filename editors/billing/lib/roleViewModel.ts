@@ -193,7 +193,10 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
 /**
  * Compute authorized actions for a submission, enforcing defense-in-depth
  * on top of the server's `submission.can` and `submission.problemActions` predictions:
- * - Nobody can accept, reject, schedule, record payment, report finance issue, pay again, or close payment on their own submission.
+ * - Nobody can schedule, record payment, report finance issue, pay again, or close payment on their own submission.
+ * - Nobody can accept or reject their own submission, except an administrator who is a reviewer
+ *   once the organization turned "Only another reviewer can review your invoice" off (ADR 0026):
+ *   the server offers it in `can` then.
  * - Admin alone gets zero submission actions.
  * - The invoice owner (including former members and members who lost the contributor role, ADR 0008)
  *   can confirm receipt and report a payment problem once a payment is sent.
@@ -210,6 +213,14 @@ export function getSubmissionActions(
     submission.contributor.address.toLowerCase() === meAddress.toLowerCase();
   const isReviewer = meRoles.includes("reviewer");
   const isPayments = meRoles.includes("payments");
+  // ADR 0026: the server offers an administrator their own review only when
+  // the organization allows it.
+  const mayReviewOwn =
+    isOwner &&
+    isReviewer &&
+    meRoles.includes("admin") &&
+    submission.status === "ISSUED" &&
+    submission.can.includes("accept");
 
   const financeActions: readonly SubmissionAction[] = [
     "accept",
@@ -221,14 +232,18 @@ export function getSubmissionActions(
 
   const selfActionBlocked =
     isOwner &&
-    ((isReviewer && submission.status === "ISSUED") ||
+    ((isReviewer && submission.status === "ISSUED" && !mayReviewOwn) ||
       (isPayments &&
         (isPaymentStage(submission.status) ||
           submission.status === "PAYMENTCLOSED")));
 
   const actions = submission.can.filter((action) => {
     if (financeActions.includes(action)) {
-      if (isOwner) return false;
+      if (
+        isOwner &&
+        !(mayReviewOwn && (action === "accept" || action === "reject"))
+      )
+        return false;
       if (action === "accept" || action === "reject") {
         return isReviewer && submission.status === "ISSUED";
       }

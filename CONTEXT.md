@@ -19,11 +19,11 @@ A removed member who can still read their own submitted invoices, confirm receip
 _Avoid_: Removed user, ex-member
 
 **Owner**:
-The member who submitted an invoice; only the owner can confirm receipt on it, the owner (after the payment was sent) or a payment operator can report a payment problem on it, and nobody reviews or pays their own invoice.
+The member who submitted an invoice; only the owner can confirm receipt on it, the owner (after the payment was sent) or a payment operator can report a payment problem on it, and nobody pays their own invoice. Nobody reviews their own invoice either, unless the organization turned "Only another reviewer can review your invoice" off; then an administrator who is a reviewer may (ADR 0026).
 _Avoid_: Submitter, creator
 
 **Contributor**:
-A member role that can create private drafts and submit invoices for payment; a contributor never reviews or pays their own invoice.
+A member role that can create private drafts and submit invoices for payment; a contributor never pays their own invoice, and reviews it only as an administrator under ADR 0026.
 _Avoid_: Submitter, user
 
 **Reviewer**:

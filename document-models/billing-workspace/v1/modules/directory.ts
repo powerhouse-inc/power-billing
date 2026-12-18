@@ -26,11 +26,14 @@ import {
   assertLive,
   hasRole,
   memberOf,
+  POLICY_NAMES,
+  policyOn,
   ROLES,
   sameAddress,
   validName,
   ZERO_ADDRESS,
   type Member,
+  type PolicyName,
 } from "./rules.js";
 
 export const SaveDirectoryInput = ph.input({
@@ -65,6 +68,8 @@ export const SetPoliciesInput = ph.input({
     expectedRevision: ph.Int({ required: true }),
     separateApproverAndPayer: ph.Boolean({ required: true }),
     adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
+    /** ADR 0026; absent leaves it as it is (operations made before it). */
+    ownInvoiceNeedsAnotherReviewer: ph.Boolean(),
     actor: ph.EthereumAddress({ required: true }),
     at: ph.DateTime({ required: true }),
   },
@@ -77,6 +82,8 @@ export const RequestPolicyOffInput = ph.input({
     /** True for each policy to turn off; at least one. */
     separateApproverAndPayer: ph.Boolean({ required: true }),
     adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
+    /** ADR 0026; absent is false (operations made before it). */
+    ownInvoiceNeedsAnotherReviewer: ph.Boolean(),
     actor: ph.EthereumAddress({ required: true }),
     at: ph.DateTime({ required: true }),
   },
@@ -127,11 +134,6 @@ export const SetBillingDetailsInput = ph.input({
 });
 
 export const MEMBERS_MAX = 500;
-
-const POLICY_NAMES = [
-  "separateApproverAndPayer",
-  "adminRoleChangesNeedAnotherAdmin",
-] as const;
 
 /** ADR 0013: the refusal of a policy turned off by one administrator. */
 export const SECOND_ADMIN_MESSAGE =
@@ -275,7 +277,7 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
 
       setPolicies: global({
         description:
-          "Set both organization policies (ADR 0002, 0003). Administrators only.",
+          "Set the organization policies (ADR 0002, 0003, 0026). Administrators only.",
         input: SetPoliciesInput,
         errors: [InvalidState, Forbidden, StaleRevision, SecondAdminRequired],
         reduce(state, input, { errors }) {
@@ -293,9 +295,13 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
             );
           }
           // ADR 0013: turning on applies at once; turning off is a request.
+          // A policy the input leaves out (ADR 0026, operations made
+          // before it) stays as it is.
+          const next = (policy: PolicyName) =>
+            input[policy] ?? policyOn(state.policies, policy);
           if (
             POLICY_NAMES.some(
-              (policy) => state.policies[policy] && !input[policy],
+              (policy) => policyOn(state.policies, policy) && !next(policy),
             )
           ) {
             fail(errors.SecondAdminRequired, SECOND_ADMIN_MESSAGE);
@@ -304,6 +310,11 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
             separateApproverAndPayer: input.separateApproverAndPayer,
             adminRoleChangesNeedAnotherAdmin:
               input.adminRoleChangesNeedAnotherAdmin,
+            // Stays unset (on) until an input sets it.
+            ownInvoiceNeedsAnotherReviewer:
+              input.ownInvoiceNeedsAnotherReviewer ??
+              state.policies.ownInvoiceNeedsAnotherReviewer ??
+              null,
             updatedAt: input.at,
             updatedBy: input.actor.toLowerCase(),
           };
@@ -313,7 +324,7 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
 
       requestPolicyOff: global({
         description:
-          "Ask to turn one or both policies off; another administrator confirms (ADR 0013).",
+          "Ask to turn one or more policies off; another administrator confirms (ADR 0013).",
         input: RequestPolicyOffInput,
         errors: [InvalidState, Forbidden, InvalidInput, SecondAdminRequired],
         reduce(state, input, { errors }) {
@@ -339,7 +350,7 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
             );
           }
           for (const policy of named) {
-            if (!state.policies[policy]) {
+            if (!policyOn(state.policies, policy)) {
               fail(
                 errors.InvalidInput,
                 "This policy is already off.",
@@ -364,6 +375,8 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
               separateApproverAndPayer: input.separateApproverAndPayer,
               adminRoleChangesNeedAnotherAdmin:
                 input.adminRoleChangesNeedAnotherAdmin,
+              ownInvoiceNeedsAnotherReviewer:
+                input.ownInvoiceNeedsAnotherReviewer ?? false,
             },
             requestedBy: input.actor.toLowerCase(),
             requestedAt: input.at,

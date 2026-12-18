@@ -118,6 +118,7 @@ const payment = { paymentId: "p" };
 const policies = {
   separateApproverAndPayer: true,
   adminRoleChangesNeedAnotherAdmin: true,
+  ownInvoiceNeedsAnotherReviewer: true,
 };
 const cases: [string, object, SubmissionDetail["status"]?, boolean?][] = [
   ["accept", {}, "ISSUED"],

@@ -375,6 +375,36 @@ describe("getSubmissionActions (no self-approval, no self-payment)", () => {
       ["payments"],
       result([], [], true),
     ],
+    // ADR 0026: an administrator who reviews may review their own invoice
+    // once the organization allows it, which the server says by offering it.
+    [
+      "an owner who is an administrator and reviewer accepts or rejects when the server offers it",
+      issued,
+      ALICE,
+      ["admin", "contributor", "reviewer"],
+      result(["accept", "reject"]),
+    ],
+    [
+      "an owner who is an administrator and reviewer gets nothing while the server does not offer it",
+      sub("ISSUED", []),
+      ALICE,
+      ["admin", "contributor", "reviewer", "payments"],
+      result([], [], true),
+    ],
+    [
+      "an owner who is a reviewer but not an administrator gets nothing even if the server lists it",
+      issued,
+      ALICE,
+      ["contributor", "reviewer"],
+      result([], [], true),
+    ],
+    [
+      "an owner who is an administrator still cannot schedule payment of their own invoice",
+      accepted,
+      ALICE,
+      ["admin", "contributor", "reviewer", "payments"],
+      result([], [], true),
+    ],
     // Finance actions only for a non-owner with the matching role.
     [
       "a non-owner reviewer gets accept and reject",

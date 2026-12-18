@@ -27,6 +27,32 @@ export const SUMMARY_FIELD_MAX = 200;
 export const SUBMISSION_KEY_MAX = 200;
 export const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
 
+/** The organization policies, in the order every list shows them. */
+export const POLICY_NAMES = [
+  "separateApproverAndPayer",
+  "adminRoleChangesNeedAnotherAdmin",
+  "ownInvoiceNeedsAnotherReviewer",
+] as const;
+
+export type PolicyName = (typeof POLICY_NAMES)[number];
+
+/**
+ * What a policy is when the state holds no value for it. Only
+ * `ownInvoiceNeedsAnotherReviewer` (ADR 0026) can be missing: workspaces
+ * created before it have none, and it was the rule before it was a setting.
+ */
+const POLICY_DEFAULTS: Readonly<Record<PolicyName, boolean>> = {
+  separateApproverAndPayer: false,
+  adminRoleChangesNeedAnotherAdmin: false,
+  ownInvoiceNeedsAnotherReviewer: true,
+};
+
+/** Whether a policy is on; always read the policies through this. */
+export const policyOn = (
+  policies: Partial<Record<PolicyName, boolean | null>>,
+  policy: PolicyName,
+): boolean => policies[policy] ?? POLICY_DEFAULTS[policy];
+
 export const sameAddress = (a: string, b: string) =>
   a.toLowerCase() === b.toLowerCase();
 
@@ -41,6 +67,23 @@ export const hasRole = (
   address: string,
   role: Role,
 ) => memberOf(members, address)?.roles.includes(role) ?? false;
+
+/**
+ * ADR 0026: with "Only another reviewer can review your invoice" off, an
+ * administrator may accept or reject their own invoice, as a reviewer (the
+ * role is checked apart). Nobody ever pays their own invoice.
+ */
+export const mayReviewOwn = (
+  state: {
+    members: readonly MemberLike[];
+    policies: Partial<Record<PolicyName, boolean | null>>;
+  },
+  actor: string,
+  by: Role | "owner",
+): boolean =>
+  by === "reviewer" &&
+  !policyOn(state.policies, "ownInvoiceNeedsAnotherReviewer") &&
+  hasRole(state.members, actor, "admin");
 
 export const findRecord = <T extends { id: string }>(
   records: T[],

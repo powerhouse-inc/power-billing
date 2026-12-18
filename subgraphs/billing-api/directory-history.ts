@@ -20,6 +20,10 @@ import type {
   Role,
 } from "../../billing/protocol.js";
 import { BillingWorkspace } from "../../document-models/billing-workspace/index.js";
+import {
+  POLICY_NAMES as MODEL_POLICY_NAMES,
+  policyOn,
+} from "../../document-models/billing-workspace/v1/modules/rules.js";
 import type { DirectoryOperation, WorkspaceState } from "./documents.js";
 import { FORMER_MEMBER_NAME } from "./view.js";
 
@@ -28,10 +32,7 @@ export const HISTORY_OPERATIONS_MAX = 10_000;
 export const HISTORY_LIMIT_DEFAULT = 50;
 export const HISTORY_LIMIT_MAX = 200;
 
-const POLICY_NAMES: readonly PolicyName[] = [
-  "separateApproverAndPayer",
-  "adminRoleChangesNeedAnotherAdmin",
-];
+const POLICY_NAMES: readonly PolicyName[] = MODEL_POLICY_NAMES;
 
 type Snapshot = Pick<
   WorkspaceState,
@@ -99,7 +100,7 @@ function billingDetailsChanges(
 type Request = NonNullable<Snapshot["policyRequest"]>;
 
 const requestedPolicies = (request: Request): PolicyName[] =>
-  POLICY_NAMES.filter((policy) => request.turnOff[policy]);
+  POLICY_NAMES.filter((policy) => request.turnOff[policy] === true);
 
 /** A request's policies and its requester, named as the directory had them. */
 function requestOf(request: Request, members: readonly Member[]) {
@@ -225,13 +226,12 @@ function changesOf(
     changes.push({ kind: "activated" });
   }
   changes.push(...memberChanges(before.members, after.members));
+  // A policy the state has no value for is at its default (ADR 0026), so
+  // setting it to that value is no change.
   for (const policy of POLICY_NAMES) {
-    if (before.policies[policy] !== after.policies[policy]) {
-      changes.push({
-        kind: "policyChanged",
-        policy,
-        enabled: after.policies[policy],
-      });
+    const enabled = policyOn(after.policies, policy);
+    if (policyOn(before.policies, policy) !== enabled) {
+      changes.push({ kind: "policyChanged", policy, enabled });
     }
   }
   changes.push(
@@ -254,7 +254,9 @@ const sameSnapshot = (a: Snapshot, b: Snapshot) =>
       member.roles.join() === other.roles.join()
     );
   }) &&
-  POLICY_NAMES.every((policy) => a.policies[policy] === b.policies[policy]) &&
+  POLICY_NAMES.every(
+    (policy) => policyOn(a.policies, policy) === policyOn(b.policies, policy),
+  ) &&
   (a.policies.updatedAt ?? null) === (b.policies.updatedAt ?? null) &&
   (a.policies.updatedBy ?? null) === (b.policies.updatedBy ?? null) &&
   sameRequest(a.policyRequest ?? null, b.policyRequest ?? null) &&
@@ -277,7 +279,10 @@ const sameRequest = (a: Request | null, b: Request | null) =>
     : a.id === b.id &&
       lower(a.requestedBy) === lower(b.requestedBy) &&
       a.requestedAt === b.requestedAt &&
-      POLICY_NAMES.every((policy) => a.turnOff[policy] === b.turnOff[policy]);
+      POLICY_NAMES.every(
+        (policy) =>
+          (a.turnOff[policy] ?? false) === (b.turnOff[policy] ?? false),
+      );
 
 /**
  * Every change, oldest first, or null when the applied operations do not

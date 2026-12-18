@@ -124,7 +124,11 @@ export const BillingApiAccountType = ph.enum("BillingApiAccountType", {
 });
 
 export const BillingApiPolicyName = ph.enum("BillingApiPolicyName", {
-  values: ["separateApproverAndPayer", "adminRoleChangesNeedAnotherAdmin"],
+  values: [
+    "separateApproverAndPayer",
+    "adminRoleChangesNeedAnotherAdmin",
+    "ownInvoiceNeedsAnotherReviewer",
+  ],
 });
 
 export const BillingApiDirectoryChangeKind = ph.enum(
@@ -370,6 +374,14 @@ export const BillingApiDirectory = ph.object("BillingApiDirectory", {
 const policiesFields = {
   separateApproverAndPayer: ph.Boolean({ required: true }),
   adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
+  /** ADR 0026. */
+  ownInvoiceNeedsAnotherReviewer: ph.Boolean({ required: true }),
+};
+
+/** Inputs: a client older than ADR 0026 omits its policy. */
+const policiesInputFields = {
+  ...policiesFields,
+  ownInvoiceNeedsAnotherReviewer: ph.Boolean(),
 };
 
 export const BillingApiPolicies = ph.object("BillingApiPolicies", {
@@ -392,7 +404,7 @@ export const BillingApiDirectoryInput = ph.input("BillingApiDirectoryInput", {
 });
 
 export const BillingApiPoliciesInput = ph.input("BillingApiPoliciesInput", {
-  fields: policiesFields,
+  fields: policiesInputFields,
 });
 
 /** ADR 0013: true for each policy a request turns off. */
@@ -402,7 +414,7 @@ export const BillingApiPolicyTurnOff = ph.object("BillingApiPolicyTurnOff", {
 
 export const BillingApiPolicyTurnOffInput = ph.input(
   "BillingApiPolicyTurnOffInput",
-  { fields: policiesFields },
+  { fields: policiesInputFields },
 );
 
 /** ADR 0013: the open request to turn policies off. */

@@ -50,6 +50,7 @@ function makePolicies(overrides?: Partial<Policies>): Policies {
   return {
     separateApproverAndPayer: true,
     adminRoleChangesNeedAnotherAdmin: false,
+    ownInvoiceNeedsAnotherReviewer: true,
     ...overrides,
   };
 }
@@ -60,6 +61,7 @@ function makePolicyRequest(overrides?: Partial<PolicyRequest>): PolicyRequest {
     turnOff: {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: false,
     },
     requestedBy: ALICE,
     requestedByName: "Alice Admin",
@@ -157,7 +159,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
       }),
     );
 
-    expect(switches(mounted)).toHaveLength(2);
+    expect(switches(mounted)).toHaveLength(3);
     await act(async () => {
       switches(mounted)[1]?.click();
       await Promise.resolve();
@@ -166,6 +168,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
     expect(onSetPolicies).toHaveBeenCalledWith(5, {
       separateApproverAndPayer: false,
       adminRoleChangesNeedAnotherAdmin: true,
+      ownInvoiceNeedsAnotherReviewer: true,
     });
     expect(onRequestPolicyOff).not.toHaveBeenCalled();
     expect(onReloadWorkspace).toHaveBeenCalledTimes(1);
@@ -214,6 +217,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
     expect(onRequestPolicyOff).toHaveBeenCalledWith({
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: false,
     });
     expect(onReloadWorkspace).toHaveBeenCalledTimes(1);
     expect(dialog(mounted)).toBeNull();
@@ -416,6 +420,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
     expect(labels.map((el) => el.textContent)).toEqual([
       SEPARATION,
       "Only another admin can change your roles",
+      "Only another reviewer can review your invoice",
     ]);
     expect(
       mounted.container.findOne(

@@ -499,10 +499,11 @@ In a multi-replica deployment, Switchboard caches document permissions for 30 s 
 
 ### Organization policies and directory history
 
-The Billing workspace holds two optional policies, both off by default (ADR 0002, ADR 0003). Every member can read them. Only administrators can change them, using `directory.revision` for optimistic concurrency.
+The Billing workspace holds three policies (ADR 0002, ADR 0003, ADR 0026). The first two are off by default, and the third is on. Every member can read them. Only administrators can change them, using `directory.revision` for optimistic concurrency.
 
 - **Separate approver and payment operator (`separateApproverAndPayer`).** When on, the member who accepted an invoice cannot schedule payment, record payment, report a payment problem, pay again, or close payment on that invoice (`SELF_ACTION`).
 - **Only another administrator can change your roles (`adminRoleChangesNeedAnotherAdmin`).** When on, an administrator cannot change any of their own roles (`SELF_ADMIN_CHANGE`). Dropping your own `admin` role is always refused. Once this policy is on, a second administrator is required to change any administrator's roles.
+- **Only another reviewer can review your invoice (`ownInvoiceNeedsAnotherReviewer`, [ADR 0026](docs/adr/0026-admins-reviewing-their-own-invoices.md)).** On by default. When on, nobody can accept or reject their own invoice (`SELF_ACTION`). When off, an administrator who is also a reviewer can accept or reject their own invoice, and it appears in their review queue. Nobody can pay their own invoice either way.
 
 Turning a policy off needs a second administrator to confirm ([ADR 0013](docs/adr/0013-turning-a-policy-off-needs-a-second-admin.md)). An administrator requests the turn-off; nothing changes until a different administrator confirms it, and the requester cannot confirm their own request. Any administrator can cancel the request: the requester withdraws it, another administrator declines it. The workspace holds at most one open request, and every administrator sees it in Settings. Turning a policy on still takes effect at once.
 

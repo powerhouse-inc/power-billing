@@ -19,6 +19,7 @@ import {
   type Workspace,
 } from "../../billing/protocol.js";
 import { BillingWorkspace } from "../../document-models/billing-workspace/index.js";
+import { policyOn } from "../../document-models/billing-workspace/v1/modules/rules.js";
 import type { BillingSigner } from "../../processors/billing-index/signer.js";
 import { actionSignerIdentity, actionSigningTarget } from "document-model";
 import { createHash, randomUUID } from "node:crypto";
@@ -82,6 +83,7 @@ import {
   detail,
   evidenceOf,
   has,
+  mayReviewOwn,
   readablePrevious,
   workspaceView,
   type DetailSources,
@@ -330,7 +332,7 @@ const ACCESS_NOT_REMOVED =
 const ACCESS_REMOVAL_PENDING =
   "The change was saved, but removing access did not finish. Billing will retry automatically. Reload before changing more.";
 
-/** Refusals of the two policies and their command, shown as they are (07i). */
+/** Refusals of the policies and their command, shown as they are (07i). */
 export const POLICY_MESSAGES = {
   separateApproverAndPayer:
     "Payment must be made by someone other than the approver. You accepted this invoice, so another payment operator has to do this.",
@@ -971,6 +973,9 @@ export function createBillingApi(
       now: now(),
       separateApproverAndPayer:
         live?.policies.separateApproverAndPayer ?? false,
+      ownInvoiceNeedsAnotherReviewer: live
+        ? policyOn(live.policies, "ownInvoiceNeedsAnotherReviewer")
+        : true,
     };
   }
 
@@ -1025,6 +1030,8 @@ export function createBillingApi(
             separateApproverAndPayer: command.turnOff.separateApproverAndPayer,
             adminRoleChangesNeedAnotherAdmin:
               command.turnOff.adminRoleChangesNeedAnotherAdmin,
+            ownInvoiceNeedsAnotherReviewer:
+              command.turnOff.ownInvoiceNeedsAnotherReviewer ?? false,
             actor,
             at,
           }),
@@ -1519,6 +1526,13 @@ export function createBillingApi(
       separateApproverAndPayer: command.policies.separateApproverAndPayer,
       adminRoleChangesNeedAnotherAdmin:
         command.policies.adminRoleChangesNeedAnotherAdmin,
+      // Left out by a client older than ADR 0026: stays as it is.
+      ...(command.policies.ownInvoiceNeedsAnotherReviewer === undefined
+        ? {}
+        : {
+            ownInvoiceNeedsAnotherReviewer:
+              command.policies.ownInvoiceNeedsAnotherReviewer,
+          }),
       actor: caller.address,
       at: now().toISOString(),
     });
@@ -2117,7 +2131,13 @@ export function createBillingApi(
     if (rule.by === "owner" ? !own : !has(viewer, rule.by)) {
       fail("FORBIDDEN", "Your role does not allow this.");
     }
-    if (rule.by !== "owner" && own) {
+    // ADR 0026: an administrator may review their own invoice once the
+    // organization allows it; nobody pays their own.
+    if (
+      rule.by !== "owner" &&
+      own &&
+      !(rule.by === "reviewer" && mayReviewOwn(viewer))
+    ) {
       fail("SELF_ACTION", "Nobody can approve or pay their own invoice.");
     }
     // ADR 0002, from this record's ACCEPTED events: refused before the

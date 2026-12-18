@@ -30,11 +30,18 @@ export const POLICY_LIST: readonly PolicyMeta[] = [
     description:
       "When on, an administrator cannot change their own roles; another administrator must make the change.",
   },
+  {
+    key: "ownInvoiceNeedsAnotherReviewer",
+    label: "Only another reviewer can review your invoice",
+    description:
+      "When off, an administrator who is also a reviewer can accept or reject their own invoice. Nobody can pay their own invoice either way.",
+  },
 ] as const;
 
 export const POLICY_META: Readonly<Record<PolicyName, PolicyMeta>> = {
   separateApproverAndPayer: POLICY_LIST[0],
   adminRoleChangesNeedAnotherAdmin: POLICY_LIST[1],
+  ownInvoiceNeedsAnotherReviewer: POLICY_LIST[2],
 };
 
 const ROLE_LABELS: Readonly<Record<Role, string>> = {
@@ -72,7 +79,7 @@ export function canAdminChangeOwnRoles(
 }
 
 /**
- * Build the next `Policies` object for `setPolicies` with both keys always sent.
+ * Build the next `Policies` object for `setPolicies` with every key always sent.
  */
 export function togglePolicyValue(
   current: Policies,
@@ -88,6 +95,10 @@ export function togglePolicyValue(
       policy === "adminRoleChangesNeedAnotherAdmin"
         ? enabled
         : current.adminRoleChangesNeedAnotherAdmin,
+    ownInvoiceNeedsAnotherReviewer:
+      policy === "ownInvoiceNeedsAnotherReviewer"
+        ? enabled
+        : current.ownInvoiceNeedsAnotherReviewer,
   };
 }
 
@@ -116,6 +127,7 @@ export function buildSinglePolicyTurnOff(policy: PolicyName): PolicyTurnOff {
     separateApproverAndPayer: policy === "separateApproverAndPayer",
     adminRoleChangesNeedAnotherAdmin:
       policy === "adminRoleChangesNeedAnotherAdmin",
+    ownInvoiceNeedsAnotherReviewer: policy === "ownInvoiceNeedsAnotherReviewer",
   };
 }
 

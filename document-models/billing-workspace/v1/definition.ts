@@ -98,6 +98,12 @@ export const Policies = ph.object("Policies", {
     separateApproverAndPayer: ph.Boolean({ required: true }),
     /** ADR 0003: only another administrator may change your roles. */
     adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
+    /**
+     * ADR 0026: only another reviewer may accept or reject your invoice.
+     * Workspaces created before it have no value, which counts as on; read
+     * it with `policyOn`.
+     */
+    ownInvoiceNeedsAnotherReviewer: ph.Boolean(),
     updatedAt: ph.DateTime(),
     updatedBy: ph.EthereumAddress(),
   },
@@ -108,6 +114,8 @@ export const PolicyTurnOff = ph.object("PolicyTurnOff", {
   fields: {
     separateApproverAndPayer: ph.Boolean({ required: true }),
     adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
+    /** ADR 0026; absent in requests made before it. */
+    ownInvoiceNeedsAnotherReviewer: ph.Boolean(),
   },
 });
 
@@ -304,6 +312,7 @@ export const billingWorkspaceModel = defineDocumentModel({
         policies: {
           separateApproverAndPayer: false,
           adminRoleChangesNeedAnotherAdmin: false,
+          ownInvoiceNeedsAnotherReviewer: true,
           updatedAt: null,
           updatedBy: null,
         },

@@ -23,6 +23,10 @@ import {
   type Workspace,
   type WorkspaceAbility,
 } from "../../billing/protocol.js";
+import {
+  POLICY_NAMES,
+  policyOn,
+} from "../../document-models/billing-workspace/v1/modules/rules.js";
 import type { WorkspaceState } from "./documents.js";
 import type { InvoiceState } from "./invoice.js";
 
@@ -40,16 +44,28 @@ export const PAYMENT_QUEUE: readonly SubmissionStatus[] = [
  * `member` is null for a non-member, including a former member (ADR 0008),
  * who then sees only their own submissions. `separateApproverAndPayer` is the
  * workspace policy (ADR 0002), used only to predict actions.
+ * `ownInvoiceNeedsAnotherReviewer` (ADR 0026) is on unless it is false.
  */
 export type Viewer = {
   address: string;
   member: Member | null;
   now: Date;
   separateApproverAndPayer?: boolean;
+  ownInvoiceNeedsAnotherReviewer?: boolean;
 };
 
 export const has = (viewer: Viewer, role: Role) =>
   viewer.member?.roles.includes(role) ?? false;
+
+/**
+ * ADR 0026: an administrator who is a reviewer may accept or reject their
+ * own invoice while the organization's "Only another reviewer can review
+ * your invoice" is off. The workspace's BEGIN_TRANSITION stays the arbiter.
+ */
+export const mayReviewOwn = (viewer: Viewer) =>
+  viewer.ownInvoiceNeedsAnotherReviewer === false &&
+  has(viewer, "admin") &&
+  has(viewer, "reviewer");
 
 const own = (viewer: Viewer, s: SubmissionRecord) =>
   s.contributor.toLowerCase() === viewer.address;
@@ -210,7 +226,11 @@ export function actions(
   const mine = own(viewer, s);
   const out: SubmissionAction[] = [];
   if (!published(s) || s.replacedBy !== null || s.pending !== null) return out;
-  if (!mine && has(viewer, "reviewer") && s.status === "ISSUED")
+  if (
+    (!mine || mayReviewOwn(viewer)) &&
+    has(viewer, "reviewer") &&
+    s.status === "ISSUED"
+  )
     out.push("accept", "reject");
   if (!mine && has(viewer, "payments") && !approvedByViewer(viewer, s)) {
     const payAfter = s.payAfter ? Date.parse(s.payAfter) : 0;
@@ -477,9 +497,11 @@ export function workspaceView(
     // ADR 0008: the owner always sees their own submissions.
     mine: list(mine),
     // Corrections keep their place by the chain's first submission (ADR 0007).
+    // ADR 0026: an administrator who may review their own invoices finds
+    // them here too.
     review: has(viewer, "reviewer")
       ? list(
-          others
+          (mayReviewOwn(viewer) ? records : others)
             .filter((s) => s.status === "ISSUED")
             .sort(byKey((s) => s.chainStartedAt, 1)),
         )
@@ -520,6 +542,10 @@ export function workspaceView(
             separateApproverAndPayer: ws.policies.separateApproverAndPayer,
             adminRoleChangesNeedAnotherAdmin:
               ws.policies.adminRoleChangesNeedAnotherAdmin,
+            ownInvoiceNeedsAnotherReviewer: policyOn(
+              ws.policies,
+              "ownInvoiceNeedsAnotherReviewer",
+            ),
           }
         : null,
     // ADR 0013: whoever reads the policies reads the request to turn some off.
@@ -573,6 +599,8 @@ function policyRequestView(ws: WorkspaceState): PolicyRequest | null {
       separateApproverAndPayer: request.turnOff.separateApproverAndPayer,
       adminRoleChangesNeedAnotherAdmin:
         request.turnOff.adminRoleChangesNeedAnotherAdmin,
+      ownInvoiceNeedsAnotherReviewer:
+        request.turnOff.ownInvoiceNeedsAnotherReviewer ?? false,
     },
     requestedBy: request.requestedBy.toLowerCase(),
     requestedByName: requester?.name ?? FORMER_MEMBER_NAME,
@@ -601,8 +629,7 @@ function workspaceAbilities(
     }
     out.push("cancelPolicyOff");
   } else if (
-    (ws.policies.separateApproverAndPayer ||
-      ws.policies.adminRoleChangesNeedAnotherAdmin) &&
+    POLICY_NAMES.some((policy) => policyOn(ws.policies, policy)) &&
     ws.members.some(
       (m) =>
         m.roles.includes("admin") &&

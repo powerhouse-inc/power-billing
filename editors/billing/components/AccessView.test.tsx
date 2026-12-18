@@ -34,6 +34,7 @@ function makePolicies(overrides?: Partial<Policies>): Policies {
   return {
     separateApproverAndPayer: false,
     adminRoleChangesNeedAnotherAdmin: false,
+    ownInvoiceNeedsAnotherReviewer: true,
     ...overrides,
   };
 }
@@ -183,13 +184,15 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
       "Payment must be made by someone other than the approver",
     );
     expect(text).toContain("Only another admin can change your roles");
+    expect(text).toContain("Only another reviewer can review your invoice");
 
     const switches = mounted.container.findAll(
       (el) => el.getAttribute("role") === "switch",
     );
-    expect(switches).toHaveLength(2);
+    expect(switches).toHaveLength(3);
     expect(switches[0]?.getAttribute("aria-checked")).toBe("false");
     expect(switches[1]?.getAttribute("aria-checked")).toBe("false");
+    expect(switches[2]?.getAttribute("aria-checked")).toBe("true");
 
     await act(async () => {
       switches[0]?.click();
@@ -199,6 +202,7 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
     expect(onSetPolicies).toHaveBeenCalledWith(9, {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
+      ownInvoiceNeedsAnotherReviewer: true,
     });
 
     const status = mounted.container.findOne(
@@ -487,6 +491,7 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
       policies: {
         separateApproverAndPayer: true,
         adminRoleChangesNeedAnotherAdmin: false,
+        ownInvoiceNeedsAnotherReviewer: true,
       },
       can: [],
     };

@@ -130,10 +130,11 @@ The reader sweep repairs missing grants and removes stale managed rows. To end m
 
 ### Policies and directory history
 
-Two optional organization policies live in the Billing workspace, both off by default:
+Three organization policies live in the Billing workspace. The first two are off by default; the third is on:
 
 - **`separateApproverAndPayer` (ADR 0002).** Prevents the approver of an invoice from scheduling, recording, reporting a payment problem on, paying again, or closing its payment.
 - **`adminRoleChangesNeedAnotherAdmin` (ADR 0003).** Prevents an administrator from changing any of their own roles. Dropping your own `admin` role is always refused.
+- **`ownInvoiceNeedsAnotherReviewer` (ADR 0026).** Prevents anyone from accepting or rejecting their own invoice. When it is off, an administrator who is also a reviewer may review their own invoice. Nobody pays their own invoice either way. Workspaces stored before ADR 0026 have no value for it, which counts as on.
 
 Every member reads the policies and the organization's shared billing details (which prefill the bill-to party on new private drafts, ADR 0022; former members and non-members receive `null`). Administrators change them and view a read-only **directory history** built by replaying the workspace's `BOOTSTRAP`, `SAVE_DIRECTORY`, `SET_POLICIES`, `REQUEST_POLICY_OFF`, `CONFIRM_POLICY_OFF`, `CANCEL_POLICY_OFF` and `SET_BILLING_DETAILS` operations (ADRs 0010, 0013 and 0022).
 
