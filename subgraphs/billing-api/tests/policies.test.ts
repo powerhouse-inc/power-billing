@@ -41,7 +41,11 @@ const OFF: PoliciesInput = {
 };
 
 /** What a new workspace reads: ADR 0026's policy starts on. */
-const DEFAULTS: Policies = { ...OFF, ownInvoiceNeedsAnotherReviewer: true };
+const DEFAULTS: Policies = {
+  ...OFF,
+  ownInvoiceNeedsAnotherReviewer: true,
+  ownInvoiceNeedsAnotherPayer: true,
+};
 
 async function revisionOf(t: Team) {
   return ok(await t.workspace(ADMIN)).directory!.revision;
@@ -182,6 +186,7 @@ describe("setPolicies", () => {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
       ownInvoiceNeedsAnotherReviewer: true,
+      ownInvoiceNeedsAnotherPayer: true,
     });
     expect(out.workspace.directory?.revision).toBe(before + 1);
     expect(ok(await t.workspace(ALICE)).policies).toEqual(
@@ -836,6 +841,7 @@ describe("directory history", () => {
         updatedAt: state.policies.updatedAt,
         ownInvoiceNeedsAnotherReviewer:
           state.policies.ownInvoiceNeedsAnotherReviewer,
+        ownInvoiceNeedsAnotherPayer: state.policies.ownInvoiceNeedsAnotherPayer,
         adminRoleChangesNeedAnotherAdmin:
           state.policies.adminRoleChangesNeedAnotherAdmin,
         separateApproverAndPayer: state.policies.separateApproverAndPayer,
@@ -1038,6 +1044,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
     separateApproverAndPayer: true,
     adminRoleChangesNeedAnotherAdmin: true,
     ownInvoiceNeedsAnotherReviewer: true,
+    ownInvoiceNeedsAnotherPayer: true,
   };
 
   /** The two policies of ADR 0002 and 0003, named in one request. */
@@ -1112,6 +1119,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
         ...OFF,
         adminRoleChangesNeedAnotherAdmin: true,
         ownInvoiceNeedsAnotherReviewer: false,
+        ownInvoiceNeedsAnotherPayer: false,
       },
       requestedBy: ADMIN,
       requestedByName: "Ada Admin",
@@ -1152,6 +1160,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
       ownInvoiceNeedsAnotherReviewer: true,
+      ownInvoiceNeedsAnotherPayer: true,
     });
     expect(out.workspace.policyRequest).toBeNull();
     expect(out.workspace.directory!.revision).toBe(before + 1);
@@ -1283,6 +1292,7 @@ describe("ADR 0013: turning a policy off needs a second administrator", () => {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
       ownInvoiceNeedsAnotherReviewer: true,
+      ownInvoiceNeedsAnotherPayer: true,
     });
   });
 

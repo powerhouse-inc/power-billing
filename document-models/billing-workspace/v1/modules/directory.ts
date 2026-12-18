@@ -70,6 +70,8 @@ export const SetPoliciesInput = ph.input({
     adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
     /** ADR 0026; absent leaves it as it is (operations made before it). */
     ownInvoiceNeedsAnotherReviewer: ph.Boolean(),
+    /** ADR 0027; absent leaves it as it is (operations made before it). */
+    ownInvoiceNeedsAnotherPayer: ph.Boolean(),
     actor: ph.EthereumAddress({ required: true }),
     at: ph.DateTime({ required: true }),
   },
@@ -84,6 +86,8 @@ export const RequestPolicyOffInput = ph.input({
     adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
     /** ADR 0026; absent is false (operations made before it). */
     ownInvoiceNeedsAnotherReviewer: ph.Boolean(),
+    /** ADR 0027; absent is false (operations made before it). */
+    ownInvoiceNeedsAnotherPayer: ph.Boolean(),
     actor: ph.EthereumAddress({ required: true }),
     at: ph.DateTime({ required: true }),
   },
@@ -277,7 +281,7 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
 
       setPolicies: global({
         description:
-          "Set the organization policies (ADR 0002, 0003, 0026). Administrators only.",
+          "Set the organization policies (ADR 0002, 0003, 0026, 0027). Administrators only.",
         input: SetPoliciesInput,
         errors: [InvalidState, Forbidden, StaleRevision, SecondAdminRequired],
         reduce(state, input, { errors }) {
@@ -310,10 +314,14 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
             separateApproverAndPayer: input.separateApproverAndPayer,
             adminRoleChangesNeedAnotherAdmin:
               input.adminRoleChangesNeedAnotherAdmin,
-            // Stays unset (on) until an input sets it.
+            // Each stays unset (on) until an input sets it.
             ownInvoiceNeedsAnotherReviewer:
               input.ownInvoiceNeedsAnotherReviewer ??
               state.policies.ownInvoiceNeedsAnotherReviewer ??
+              null,
+            ownInvoiceNeedsAnotherPayer:
+              input.ownInvoiceNeedsAnotherPayer ??
+              state.policies.ownInvoiceNeedsAnotherPayer ??
               null,
             updatedAt: input.at,
             updatedBy: input.actor.toLowerCase(),
@@ -377,6 +385,8 @@ export const billingWorkspaceDirectory = billingWorkspaceModel.module(
                 input.adminRoleChangesNeedAnotherAdmin,
               ownInvoiceNeedsAnotherReviewer:
                 input.ownInvoiceNeedsAnotherReviewer ?? false,
+              ownInvoiceNeedsAnotherPayer:
+                input.ownInvoiceNeedsAnotherPayer ?? false,
             },
             requestedBy: input.actor.toLowerCase(),
             requestedAt: input.at,

@@ -155,7 +155,15 @@ Additive. Contract: [ADR 0026](../docs/adr/0026-admins-reviewing-their-own-invoi
 
 - `workspace.policies` and `workspace.policyRequest.turnOff` gain `ownInvoiceNeedsAnotherReviewer` ("Only another reviewer can review your invoice"). The server always sends it. It is `true` until two administrators turn it off, including in organizations set up before it existed. `policyChanged`, `policyOffRequested` and `policyOffConfirmed` in the directory history can name it.
 - `setPolicies` and `requestPolicyOff` take it as an optional boolean. Leaving it out of `setPolicies` leaves it as it is, and leaving it out of `requestPolicyOff` does not turn it off, so clients older than it keep working. Turning it off follows 4c: `setPolicies` with `false` while it is on is refused with `SECOND_ADMIN_REQUIRED`. Turning it back on with `setPolicies` takes effect at once.
-- While it is `false`, a member with both the `admin` and `reviewer` roles finds their own `ISSUED` invoices in `review` as well as in `mine`, with `accept` and `reject` in `can`, and `accept` and `reject` on them succeed. Everything else is unchanged: a reviewer who is not an administrator, and every payment command on your own invoice, still get `SELF_ACTION` "Nobody can approve or pay their own invoice.".
+- While it is `false`, a member with both the `admin` and `reviewer` roles finds their own `ISSUED` invoices in `review` as well as in `mine`, with `accept` and `reject` in `can`, and `accept` and `reject` on them succeed. A reviewer who is not an administrator still gets `SELF_ACTION` "Nobody can approve or pay their own invoice."; paying your own invoice is 4g.
+
+## 4g. Administrators paying their own invoices (added 2026-12-18, ADR 0027)
+
+Additive. Contract: [ADR 0027](../docs/adr/0027-admins-paying-their-own-invoices.md).
+
+- `workspace.policies` and `workspace.policyRequest.turnOff` gain `ownInvoiceNeedsAnotherPayer` ("Only another payment operator can pay your invoice"). It works as `ownInvoiceNeedsAnotherReviewer` does in 4f: always sent, `true` until two administrators turn it off, optional in `setPolicies` and `requestPolicyOff`, and named in the directory history.
+- While it is `false`, a member with both the `admin` and `payments` roles finds their own invoices in `payments` and `closedPayments` as well as in `mine`, with the payment commands in `can` and `problemActions` as for anyone else's, and those commands succeed. `reportPaymentIssue` on their own scheduled payment is finance's report. On a sent payment it is the owner's, listed once, in `problemActions`.
+- Unchanged: a payment operator who is not an administrator gets `SELF_ACTION` "Nobody can approve or pay their own invoice." on their own invoice. With `separateApproverAndPayer` on, an administrator who accepted their own invoice gets its `SELF_ACTION` "Payment must be made by someone other than the approver." message.
 
 ## 5. Submission notes for the client
 

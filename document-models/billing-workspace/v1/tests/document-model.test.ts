@@ -30,6 +30,7 @@ describe("Billing Workspace v1", () => {
         separateApproverAndPayer: false,
         adminRoleChangesNeedAnotherAdmin: false,
         ownInvoiceNeedsAnotherReviewer: true,
+        ownInvoiceNeedsAnotherPayer: true,
         updatedAt: null,
         updatedBy: null,
       },

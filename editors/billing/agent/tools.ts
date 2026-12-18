@@ -54,6 +54,7 @@ const policies = z.strictObject({
   separateApproverAndPayer: z.boolean(),
   adminRoleChangesNeedAnotherAdmin: z.boolean(),
   ownInvoiceNeedsAnotherReviewer: z.boolean(),
+  ownInvoiceNeedsAnotherPayer: z.boolean(),
 });
 const nullable = z.string().nullable();
 const address = z.strictObject({

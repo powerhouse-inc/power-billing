@@ -190,13 +190,22 @@ export function deriveRoleViewModel(workspace: Workspace): RoleViewModel {
   };
 }
 
+/** The finance commands the server offers an owner only under ADR 0027. */
+const OWN_PAYMENT_ACTIONS: readonly SubmissionAction[] = [
+  "schedulePayment",
+  "recordPayment",
+  "reportPaymentIssue",
+];
+
 /**
  * Compute authorized actions for a submission, enforcing defense-in-depth
  * on top of the server's `submission.can` and `submission.problemActions` predictions:
- * - Nobody can schedule, record payment, report finance issue, pay again, or close payment on their own submission.
  * - Nobody can accept or reject their own submission, except an administrator who is a reviewer
- *   once the organization turned "Only another reviewer can review your invoice" off (ADR 0026):
- *   the server offers it in `can` then.
+ *   once the organization turned "Only another reviewer can review your invoice" off (ADR 0026).
+ * - Nobody can schedule, record payment, report finance issue, pay again, or close payment on their
+ *   own submission, except an administrator who is a payment operator once the organization turned
+ *   "Only another payment operator can pay your invoice" off (ADR 0027).
+ *   In both cases the server says so by offering the actions; nothing here reads the policies.
  * - Admin alone gets zero submission actions.
  * - The invoice owner (including former members and members who lost the contributor role, ADR 0008)
  *   can confirm receipt and report a payment problem once a payment is sent.
@@ -213,14 +222,25 @@ export function getSubmissionActions(
     submission.contributor.address.toLowerCase() === meAddress.toLowerCase();
   const isReviewer = meRoles.includes("reviewer");
   const isPayments = meRoles.includes("payments");
+  const isAdmin = meRoles.includes("admin");
   // ADR 0026: the server offers an administrator their own review only when
   // the organization allows it.
   const mayReviewOwn =
     isOwner &&
     isReviewer &&
-    meRoles.includes("admin") &&
+    isAdmin &&
     submission.status === "ISSUED" &&
     submission.can.includes("accept");
+  // ADR 0027: likewise their own payment. On the owner's invoice the server
+  // offers these only to an administrator it lets pay it.
+  const mayPayOwn =
+    isOwner &&
+    isPayments &&
+    isAdmin &&
+    (submission.can.some((action) => OWN_PAYMENT_ACTIONS.includes(action)) ||
+      (submission.problemActions ?? []).some(
+        (action) => action === "payAgain" || action === "closePayment",
+      ));
 
   const financeActions: readonly SubmissionAction[] = [
     "accept",
@@ -234,16 +254,15 @@ export function getSubmissionActions(
     isOwner &&
     ((isReviewer && submission.status === "ISSUED" && !mayReviewOwn) ||
       (isPayments &&
+        !mayPayOwn &&
         (isPaymentStage(submission.status) ||
           submission.status === "PAYMENTCLOSED")));
 
   const actions = submission.can.filter((action) => {
     if (financeActions.includes(action)) {
-      if (
-        isOwner &&
-        !(mayReviewOwn && (action === "accept" || action === "reject"))
-      )
-        return false;
+      const ownAllowed =
+        action === "accept" || action === "reject" ? mayReviewOwn : mayPayOwn;
+      if (isOwner && !ownAllowed) return false;
       if (action === "accept" || action === "reject") {
         return isReviewer && submission.status === "ISSUED";
       }
@@ -271,7 +290,7 @@ export function getSubmissionActions(
     if (action === "reportPaymentIssue") {
       return isOwner && submission.status === "PAYMENTSENT";
     }
-    if (isOwner || !isPayments) return false;
+    if ((isOwner && !mayPayOwn) || !isPayments) return false;
     if (action === "payAgain") {
       return (
         submission.status === "PAYMENTISSUE" ||

@@ -119,6 +119,7 @@ const policies = {
   separateApproverAndPayer: true,
   adminRoleChangesNeedAnotherAdmin: true,
   ownInvoiceNeedsAnotherReviewer: true,
+  ownInvoiceNeedsAnotherPayer: true,
 };
 const cases: [string, object, SubmissionDetail["status"]?, boolean?][] = [
   ["accept", {}, "ISSUED"],

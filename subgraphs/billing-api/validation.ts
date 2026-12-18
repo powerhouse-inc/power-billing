@@ -19,6 +19,7 @@ import {
   type ClosureReason,
 } from "../../billing/protocol.js";
 import { validateOrganizationBillingDetails } from "../../billing/organizationBillingDetails.js";
+import { OPTIONAL_POLICY_NAMES } from "../../document-models/billing-workspace/v1/modules/rules.js";
 import {
   HISTORY_LIMIT_DEFAULT,
   HISTORY_LIMIT_MAX,
@@ -556,13 +557,12 @@ function flag(value: unknown, field: string): boolean {
 }
 
 /**
- * Each policy true or false (07i); ADR 0026's may be left out by a client
- * older than it.
+ * Each policy true or false (07i); those of ADR 0026 and 0027 may be left
+ * out by a client older than them.
  */
 export function policies(value: unknown, field = "policies"): PoliciesInput {
   const input = record(value, field);
-  const own = input.ownInvoiceNeedsAnotherReviewer;
-  return {
+  const out: PoliciesInput = {
     separateApproverAndPayer: flag(
       input.separateApproverAndPayer,
       `${field}.separateApproverAndPayer`,
@@ -571,15 +571,14 @@ export function policies(value: unknown, field = "policies"): PoliciesInput {
       input.adminRoleChangesNeedAnotherAdmin,
       `${field}.adminRoleChangesNeedAnotherAdmin`,
     ),
-    ...(own === undefined || own === null
-      ? {}
-      : {
-          ownInvoiceNeedsAnotherReviewer: flag(
-            own,
-            `${field}.ownInvoiceNeedsAnotherReviewer`,
-          ),
-        }),
   };
+  for (const policy of OPTIONAL_POLICY_NAMES) {
+    const value = input[policy];
+    if (value !== undefined && value !== null) {
+      out[policy] = flag(value, `${field}.${policy}`);
+    }
+  }
+  return out;
 }
 
 function optionalRawString(

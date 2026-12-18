@@ -128,6 +128,7 @@ export const BillingApiPolicyName = ph.enum("BillingApiPolicyName", {
     "separateApproverAndPayer",
     "adminRoleChangesNeedAnotherAdmin",
     "ownInvoiceNeedsAnotherReviewer",
+    "ownInvoiceNeedsAnotherPayer",
   ],
 });
 
@@ -376,12 +377,15 @@ const policiesFields = {
   adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
   /** ADR 0026. */
   ownInvoiceNeedsAnotherReviewer: ph.Boolean({ required: true }),
+  /** ADR 0027. */
+  ownInvoiceNeedsAnotherPayer: ph.Boolean({ required: true }),
 };
 
-/** Inputs: a client older than ADR 0026 omits its policy. */
+/** Inputs: a client older than ADR 0026 or 0027 omits their policies. */
 const policiesInputFields = {
   ...policiesFields,
   ownInvoiceNeedsAnotherReviewer: ph.Boolean(),
+  ownInvoiceNeedsAnotherPayer: ph.Boolean(),
 };
 
 export const BillingApiPolicies = ph.object("BillingApiPolicies", {

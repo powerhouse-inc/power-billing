@@ -44,7 +44,8 @@ export const PAYMENT_QUEUE: readonly SubmissionStatus[] = [
  * `member` is null for a non-member, including a former member (ADR 0008),
  * who then sees only their own submissions. `separateApproverAndPayer` is the
  * workspace policy (ADR 0002), used only to predict actions.
- * `ownInvoiceNeedsAnotherReviewer` (ADR 0026) is on unless it is false.
+ * `ownInvoiceNeedsAnotherReviewer` (ADR 0026) and `ownInvoiceNeedsAnotherPayer`
+ * (ADR 0027) are on unless they are false.
  */
 export type Viewer = {
   address: string;
@@ -52,20 +53,26 @@ export type Viewer = {
   now: Date;
   separateApproverAndPayer?: boolean;
   ownInvoiceNeedsAnotherReviewer?: boolean;
+  ownInvoiceNeedsAnotherPayer?: boolean;
 };
 
 export const has = (viewer: Viewer, role: Role) =>
   viewer.member?.roles.includes(role) ?? false;
 
 /**
- * ADR 0026: an administrator who is a reviewer may accept or reject their
- * own invoice while the organization's "Only another reviewer can review
- * your invoice" is off. The workspace's BEGIN_TRANSITION stays the arbiter.
+ * May this viewer take `by`'s decisions on their own invoice? An
+ * administrator who holds the role, while the organization turned off "Only
+ * another reviewer can review your invoice" (ADR 0026) or "Only another
+ * payment operator can pay your invoice" (ADR 0027). The workspace's
+ * BEGIN_TRANSITION stays the arbiter.
  */
-export const mayReviewOwn = (viewer: Viewer) =>
-  viewer.ownInvoiceNeedsAnotherReviewer === false &&
-  has(viewer, "admin") &&
-  has(viewer, "reviewer");
+export function mayActOnOwn(viewer: Viewer, by: Role | "owner"): boolean {
+  const allowed =
+    by === "reviewer"
+      ? viewer.ownInvoiceNeedsAnotherReviewer === false
+      : by === "payments" && viewer.ownInvoiceNeedsAnotherPayer === false;
+  return allowed && has(viewer, "admin") && has(viewer, by as Role);
+}
 
 const own = (viewer: Viewer, s: SubmissionRecord) =>
   s.contributor.toLowerCase() === viewer.address;
@@ -227,17 +234,25 @@ export function actions(
   const out: SubmissionAction[] = [];
   if (!published(s) || s.replacedBy !== null || s.pending !== null) return out;
   if (
-    (!mine || mayReviewOwn(viewer)) &&
+    (!mine || mayActOnOwn(viewer, "reviewer")) &&
     has(viewer, "reviewer") &&
     s.status === "ISSUED"
   )
     out.push("accept", "reject");
-  if (!mine && has(viewer, "payments") && !approvedByViewer(viewer, s)) {
+  if (
+    (!mine || mayActOnOwn(viewer, "payments")) &&
+    has(viewer, "payments") &&
+    !approvedByViewer(viewer, s)
+  ) {
     const payAfter = s.payAfter ? Date.parse(s.payAfter) : 0;
     if (s.status === "ACCEPTED" && payAfter <= viewer.now.getTime())
       out.push("schedulePayment");
     if (s.status === "PAYMENTSCHEDULED") out.push("recordPayment");
-    if (s.status === "PAYMENTSCHEDULED" || s.status === "PAYMENTSENT")
+    // On a sent payment the owner reports it as the owner (problemActions).
+    if (
+      s.status === "PAYMENTSCHEDULED" ||
+      (s.status === "PAYMENTSENT" && !mine)
+    )
       out.push("reportPaymentIssue");
   }
   if (mine && s.status === "PAYMENTSENT") out.push("confirmReceipt");
@@ -253,9 +268,11 @@ export function problemActions(
   if (!published(s) || s.replacedBy !== null || s.pending !== null) return out;
   if (own(viewer, s)) {
     if (s.status === "PAYMENTSENT") out.push("reportPaymentIssue");
-    return whileFailed(viewer, s, out);
+    // ADR 0027: an administrator paying their own invoice also has finance's.
+    if (!mayActOnOwn(viewer, "payments")) return whileFailed(viewer, s, out);
   }
-  if (!has(viewer, "payments") || approvedByViewer(viewer, s)) return out;
+  if (!has(viewer, "payments") || approvedByViewer(viewer, s))
+    return whileFailed(viewer, s, out);
   if (s.status === "PAYMENTISSUE" || s.status === "PAYMENTCLOSED")
     out.push("payAgain");
   if (
@@ -501,21 +518,22 @@ export function workspaceView(
     // them here too.
     review: has(viewer, "reviewer")
       ? list(
-          (mayReviewOwn(viewer) ? records : others)
+          (mayActOnOwn(viewer, "reviewer") ? records : others)
             .filter((s) => s.status === "ISSUED")
             .sort(byKey((s) => s.chainStartedAt, 1)),
         )
       : [],
+    // ADR 0027: likewise an administrator who may pay their own invoices.
     payments: has(viewer, "payments")
       ? list(
-          others
+          (mayActOnOwn(viewer, "payments") ? records : others)
             .filter((s) => PAYMENT_QUEUE.includes(s.status))
             .sort(byKey((s) => s.submittedAt, 1)),
         )
       : [],
     closedPayments: has(viewer, "payments")
       ? list(
-          others
+          (mayActOnOwn(viewer, "payments") ? records : others)
             .filter((s) => s.status === "PAYMENTCLOSED")
             .sort(byKey((s) => s.submittedAt, 1)),
         )
@@ -545,6 +563,10 @@ export function workspaceView(
             ownInvoiceNeedsAnotherReviewer: policyOn(
               ws.policies,
               "ownInvoiceNeedsAnotherReviewer",
+            ),
+            ownInvoiceNeedsAnotherPayer: policyOn(
+              ws.policies,
+              "ownInvoiceNeedsAnotherPayer",
             ),
           }
         : null,
@@ -601,6 +623,8 @@ function policyRequestView(ws: WorkspaceState): PolicyRequest | null {
         request.turnOff.adminRoleChangesNeedAnotherAdmin,
       ownInvoiceNeedsAnotherReviewer:
         request.turnOff.ownInvoiceNeedsAnotherReviewer ?? false,
+      ownInvoiceNeedsAnotherPayer:
+        request.turnOff.ownInvoiceNeedsAnotherPayer ?? false,
     },
     requestedBy: request.requestedBy.toLowerCase(),
     requestedByName: requester?.name ?? FORMER_MEMBER_NAME,

@@ -34,7 +34,13 @@ export const POLICY_LIST: readonly PolicyMeta[] = [
     key: "ownInvoiceNeedsAnotherReviewer",
     label: "Only another reviewer can review your invoice",
     description:
-      "When off, an administrator who is also a reviewer can accept or reject their own invoice. Nobody can pay their own invoice either way.",
+      "When off, an administrator who is also a reviewer can accept or reject their own invoice.",
+  },
+  {
+    key: "ownInvoiceNeedsAnotherPayer",
+    label: "Only another payment operator can pay your invoice",
+    description:
+      "When off, an administrator who is also a payment operator can schedule, record and resolve payment of their own invoice.",
   },
 ] as const;
 
@@ -42,6 +48,7 @@ export const POLICY_META: Readonly<Record<PolicyName, PolicyMeta>> = {
   separateApproverAndPayer: POLICY_LIST[0],
   adminRoleChangesNeedAnotherAdmin: POLICY_LIST[1],
   ownInvoiceNeedsAnotherReviewer: POLICY_LIST[2],
+  ownInvoiceNeedsAnotherPayer: POLICY_LIST[3],
 };
 
 const ROLE_LABELS: Readonly<Record<Role, string>> = {
@@ -86,20 +93,11 @@ export function togglePolicyValue(
   policy: PolicyName,
   enabled: boolean,
 ): Policies {
-  return {
-    separateApproverAndPayer:
-      policy === "separateApproverAndPayer"
-        ? enabled
-        : current.separateApproverAndPayer,
-    adminRoleChangesNeedAnotherAdmin:
-      policy === "adminRoleChangesNeedAnotherAdmin"
-        ? enabled
-        : current.adminRoleChangesNeedAnotherAdmin,
-    ownInvoiceNeedsAnotherReviewer:
-      policy === "ownInvoiceNeedsAnotherReviewer"
-        ? enabled
-        : current.ownInvoiceNeedsAnotherReviewer,
-  };
+  const next = { ...current };
+  for (const { key } of POLICY_LIST) {
+    next[key] = key === policy ? enabled : current[key];
+  }
+  return next;
 }
 
 export function formatPolicyToggleNotice(
@@ -123,12 +121,9 @@ export function policyNamesFromTurnOff(turnOff: PolicyTurnOff): PolicyName[] {
  * Build a `PolicyTurnOff` payload targeting a single policy.
  */
 export function buildSinglePolicyTurnOff(policy: PolicyName): PolicyTurnOff {
-  return {
-    separateApproverAndPayer: policy === "separateApproverAndPayer",
-    adminRoleChangesNeedAnotherAdmin:
-      policy === "adminRoleChangesNeedAnotherAdmin",
-    ownInvoiceNeedsAnotherReviewer: policy === "ownInvoiceNeedsAnotherReviewer",
-  };
+  return Object.fromEntries(
+    POLICY_LIST.map(({ key }) => [key, key === policy]),
+  ) as PolicyTurnOff;
 }
 
 /**
