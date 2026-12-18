@@ -6,7 +6,7 @@
       "name": "billing",
       "dependencies": {
         "@powerhousedao/document-engineering": "1.40.5",
-        "@powerhousedao/invoice": "2.0.3",
+        "@powerhousedao/invoice": "2.0.4",
         "@react-pdf/renderer": "4.9.2",
         "countries-list": "3.4.1",
         "graphql-ws": "6.0.7",
@@ -964,7 +964,7 @@
 
     "@powerhousedao/host-core": ["@powerhousedao/host-core@6.3.0-dev.27", "", { "dependencies": { "@powerhousedao/shared": "6.3.0-dev.27", "zod": "^4.3.6" } }, "sha512-b8P4tr87FSKO6Duhpp29QH2MCyLr6gy0jcdBdrTGOQX0jkvLc9l4yDhAj6I0ogUUrvYB+ESAuRABp+IbJ7luGA=="],
 
-    "@powerhousedao/invoice": ["@powerhousedao/invoice@2.0.3", "https://registry.vetra.io/@powerhousedao/invoice/-/invoice-2.0.3.tgz", { "dependencies": { "@react-pdf/renderer": "^4.5.1", "@safe-global/api-kit": "^5.0.1", "@safe-global/protocol-kit": "^8.0.2", "@safe-global/types-kit": "^4.0.1", "dotenv": "^17.4.2", "ethers": "^6.17.0", "lucide-react": "^1.23.0", "tailwind-merge": "^3.6.0", "unpdf": "^1.6.2", "world-countries": "^5.1.0" }, "peerDependencies": { "@powerhousedao/connect-core": "6.3.0-dev.27", "@powerhousedao/reactor-api": "6.3.0-dev.27", "@powerhousedao/reactor-attachments": "6.3.0-dev.27", "@powerhousedao/reactor-browser": "6.3.0-dev.27", "@tanstack/react-router": "^1.170.41", "document-model": "6.3.0-dev.27", "graphql": "^16", "graphql-tag": "^2", "react": "^19", "react-dom": "^19", "zod": "^4" } }, "sha512-sJ2JH6rASwAiEm3tzT4qSqYNcQo2S/VMAHc3jN1lXnbbBtDF/bsj9SXEWTZVqXtiq/XDHtMAZLxYIgBUl8E2NA=="],
+    "@powerhousedao/invoice": ["@powerhousedao/invoice@2.0.4", "https://registry.vetra.io/@powerhousedao/invoice/-/invoice-2.0.4.tgz", { "dependencies": { "@react-pdf/renderer": "^4.5.1", "@safe-global/api-kit": "^5.0.1", "@safe-global/protocol-kit": "^8.0.2", "@safe-global/types-kit": "^4.0.1", "dotenv": "^17.4.2", "ethers": "^6.17.0", "lucide-react": "^1.23.0", "tailwind-merge": "^3.6.0", "unpdf": "^1.6.2", "world-countries": "^5.1.0" }, "peerDependencies": { "@powerhousedao/connect-core": "6.3.0-dev.27", "@powerhousedao/reactor-api": "6.3.0-dev.27", "@powerhousedao/reactor-attachments": "6.3.0-dev.27", "@powerhousedao/reactor-browser": "6.3.0-dev.27", "@tanstack/react-router": "^1.170.41", "document-model": "6.3.0-dev.27", "graphql": "^16", "graphql-tag": "^2", "react": "^19", "react-dom": "^19", "zod": "^4" } }, "sha512-aNYuy0k7f4n3z+ZKxp02Sl0x3vroU5G/Yni5o2Z25+5QWF1vWcTEDYSQEEJqC6yCisObheS/QxhCwoCwFDJ8mw=="],
 
     "@powerhousedao/opentelemetry-instrumentation-reactor": ["@powerhousedao/opentelemetry-instrumentation-reactor@6.3.0-dev.27", "", { "dependencies": { "@opentelemetry/api": "^1.9.0" }, "peerDependencies": { "@powerhousedao/reactor": "6.3.0-dev.27" } }, "sha512-/yBN7cUMe5KC7bysSGyMXI3HvACLl7vjKw33M/H3d6F6j6+a4JxJcSgsm5+mMUSl3K5oqtvAvB4AYfzzl8ylnQ=="],
 
