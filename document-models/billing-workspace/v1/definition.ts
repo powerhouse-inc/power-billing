@@ -104,6 +104,11 @@ export const Policies = ph.object("Policies", {
      * it with `policyOn`.
      */
     ownInvoiceNeedsAnotherReviewer: ph.Boolean(),
+    /**
+     * ADR 0027: only another payment operator may pay your invoice. Missing
+     * counts as on, as for ADR 0026.
+     */
+    ownInvoiceNeedsAnotherPayer: ph.Boolean(),
     updatedAt: ph.DateTime(),
     updatedBy: ph.EthereumAddress(),
   },
@@ -116,6 +121,8 @@ export const PolicyTurnOff = ph.object("PolicyTurnOff", {
     adminRoleChangesNeedAnotherAdmin: ph.Boolean({ required: true }),
     /** ADR 0026; absent in requests made before it. */
     ownInvoiceNeedsAnotherReviewer: ph.Boolean(),
+    /** ADR 0027; absent in requests made before it. */
+    ownInvoiceNeedsAnotherPayer: ph.Boolean(),
   },
 });
 
@@ -313,6 +320,7 @@ export const billingWorkspaceModel = defineDocumentModel({
           separateApproverAndPayer: false,
           adminRoleChangesNeedAnotherAdmin: false,
           ownInvoiceNeedsAnotherReviewer: true,
+          ownInvoiceNeedsAnotherPayer: true,
           updatedAt: null,
           updatedBy: null,
         },

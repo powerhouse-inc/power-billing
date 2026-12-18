@@ -398,11 +398,33 @@ describe("getSubmissionActions (no self-approval, no self-payment)", () => {
       ["contributor", "reviewer"],
       result([], [], true),
     ],
+    // ADR 0027: likewise paying their own invoice.
     [
-      "an owner who is an administrator still cannot schedule payment of their own invoice",
-      accepted,
+      "an owner who is an administrator and payment operator schedules or closes when the server offers it",
+      acceptedWithProblems,
+      ALICE,
+      ["admin", "contributor", "payments"],
+      result(["schedulePayment"], ["closePayment"]),
+    ],
+    [
+      "an owner who is an administrator and payment operator pays again or closes an issue when offered",
+      issue,
+      ALICE,
+      ["admin", "payments"],
+      result([], ["payAgain", "closePayment"]),
+    ],
+    [
+      "an owner who is an administrator and payment operator gets nothing while the server does not offer it",
+      sub("ACCEPTED", []),
       ALICE,
       ["admin", "contributor", "reviewer", "payments"],
+      result([], [], true),
+    ],
+    [
+      "an owner who is a payment operator but not an administrator gets nothing even if the server lists it",
+      accepted,
+      ALICE,
+      ["contributor", "payments"],
       result([], [], true),
     ],
     // Finance actions only for a non-owner with the matching role.

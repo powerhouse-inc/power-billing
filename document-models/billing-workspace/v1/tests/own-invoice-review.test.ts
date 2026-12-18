@@ -132,6 +132,7 @@ describe("Billing Workspace: own-invoice review policy (ADR 0026)", () => {
       separateApproverAndPayer: false,
       adminRoleChangesNeedAnotherAdmin: false,
       ownInvoiceNeedsAnotherReviewer: true,
+      ownInvoiceNeedsAnotherPayer: false,
     });
     expect(requested.state.global.policies.ownInvoiceNeedsAnotherReviewer).toBe(
       true,

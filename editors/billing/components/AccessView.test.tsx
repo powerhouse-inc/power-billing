@@ -35,6 +35,7 @@ function makePolicies(overrides?: Partial<Policies>): Policies {
     separateApproverAndPayer: false,
     adminRoleChangesNeedAnotherAdmin: false,
     ownInvoiceNeedsAnotherReviewer: true,
+    ownInvoiceNeedsAnotherPayer: true,
     ...overrides,
   };
 }
@@ -185,14 +186,18 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
     );
     expect(text).toContain("Only another admin can change your roles");
     expect(text).toContain("Only another reviewer can review your invoice");
+    expect(text).toContain(
+      "Only another payment operator can pay your invoice",
+    );
 
     const switches = mounted.container.findAll(
       (el) => el.getAttribute("role") === "switch",
     );
-    expect(switches).toHaveLength(3);
+    expect(switches).toHaveLength(4);
     expect(switches[0]?.getAttribute("aria-checked")).toBe("false");
     expect(switches[1]?.getAttribute("aria-checked")).toBe("false");
     expect(switches[2]?.getAttribute("aria-checked")).toBe("true");
+    expect(switches[3]?.getAttribute("aria-checked")).toBe("true");
 
     await act(async () => {
       switches[0]?.click();
@@ -203,6 +208,7 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
       ownInvoiceNeedsAnotherReviewer: true,
+      ownInvoiceNeedsAnotherPayer: true,
     });
 
     const status = mounted.container.findOne(
@@ -492,6 +498,7 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
         separateApproverAndPayer: true,
         adminRoleChangesNeedAnotherAdmin: false,
         ownInvoiceNeedsAnotherReviewer: true,
+        ownInvoiceNeedsAnotherPayer: true,
       },
       can: [],
     };

@@ -51,6 +51,7 @@ function makePolicies(overrides?: Partial<Policies>): Policies {
     separateApproverAndPayer: true,
     adminRoleChangesNeedAnotherAdmin: false,
     ownInvoiceNeedsAnotherReviewer: true,
+    ownInvoiceNeedsAnotherPayer: true,
     ...overrides,
   };
 }
@@ -62,6 +63,7 @@ function makePolicyRequest(overrides?: Partial<PolicyRequest>): PolicyRequest {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
       ownInvoiceNeedsAnotherReviewer: false,
+      ownInvoiceNeedsAnotherPayer: false,
     },
     requestedBy: ALICE,
     requestedByName: "Alice Admin",
@@ -159,7 +161,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
       }),
     );
 
-    expect(switches(mounted)).toHaveLength(3);
+    expect(switches(mounted)).toHaveLength(4);
     await act(async () => {
       switches(mounted)[1]?.click();
       await Promise.resolve();
@@ -169,6 +171,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
       separateApproverAndPayer: false,
       adminRoleChangesNeedAnotherAdmin: true,
       ownInvoiceNeedsAnotherReviewer: true,
+      ownInvoiceNeedsAnotherPayer: true,
     });
     expect(onRequestPolicyOff).not.toHaveBeenCalled();
     expect(onReloadWorkspace).toHaveBeenCalledTimes(1);
@@ -218,6 +221,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
       ownInvoiceNeedsAnotherReviewer: false,
+      ownInvoiceNeedsAnotherPayer: false,
     });
     expect(onReloadWorkspace).toHaveBeenCalledTimes(1);
     expect(dialog(mounted)).toBeNull();
@@ -421,6 +425,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
       SEPARATION,
       "Only another admin can change your roles",
       "Only another reviewer can review your invoice",
+      "Only another payment operator can pay your invoice",
     ]);
     expect(
       mounted.container.findOne(

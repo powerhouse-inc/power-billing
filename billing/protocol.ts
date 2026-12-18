@@ -168,6 +168,7 @@ const WORKSPACE_FRAGMENTS = /* GraphQL */ `
       separateApproverAndPayer
       adminRoleChangesNeedAnotherAdmin
       ownInvoiceNeedsAnotherReviewer
+      ownInvoiceNeedsAnotherPayer
     }
     policyRequest {
       id
@@ -175,6 +176,7 @@ const WORKSPACE_FRAGMENTS = /* GraphQL */ `
         separateApproverAndPayer
         adminRoleChangesNeedAnotherAdmin
         ownInvoiceNeedsAnotherReviewer
+        ownInvoiceNeedsAnotherPayer
       }
       requestedBy
       requestedByName
@@ -389,6 +391,7 @@ export const COMMAND_INPUT_SHAPES: Record<CommandType, InputShape> = {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: true,
       ownInvoiceNeedsAnotherReviewer: true,
+      ownInvoiceNeedsAnotherPayer: true,
     },
   },
   setBillingDetails: {
@@ -408,6 +411,7 @@ export const COMMAND_INPUT_SHAPES: Record<CommandType, InputShape> = {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: true,
       ownInvoiceNeedsAnotherReviewer: true,
+      ownInvoiceNeedsAnotherPayer: true,
     },
   },
   confirmPolicyOff: { requestId: true },
@@ -585,8 +589,8 @@ export type Workspace = {
 };
 
 /**
- * Added 2026-12-16 (07i; ADR 0002, 0003). Both start false; the third, added
- * by ADR 0026, starts on. The workspace records who changed them last and
+ * Added 2026-12-16 (07i; ADR 0002, 0003). Both start false; those added by
+ * ADR 0026 and 0027 start on. The workspace records who changed them last and
  * when; administrators read that in `directoryHistory`.
  */
 export type Policies = {
@@ -606,20 +610,32 @@ export type Policies = {
    * Added 2026-12-18 (ADR 0026), "Only another reviewer can review your
    * invoice". On unless an organization turned it off. When false, an
    * administrator who is also a reviewer can accept or reject their own
-   * invoice; nobody ever pays their own invoice.
+   * invoice.
    */
   ownInvoiceNeedsAnotherReviewer: boolean;
+  /**
+   * Added 2026-12-18 (ADR 0027), "Only another payment operator can pay your
+   * invoice". On unless an organization turned it off. When false, an
+   * administrator who is also a payment operator can schedule, record,
+   * report a problem with, pay again and close payment of their own invoice.
+   * `separateApproverAndPayer` still applies to an invoice they accepted.
+   */
+  ownInvoiceNeedsAnotherPayer: boolean;
 };
 
 export type PolicyName = keyof Policies;
 
+/** The policies a client older than ADR 0026 or 0027 does not know. */
+type NewerPolicy =
+  | "ownInvoiceNeedsAnotherReviewer"
+  | "ownInvoiceNeedsAnotherPayer";
+
 /**
- * `setPolicies` input. A client older than ADR 0026 omits
- * `ownInvoiceNeedsAnotherReviewer`, which leaves it as it is.
+ * `setPolicies` input. A client older than ADR 0026 or 0027 omits the
+ * policies it added, which leaves them as they are.
  */
-export type PoliciesInput = Omit<Policies, "ownInvoiceNeedsAnotherReviewer"> & {
-  ownInvoiceNeedsAnotherReviewer?: boolean;
-};
+export type PoliciesInput = Omit<Policies, NewerPolicy> &
+  Partial<Pick<Policies, NewerPolicy>>;
 
 /**
  * Added 2026-12-16 (ADR 0013): the policies a request turns off, true for
@@ -630,16 +646,16 @@ export type PolicyTurnOff = {
   adminRoleChangesNeedAnotherAdmin: boolean;
   /** Added 2026-12-18 (ADR 0026). */
   ownInvoiceNeedsAnotherReviewer: boolean;
+  /** Added 2026-12-18 (ADR 0027). */
+  ownInvoiceNeedsAnotherPayer: boolean;
 };
 
 /**
- * `requestPolicyOff` input. A client older than ADR 0026 omits
- * `ownInvoiceNeedsAnotherReviewer`, which is then not turned off.
+ * `requestPolicyOff` input. A client older than ADR 0026 or 0027 omits the
+ * policies it added, which are then not turned off.
  */
-export type PolicyTurnOffInput = Omit<
-  PolicyTurnOff,
-  "ownInvoiceNeedsAnotherReviewer"
-> & { ownInvoiceNeedsAnotherReviewer?: boolean };
+export type PolicyTurnOffInput = Omit<PolicyTurnOff, NewerPolicy> &
+  Partial<Pick<PolicyTurnOff, NewerPolicy>>;
 
 /**
  * Added 2026-12-16 (ADR 0013): an administrator's request to turn policies
@@ -1088,8 +1104,14 @@ export type Command =
    * ISSUED. Reason 1–1000 characters.
    */
   | { type: "reject"; submissionId: string; reason: string; final: boolean }
+  /*
+   * ADR 0027: the payment commands that follow say "not the owner". An owner who is
+   * an administrator and a payment operator takes them on their own invoice
+   * once `ownInvoiceNeedsAnotherPayer` is off; `separateApproverAndPayer`
+   * still applies.
+   */
   /**
-   * Payment operator, not the owner, status ACCEPTED, payAfter reached.
+   * Payment operator, not the owner (but see ADR 0027), status ACCEPTED, payAfter reached.
    * Records an externally arranged payment; moves no money.
    */
   | {
@@ -1099,7 +1121,7 @@ export type Command =
       paymentDate?: string | null;
     }
   /**
-   * Payment operator, not the owner, status PAYMENTSCHEDULED. External transfer
+   * Payment operator, not the owner (but see ADR 0027), status PAYMENTSCHEDULED. External transfer
    * reference. The stored payment date is the server's time; `timestamp` is
    * kept in the history as the payer's claimed transfer time.
    */
@@ -1111,7 +1133,7 @@ export type Command =
       timestamp?: string | null;
     }
   /**
-   * Payment operator, not the owner, status PAYMENTSCHEDULED or PAYMENTSENT;
+   * Payment operator, not the owner (but see ADR 0027), status PAYMENTSCHEDULED or PAYMENTSENT;
    * or (added 2026-12-15, ADR 0004/0008) the owner, status PAYMENTSENT.
    */
   | {
@@ -1132,13 +1154,13 @@ export type Command =
       amount: number;
     }
   /**
-   * Added 2026-12-15 (ADR 0004). Payment operator, not the owner, status
+   * Added 2026-12-15 (ADR 0004). Payment operator, not the owner (but see ADR 0027), status
    * PAYMENTISSUE or PAYMENTCLOSED: back to ACCEPTED so the payment can be
    * scheduled again.
    */
   | { type: "payAgain"; submissionId: string }
   /**
-   * Added 2026-12-15 (ADR 0004). Payment operator, not the owner, status
+   * Added 2026-12-15 (ADR 0004). Payment operator, not the owner (but see ADR 0027), status
    * ACCEPTED, PAYMENTSCHEDULED or PAYMENTISSUE: closes the payment with a
    * reason. `payAgain` reopens it.
    */

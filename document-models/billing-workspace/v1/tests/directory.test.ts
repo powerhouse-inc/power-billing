@@ -308,6 +308,7 @@ describe("Billing Workspace directory: SET_POLICIES", () => {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: true,
       ownInvoiceNeedsAnotherReviewer: true,
+      ownInvoiceNeedsAnotherPayer: true,
       updatedAt: at(2),
       updatedBy: ADMIN,
     });
@@ -464,6 +465,7 @@ describe("Billing Workspace directory: turning a policy off (ADR 0013)", () => {
         separateApproverAndPayer: false,
         adminRoleChangesNeedAnotherAdmin: true,
         ownInvoiceNeedsAnotherReviewer: false,
+        ownInvoiceNeedsAnotherPayer: false,
       },
       requestedBy: ADMIN,
       requestedAt: at(5),
@@ -486,6 +488,7 @@ describe("Billing Workspace directory: turning a policy off (ADR 0013)", () => {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
       ownInvoiceNeedsAnotherReviewer: true,
+      ownInvoiceNeedsAnotherPayer: true,
       updatedAt: at(6),
       updatedBy: ADMIN2,
     });

@@ -671,6 +671,7 @@ describe("Billing Drive App Editor", () => {
         separateApproverAndPayer: true,
         adminRoleChangesNeedAnotherAdmin: false,
         ownInvoiceNeedsAnotherReviewer: true,
+        ownInvoiceNeedsAnotherPayer: true,
       },
       can: [
         "saveDirectory",

@@ -83,7 +83,7 @@ import {
   detail,
   evidenceOf,
   has,
-  mayReviewOwn,
+  mayActOnOwn,
   readablePrevious,
   workspaceView,
   type DetailSources,
@@ -976,6 +976,9 @@ export function createBillingApi(
       ownInvoiceNeedsAnotherReviewer: live
         ? policyOn(live.policies, "ownInvoiceNeedsAnotherReviewer")
         : true,
+      ownInvoiceNeedsAnotherPayer: live
+        ? policyOn(live.policies, "ownInvoiceNeedsAnotherPayer")
+        : true,
     };
   }
 
@@ -1032,6 +1035,8 @@ export function createBillingApi(
               command.turnOff.adminRoleChangesNeedAnotherAdmin,
             ownInvoiceNeedsAnotherReviewer:
               command.turnOff.ownInvoiceNeedsAnotherReviewer ?? false,
+            ownInvoiceNeedsAnotherPayer:
+              command.turnOff.ownInvoiceNeedsAnotherPayer ?? false,
             actor,
             at,
           }),
@@ -1526,12 +1531,18 @@ export function createBillingApi(
       separateApproverAndPayer: command.policies.separateApproverAndPayer,
       adminRoleChangesNeedAnotherAdmin:
         command.policies.adminRoleChangesNeedAnotherAdmin,
-      // Left out by a client older than ADR 0026: stays as it is.
+      // Left out by a client older than ADR 0026 or 0027: stays as it is.
       ...(command.policies.ownInvoiceNeedsAnotherReviewer === undefined
         ? {}
         : {
             ownInvoiceNeedsAnotherReviewer:
               command.policies.ownInvoiceNeedsAnotherReviewer,
+          }),
+      ...(command.policies.ownInvoiceNeedsAnotherPayer === undefined
+        ? {}
+        : {
+            ownInvoiceNeedsAnotherPayer:
+              command.policies.ownInvoiceNeedsAnotherPayer,
           }),
       actor: caller.address,
       at: now().toISOString(),
@@ -2126,18 +2137,20 @@ export function createBillingApi(
     }
     const documentId = found.documentId;
     const own = found.contributor.toLowerCase() === caller.address;
-    const action = step.action(own);
+    // ADR 0027: an administrator paying their own invoice reports a problem
+    // with a scheduled payment as finance does; the owner's report needs a
+    // sent one.
+    const action = step.action(
+      own &&
+        !(mayActOnOwn(viewer, "payments") && found.status !== "PAYMENTSENT"),
+    );
     const rule = TRANSITIONS[action];
     if (rule.by === "owner" ? !own : !has(viewer, rule.by)) {
       fail("FORBIDDEN", "Your role does not allow this.");
     }
-    // ADR 0026: an administrator may review their own invoice once the
-    // organization allows it; nobody pays their own.
-    if (
-      rule.by !== "owner" &&
-      own &&
-      !(rule.by === "reviewer" && mayReviewOwn(viewer))
-    ) {
+    // ADR 0026, 0027: an administrator may review or pay their own invoice
+    // once the organization allows it.
+    if (rule.by !== "owner" && own && !mayActOnOwn(viewer, rule.by)) {
       fail("SELF_ACTION", "Nobody can approve or pay their own invoice.");
     }
     // ADR 0002, from this record's ACCEPTED events: refused before the

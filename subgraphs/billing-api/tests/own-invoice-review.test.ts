@@ -167,6 +167,7 @@ describe("billing API: own-invoice review (ADR 0026)", () => {
       separateApproverAndPayer: true,
       adminRoleChangesNeedAnotherAdmin: false,
       ownInvoiceNeedsAnotherReviewer: false,
+      ownInvoiceNeedsAnotherPayer: true,
     });
   });
 });

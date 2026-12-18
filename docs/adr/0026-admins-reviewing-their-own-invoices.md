@@ -1,6 +1,6 @@
 # 0026. Administrators reviewing their own invoices is an organization setting
 
-Status: accepted
+Status: accepted; amended by [0027](0027-admins-paying-their-own-invoices.md)
 Date: 2026-12-18
 Amends: [0013](0013-turning-a-policy-off-needs-a-second-admin.md)
 
