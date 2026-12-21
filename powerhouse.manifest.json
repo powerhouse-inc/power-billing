@@ -48,27 +48,27 @@
     {
       "name": "BILLING_SIGNER_PRIVATE_KEY",
       "type": "secret",
-      "required": true,
-      "description": "The billing key: a P-256 private key that billing-api uses to sign each organization's setup, retirement and re-anchoring (ADR 0011, ADR 0019). BillingIndex trusts only workspaces signed by it, so without it no organization can be set up and existing ones answer UNAVAILABLE. Must differ from the Switchboard host key. Generate with `node scripts/billing-signer-key.mjs` and back up the key and its did. Never commit or log it."
+      "description": "The billing key: a P-256 private key that billing-api uses to sign each organization's setup, retirement and re-anchoring (ADR 0011, ADR 0019). BillingIndex trusts only workspaces signed by it, so without it no organization can be set up and existing ones answer UNAVAILABLE. Must differ from the Switchboard host key. Generate with `node scripts/billing-signer-key.mjs` and back up the key and its did. Never commit or log it.",
+      "required": true
     },
     {
       "name": "BILLING_SIGNER_PREVIOUS_DIDS",
       "type": "var",
-      "required": false,
-      "description": "Only after rotating the billing key: comma-separated earlier keys as `did@<cutoff>`, where the cutoff is the reactor's last operation ordinal signed by that key. Each listed key counts only for what it anchored at or before its cutoff. Public dids only; private keys never go here (BILLING-OPERATOR.md, \"Rotate the billing key\")."
+      "description": "Only after rotating the billing key: comma-separated earlier keys as `did@<cutoff>`, where the cutoff is the reactor's last operation ordinal signed by that key. Each listed key counts only for what it anchored at or before its cutoff. Public dids only; private keys never go here (BILLING-OPERATOR.md, \"Rotate the billing key\").",
+      "required": false
     },
     {
       "name": "BILLING_SIGNER_REINSTATE",
       "type": "var",
-      "required": false,
-      "description": "Only to make a rotated-out billing key current again: `did@<from>` (ADR 0019). Leave unset otherwise."
+      "description": "Only to make a rotated-out billing key current again: `did@<from>` (ADR 0019). Leave unset otherwise.",
+      "required": false
     },
     {
       "name": "BILLING_READER_SWEEP_MS",
       "type": "var",
+      "description": "How often, in milliseconds, the background sweep repairs member read grants and stalled invoice steps. Default 300000 (5 minutes).",
       "required": false,
-      "default": "300000",
-      "description": "How often, in milliseconds, the background sweep repairs member read grants and stalled invoice steps. Default 300000 (5 minutes)."
+      "default": "300000"
     }
   ]
 }

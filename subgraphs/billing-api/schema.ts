@@ -10,11 +10,11 @@
  */
 import {
   ph,
-  type InputOf,
+  type AnyTypeDescriptor,
+  type EnumDescriptor,
   type ObjectDescriptor,
   type ReferenceDescriptor,
   type ScalarDescriptor,
-  type SourceOf,
 } from "document-model";
 import type { DirectoryChange } from "../../billing/protocol.js";
 
@@ -473,7 +473,11 @@ export const BillingApiOrganizationBillingDetailsInput = ph.input(
 function changeKind<const K extends DirectoryChange["kind"]>(_kind: K) {
   return ph.ref(BillingApiDirectoryChangeKind, {
     required: true,
-  }) as unknown as ReferenceDescriptor<K, K, K, true, false>;
+  }) as unknown as ReferenceDescriptor<
+    EnumDescriptor<readonly [K]>,
+    true,
+    false
+  >;
 }
 
 const policyNames = () =>
@@ -882,21 +886,12 @@ export const BillingApiWorkspace = ph.object("BillingApiWorkspace", {
   },
 });
 
-/** What a descriptor serves (document-model declares `OutputOf` but does not export it). */
-type OutputOf<T> = T extends { readonly __types?: { readonly output: infer O } }
-  ? O
-  : never;
-
 /** `ph.ref(T, { required: R })`, spelled out. */
-type Ref<T, R extends boolean> = R extends true
-  ? ReferenceDescriptor<InputOf<T>, OutputOf<T>, SourceOf<T>, true, false>
-  : ReferenceDescriptor<
-      InputOf<T> | null | undefined,
-      OutputOf<T> | null | undefined,
-      SourceOf<T> | null | undefined,
-      false,
-      false
-    >;
+type Ref<T extends AnyTypeDescriptor, R extends boolean> = ReferenceDescriptor<
+  T,
+  R,
+  false
+>;
 
 /**
  * Named, because the inferred type of this object, which reaches every other
