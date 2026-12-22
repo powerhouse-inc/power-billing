@@ -49,6 +49,7 @@ import { editorConfig } from "./config.js";
 import { useBillingDriveIcon } from "./hooks/useBillingDriveIcon.js";
 import { useBillingWorkspace } from "./hooks/useBillingWorkspace.js";
 import { useSyncIndicator } from "./hooks/useSyncIndicator.js";
+import { BILLING_DRIVE_ICON } from "./lib/billing-icon.js";
 import { BillingCommandError } from "./lib/billingClient.js";
 import {
   DEFAULT_PAYMENTS_TAB,
@@ -60,6 +61,7 @@ import {
 } from "./lib/billingRoute.js";
 import type { BillingRoute, BillingRouteItem } from "./lib/billingRoute.js";
 import { computeSubmissionKey } from "./lib/draftLinks.js";
+import { startDriveAppInstall } from "./lib/drive-app-install.js";
 import {
   hasPendingPolicyRequestForAdmin,
   resolveDraftHeaderTitle,
@@ -1337,10 +1339,18 @@ function AuthenticatedBillingApp({
   );
 }
 
+/** Billing's own icon: a synced drive may have none (useBillingDriveIcon). */
+const BILLING_INSTALL = {
+  appId: "billing",
+  details: { icon: () => Promise.resolve(BILLING_DRIVE_ICON) },
+};
+
 /** Editor component for the Billing Drive App */
 export default function Editor(props: EditorProps) {
   useSetPHAppConfig(editorConfig);
   useBillingDriveIcon(props.document);
+  // The browser installs this app under its own name and icon, not as Connect.
+  useEffect(() => startDriveAppInstall(BILLING_INSTALL), []);
   const auth = useRenownAuthAsync();
   const driveId = props.document?.header.id ?? "";
 

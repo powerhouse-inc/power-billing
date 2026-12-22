@@ -135,6 +135,11 @@ vi.mock("@powerhousedao/reactor-browser", () => ({
   DriveCollectionId: { forDrive: (id: string) => id },
 }));
 
+// It follows Connect's store, which the mock above leaves out; it has its own tests.
+vi.mock("./lib/drive-app-install.js", () => ({
+  startDriveAppInstall: () => {},
+}));
+
 vi.mock("./hooks/useBillingWorkspace.js", () => ({
   useBillingWorkspace: () => ({
     workspace: mockWorkspace(),
