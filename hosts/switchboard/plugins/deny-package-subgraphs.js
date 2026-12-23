@@ -2,7 +2,7 @@
 // Billing keeps the imported @powerhousedao/invoice package for its document
 // model (powerhouse/invoice v1 + v2, with the upgrade) and its editor, but it
 // must NOT serve that package's stock `invoice-addon` subgraph. That subgraph
-// exposes three mutations with no caller or document check:
+// exposes three mutations that don't check the invoice or Billing's roles:
 //
 //   Invoice_uploadInvoicePdfChunk         PDF chunks -> external AI extraction
 //   Invoice_createRequestFinancePayment   Request Finance (provider API key)

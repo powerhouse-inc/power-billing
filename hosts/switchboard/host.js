@@ -30,8 +30,9 @@ export default {
       { module: "@powerhousedao/switchboard/plugins/mcp", verbs: ["dev"] },
       "@powerhousedao/switchboard/plugins/attachments",
       // Billing: never serve the stock invoice-addon subgraph of the imported
-      // @powerhousedao/invoice package (unguarded PDF upload, Request Finance
-      // and Safe payment mutations). Fails the start if it stays registered.
+      // @powerhousedao/invoice package (PDF upload, Request Finance and Safe
+      // payment mutations, which don't check the invoice or Billing's roles).
+      // Fails the start if it stays registered.
       "./hosts/switchboard/plugins/deny-package-subgraphs.js",
     ],
   },

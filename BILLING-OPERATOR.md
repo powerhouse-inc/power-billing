@@ -771,7 +771,7 @@ This selects `ADMIN_ONLY`. The personal host needs persistent storage, the `powe
 
 ## Keep the stock invoice add-on disabled
 
-`@powerhousedao/invoice` ships an `invoice-addon` subgraph with three unguarded mutations (`Invoice_uploadInvoicePdfChunk`, `Invoice_createRequestFinancePayment`, and `Invoice_processGnosisPayment`). Billing re-exports only the `powerhouse/invoice` model in `document-models/invoice/index.ts` and sets `"packages": []` in `powerhouse.config.json`. As a defence-in-depth guard, `hosts/switchboard/host.js` loads `./hosts/switchboard/plugins/deny-package-subgraphs.js`, which:
+`@powerhousedao/invoice` ships an `invoice-addon` subgraph with three mutations (`Invoice_uploadInvoicePdfChunk`, `Invoice_createRequestFinancePayment`, and `Invoice_processGnosisPayment`). Since `2.0.10` they check the caller, but not the invoice or Billing's roles, so Billing still keeps them off. Billing re-exports only the `powerhouse/invoice` model in `document-models/invoice/index.ts` and sets `"packages": []` in `powerhouse.config.json`. As a defence-in-depth guard, `hosts/switchboard/host.js` loads `./hosts/switchboard/plugins/deny-package-subgraphs.js`, which:
 
 - unregisters every subgraph of `@powerhousedao/invoice` and any subgraph named `invoice-addon` at `onSubgraphsRegistering`, before the router publishes, and filters them out of later package reloads.
 - fails startup if a denied subgraph stays registered or if the `GraphQLManager` methods it relies on are missing.
