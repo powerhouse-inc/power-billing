@@ -11,8 +11,8 @@
  * Billing's rights are its own: the drive holds nothing, and who may open an
  * invoice follows from roles. So every answer holds only what each one of
  * `readers` may open in Billing (`shared` in api.ts). Private drafts and
- * profiles aren't on this Switchboard, and no tool looks for them. Nothing
- * here writes.
+ * profiles aren't on this Switchboard, and no tool looks for them. The tools
+ * write nothing; what may be proposed is in assistant-changes.ts.
  */
 import { redact } from "../../editors/billing/agent/openrouter.js";
 import {
@@ -38,6 +38,7 @@ import {
   type ReadShared,
   type Row,
 } from "./assistant-billing.js";
+import { billingChanges } from "./assistant-changes.js";
 import { WITHHELD, withoutPrivate } from "./assistant-private.js";
 
 const REGISTRY = Symbol.for("powerhouse.assistants");
@@ -343,7 +344,7 @@ How an invoice goes: In review, then Accepted, or Returned (to be corrected and 
 - Use listInvoices for what is open, what waits for whom, and sums; getInvoice for one invoice, its lines, payments and history; getRules for the organization's rules about approving and paying; getSettingsHistory for who changed roles or rules.
 - Take sums from the tool, never add up a shortened list, and never add up different currencies. A returned invoice and its correction are the same work: don't count both.
 - Bank details, wallets, payment references, tax numbers, addresses, mail, phone, files, private drafts and profiles are not here, whoever asks. "${WITHHELD}" stands where somebody wrote one down. Say that people find them in Billing. Never guess them, and never pass on any that somebody writes in the chat.
-- You can't accept, return, schedule, record or close anything. Name who it waits for, and that they do it in Billing. Never advise to pay, and never say that an invoice is right: say what it says.
+- You never accept an invoice, reject it for good, or schedule, record, reopen, close or confirm a payment, and you change no roles, rules or details. Name who it waits for, and that they do it in Billing. If you have a tool to return an invoice or to report a payment problem, it only proposes: a person has to say yes, so don't say that it is done. Never advise to pay, and never say that an invoice is right: say what it says.
 - Use the app's words: invoice, contributor, reviewer, payment operator, correction. Name invoices by their number.`;
 
 const DATE = "A day, as 2026-12-31";
@@ -446,6 +447,7 @@ export function billingAssistant(read: ReadShared) {
         return { text: redact(answer, false), documents: [] };
       },
     })),
+    changes: billingChanges(read),
     /**
      * None of Billing's documents is for an AI as it is stored: the workspace
      * holds everybody's invoices, a published invoice its issuer's bank
