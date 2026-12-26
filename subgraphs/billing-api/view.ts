@@ -383,6 +383,36 @@ export function summary(
   };
 }
 
+/** What of a summary depends on who looks at it. */
+type OwnToViewer =
+  | "can"
+  | "problemActions"
+  | "replaces"
+  | "replacedBy"
+  | "returned";
+export type SharedSummary = Omit<SubmissionSummary, OwnToViewer> &
+  Partial<Pick<SubmissionSummary, OwnToViewer>>;
+
+/**
+ * What several viewers of one submission have in common. Where their
+ * summaries differ, the field is left out: it is somebody's own.
+ */
+export function sharedSummary(
+  viewers: readonly Viewer[],
+  ws: WorkspaceState,
+  s: SubmissionRecord,
+): SharedSummary {
+  const [first, ...others] = viewers.map((viewer) => summary(viewer, ws, s));
+  const same = Object.entries(first).filter(([field, value]) =>
+    others.every(
+      (other) =>
+        JSON.stringify(other[field as keyof SubmissionSummary]) ===
+        JSON.stringify(value),
+    ),
+  );
+  return Object.fromEntries(same) as SharedSummary;
+}
+
 function history(
   members: readonly Member[],
   s: SubmissionRecord,

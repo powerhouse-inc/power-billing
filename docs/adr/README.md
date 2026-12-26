@@ -29,3 +29,4 @@ Numbered decisions for Billing. Each record says what was decided, why, and what
 - [0025. The Billing agent uses the signed-in person’s tools](0025-billing-agent.md)
 - [0026. Administrators reviewing their own invoices is an organization setting](0026-admins-reviewing-their-own-invoices.md)
 - [0027. Administrators paying their own invoices is an organization setting](0027-admins-paying-their-own-invoices.md)
+- [0028. Bots of other apps read what all their readers may open](0028-bots-of-other-apps.md)

@@ -29,6 +29,7 @@ import type {
   Workspace,
 } from "../../billing/protocol.js";
 import { createBillingApi, type BillingHost } from "./api.js";
+import { offerAssistant } from "./assistant.js";
 import {
   createSwitchboardDocuments,
   type BillingRequest,
@@ -169,6 +170,9 @@ export class BillingApiSubgraph
    */
   override async onSetup(): Promise<void> {
     await super.onSetup();
+    offerAssistant((driveId, readers) =>
+      this.billing().shared(driveId, readers),
+    );
     this.#subscribeReactorChanges();
     this.#runSweep();
     const every =

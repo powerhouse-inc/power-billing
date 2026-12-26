@@ -11,6 +11,7 @@ import {
   type Command,
   type CommandOutput,
   type Directory,
+  type DirectoryHistoryEntry,
   type Evidence,
   type Member,
   type Role,
@@ -85,8 +86,10 @@ import {
   has,
   mayActOnOwn,
   readablePrevious,
+  sharedSummary,
   workspaceView,
   type DetailSources,
+  type SharedSummary,
   type SubmissionRecord,
   type Viewer,
 } from "./view.js";
@@ -518,6 +521,27 @@ type Caller = {
   hostAdmin: boolean;
   canWrite: boolean;
   restricted?: boolean;
+};
+
+type SharedDetail = SharedSummary &
+  Pick<
+    SubmissionDetail,
+    "invoice" | "evidence" | "payments" | "history" | "changes"
+  >;
+
+/** Billing as several people have it in common (`shared`). */
+export type SharedBilling = {
+  organization: string;
+  submissions: SharedSummary[];
+  /** One of `submissions` as it opens for all of them; null for any other. */
+  detail(id: string): Promise<SharedDetail | null>;
+  /** Null unless all of them are members. */
+  rules: Pick<Workspace, "policies" | "policyRequest"> | null;
+  /** Null unless all of them are administrators, as is the next one. */
+  members: readonly Member[] | null;
+  settingsHistory:
+    | ((limit: number) => Promise<readonly DirectoryHistoryEntry[]>)
+    | null;
 };
 
 /** A write-through entry; `graceUntil` is 0 once the index has listed it. */
@@ -994,6 +1018,79 @@ export function createBillingApi(
       viewerOf(caller, ws),
       caller.hostAdmin,
     );
+  }
+
+  /**
+   * Billing as every one of `readers` sees it, for an answer that all of them
+   * read (assistant.ts). Each is held to the rules of `workspace` and
+   * `getSubmission` by themselves; what they have in common is left. Null
+   * while Billing isn't in use. It reads as the host and writes nothing:
+   * the caller has checked who may ask.
+   */
+  async function shared(
+    driveId: string,
+    readers: readonly string[],
+  ): Promise<SharedBilling | null> {
+    // Everything would be open to all of nobody.
+    if (readers.length === 0) throw new Error("Nobody to read Billing for");
+    const request: BillingRequest = {};
+    const callers = await Promise.all(
+      readers.map(async (reader): Promise<Caller> => ({
+        address: reader.toLowerCase(),
+        driveId,
+        hostAdmin: false,
+        canWrite: false,
+        // As `authorize` admits them.
+        restricted: !(await documents.canReadDrive(driveId, reader)),
+      })),
+    );
+    const state = (await loadWorkspace(callers[0], request))?.state;
+    if (!state?.organization?.active) return null;
+    const viewers = callers.map((caller) => viewerOf(caller, state));
+    const { submissions } = state;
+    const open = submissions.filter((s) =>
+      viewers.every((viewer) => canView(viewer, submissions, s)),
+    );
+    const { policies, policyRequest } = workspaceView(
+      driveId,
+      state,
+      viewers[0],
+      false,
+    );
+    const isForAdmins = viewers.every((viewer) => has(viewer, "admin"));
+    return {
+      organization: state.organization.name,
+      submissions: open.map((s) => sharedSummary(viewers, state, s)),
+      async detail(id) {
+        const record = findRecord(open, id);
+        if (!record) return null;
+        // What changed is for those who may open the version before.
+        const least =
+          viewers.find(
+            (viewer) => !readablePrevious(viewer, submissions, record),
+          ) ?? viewers[0];
+        const { status, invoice, evidence, payments, history, changes } =
+          await detailOf(least, state, record, request);
+        return {
+          ...sharedSummary(viewers, state, record),
+          ...{ status, invoice, evidence, payments, history, changes },
+        };
+      },
+      rules: viewers.every(({ member }) => member !== null)
+        ? { policies, policyRequest }
+        : null,
+      members: isForAdmins ? state.members : null,
+      settingsHistory: isForAdmins
+        ? async (limit) => {
+            const { directoryHistory } = await history(
+              callers[0],
+              { type: "directoryHistory", limit },
+              request,
+            );
+            return directoryHistory?.entries ?? [];
+          }
+        : null,
+    };
   }
 
   /** Commands a former member may still run on their own submissions (ADR 0008). */
@@ -3866,6 +3963,7 @@ export function createBillingApi(
           },
         });
       }, options.onUnexpected),
+    shared,
     notifyWorkspaceDocument: live.notifyWorkspaceDocument,
     notifyLedgerDocument: live.notifyLedgerDocument,
     hasTrackedLedgers: live.hasTrackedLedgers,

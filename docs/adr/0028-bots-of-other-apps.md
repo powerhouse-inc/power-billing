@@ -1,0 +1,22 @@
+# 0028. Bots of other apps read what all their readers may open
+
+Status: accepted
+Date: 2026-12-26
+
+## Context
+
+An app on the same Switchboard, such as Power Chat, can have AI members that read other apps. Billing's drive holds no documents, so the Switchboard's rights say nothing about who may open an invoice: roles do (ADR 0006-0008, 0017). A bot's answer is often read by several people, and what the bot reads goes to an AI company.
+
+## Decision
+
+- `billing-api` leaves an offer in a registry in the process (`assistant.ts`): a guide and four read tools. Nothing new is served over GraphQL.
+- An answer holds only the invoices that every reader, and the bot's owner, may open in Billing right now. `shared` in `api.ts` makes each reader the viewer that `authorize` would make them and asks `canView`. Where two of them would see something different on an invoice, it is left out.
+- Policies are told to members only. Roles and the directory history are told only when all readers are administrators. What somebody may do on an invoice shows their roles, so it is told only when they are the only reader.
+- Bank details, wallets, payment references, tax numbers, addresses, mail, phone and files are never told, not even to people who see them in Billing. The tools name the fields they give out one by one, and `assistant-private.ts` takes such details out of free text. That can't recognise everything that people write.
+- Private drafts and the contributor profile stay out everywhere. They are on the person's device or on their personal Switchboard, so this server can neither read them nor decide who may.
+- `clean` lets none of Billing's documents through as they are stored.
+
+## Consequences
+
+- In a channel with contributors, a bot often finds little or nothing. It says that there can be more, always in the same words, so the sentence gives nothing away.
+- The host operator reads every document on the Switchboard, but sees no invoice through a bot, as in the app.
