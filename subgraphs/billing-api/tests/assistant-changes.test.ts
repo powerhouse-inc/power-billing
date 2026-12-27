@@ -102,6 +102,8 @@ describe("what a bot may propose to change in Billing", () => {
     const plan = await rex.plan("returnInvoice", REASON);
     expect(plan).toMatchObject({
       title: "Return invoice A-1 for correction",
+      // Power Chat refuses a plan that names nothing it touches.
+      touches: [DRIVE],
       lines: expect.arrayContaining([
         { label: "State", before: "In review", after: "Returned" },
         { label: "Reason", after: REASON.text },
