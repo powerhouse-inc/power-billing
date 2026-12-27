@@ -6,6 +6,7 @@ import {
   invoicePdfFileName,
   isFiatCurrency,
 } from "../lib/invoicePdf.js";
+import { lendActQueue } from "../lib/reactForPdf.js";
 import { Button } from "./Primitives.js";
 
 /**
@@ -27,6 +28,7 @@ export function ExportPdfButton({ invoice }: { invoice: InvoiceState }) {
         import("@react-pdf/renderer"),
         import("./InvoicePdfDocument.js"),
       ]);
+      lendActQueue();
       const blob = await pdf(
         invoicePdfDocument(invoice, isFiatCurrency(invoice.currency)),
       ).toBlob();
