@@ -274,10 +274,25 @@ export class HistoryLookupBlockedError extends Error {
 }
 
 /**
- * The design system's revision history looks up each signer's ENS name and
- * avatar on this host. That would tell a third party whose draft is open.
+ * The design system's revision history looks up each signer's name and avatar:
+ * on this ENS host, and from Connect 6.3.15 on with a Renown profile request.
+ * Either would tell a server outside this device whose draft is open.
  */
 const ENS_LOOKUP_HOST = "api.ensdata.net";
+
+/**
+ * Where a Renown answers for a profile, below its base URL. Matched on any
+ * host, because each Connect chooses the Renown it signs in with.
+ */
+const RENOWN_PROFILE_PATH = "/api/profile";
+
+/** Whether a request asks who a signer is. */
+function looksUpSigner(url: URL): boolean {
+  return (
+    url.hostname === ENS_LOOKUP_HOST ||
+    url.pathname.replace(/\/+$/, "").endsWith(RENOWN_PROFILE_PATH)
+  );
+}
 
 /** Open draft history views. */
 let historyViews = 0;
@@ -355,7 +370,7 @@ export function installEditorNetworkGuard(target: GuardTarget): () => void {
           new EditorRequestBlockedError(url.origin + url.pathname),
         );
       }
-      if (historyViews > 0 && url.hostname === ENS_LOOKUP_HOST) {
+      if (historyViews > 0 && looksUpSigner(url)) {
         return Promise.reject(
           new HistoryLookupBlockedError(url.origin + url.pathname),
         );

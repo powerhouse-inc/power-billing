@@ -230,6 +230,38 @@ describe("installEditorNetworkGuard", () => {
     release();
   });
 
+  it("refuses a Renown profile request while a history is open, whichever Renown it is", async () => {
+    const { sent, target } = fakeWindow();
+    const release = installEditorNetworkGuard(target);
+    const ask = (url: string) =>
+      target.fetch(url, {
+        method: "POST",
+        body: JSON.stringify({
+          ethAddress: "0x1234567890abcdef1234567890abcdef12345678",
+        }),
+      });
+    await ask("https://www.renown.id/api/profile");
+    expect(sent).toHaveLength(1);
+
+    const releaseHistory = holdDraftHistory();
+    for (const url of [
+      "https://www.renown.id/api/profile",
+      "https://renown.example/base/api/profile/",
+    ]) {
+      await expect(ask(url)).rejects.toThrow(
+        `Billing stopped the history view from looking up a signer at ${url}`,
+      );
+    }
+    // Signing in goes on: only the profile is refused.
+    await ask("https://www.renown.id/api/auth/credential");
+    expect(sent).toHaveLength(2);
+
+    releaseHistory();
+    await ask("https://www.renown.id/api/profile");
+    expect(sent).toHaveLength(3);
+    release();
+  });
+
   it("stays on until the last guarded editor closes, then restores fetch", async () => {
     const { target } = fakeWindow();
     const original = target.fetch;

@@ -65,7 +65,7 @@ Requests (non-blocking)
   `window.ph.reactorClient` or a server. The editor reaches it through `DraftAccess.readHistory`, which reads only while
   the draft is still in the session's published index. The view reads again when the scope's revision changes, so it
   follows edits, undo and redo.
-- While the view is open, the network guard refuses its signer lookups (`holdDraftHistory`: `api.ensdata.net`).
+- While the view is open, the network guard refuses its signer lookups (`holdDraftHistory`: `api.ensdata.net` and a Renown's `/api/profile`).
   Inside `.bp-draft-history`, Connect's theme variables take Billing's tokens (`private.css`).
 
 ## 2026-12-17 — Ticket 41: delete a private draft (additive, ADR 0024)
