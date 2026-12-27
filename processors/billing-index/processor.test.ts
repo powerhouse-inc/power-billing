@@ -262,6 +262,79 @@ describe("BillingIndex factory", () => {
     expect(record.replayState).toBe("operations");
   });
 
+  /** The records of each drive's processor, as one load of the package makes them. */
+  async function loadFor(drives: string[], database: IRelationalDb) {
+    const factory = await createBillingIndexFactoryBuilder(
+      () => Promise.resolve([K.app.key]),
+      () => Promise.resolve({}),
+    )({
+      relationalDb: database,
+      processorApp: "switchboard",
+      host: hostInfo(),
+    } as unknown as IProcessorHostModule);
+    return Promise.all(
+      drives.map(async (id) => (await factory({ id } as PHDocumentHeader))[0]),
+    );
+  }
+
+  it("lets one drive's processor replay the log, and sets the tables up once", async () => {
+    db = createTestRelationalDb();
+    const open = vi.spyOn(db, "createNamespace");
+    const records = await loadFor(["d1", "d2", "d3"], db);
+    expect(records.map((record) => record.startFrom)).toEqual([
+      "beginning",
+      "current",
+      "current",
+    ]);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("indexes the same whichever drive's processor receives an operation", async () => {
+    db = createTestRelationalDb();
+    const [replaying, present] = await loadFor(["d1", "d2"], db);
+    const old = await bootstrap("ws-1", { ordinal: 1 });
+    const fresh = await bootstrap("ws-2", { appDriveId: "app-2", ordinal: 2 });
+    await present.processor.onOperations([fresh]);
+    await replaying.processor.onOperations([old, fresh]);
+    expect(await BillingIndex.findWorkspaceCandidates(db, "app-1")).toEqual(
+      found(candidate("ws-1", { ordinal: 1 })),
+    );
+    expect(await BillingIndex.findWorkspaceCandidates(db, "app-2")).toEqual(
+      found(candidate("ws-2", { ordinal: 2 })),
+    );
+  });
+
+  it("refuses to clear where the host would not replay the history, and drops nothing", async () => {
+    db = createTestRelationalDb();
+    const [replaying, present] = await loadFor(["d1", "d2"], db);
+    await replaying.processor.onOperations([await bootstrap("ws-1")]);
+    await expect(present.processor.clear?.()).rejects.toThrow(/drive d1/);
+    expect(await BillingIndex.findWorkspaceCandidates(db, "app-1")).toEqual(
+      found(candidate("ws-1")),
+    );
+    await replaying.processor.clear?.();
+    expect(await BillingIndex.findWorkspaceCandidates(db, "app-1")).toEqual(
+      found(),
+    );
+  });
+
+  it("tries again for the next drive when the tables could not be set up", async () => {
+    db = createTestRelationalDb();
+    vi.spyOn(db, "createNamespace").mockRejectedValueOnce(new Error("busy"));
+    const factory = await createBillingIndexFactoryBuilder(
+      () => Promise.resolve([K.app.key]),
+      () => Promise.resolve({}),
+    )({
+      relationalDb: db,
+      host: hostInfo(),
+    } as unknown as IProcessorHostModule);
+    await expect(factory({ id: "d1" } as PHDocumentHeader)).rejects.toThrow(
+      "busy",
+    );
+    const [record] = await factory({ id: "d2" } as PHDocumentHeader);
+    expect(record.startFrom).toBe("beginning");
+  });
+
   it("shares one namespace across drives", () => {
     expect(BillingIndex.getNamespace("drive-a")).toBe(
       BillingIndex.getNamespace("drive-b"),

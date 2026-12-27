@@ -3,9 +3,11 @@ import type {
   ProcessorFactoryBuilder,
   ProcessorFilter,
 } from "@powerhousedao/reactor-browser";
+import type { IRelationalDb } from "@powerhousedao/shared/processors";
 import type { PHDocumentHeader } from "document-model";
 import { shareRepairDispatch } from "./dispatch.js";
 import { BillingIndex, type KeyRotation } from "./processor.js";
+import type { DB } from "./schema.js";
 
 /** The dids the index trusts, given the host key's did. Throws without K. */
 export type LoadTrustedDids = (
@@ -64,13 +66,15 @@ export function createBillingIndexFactoryBuilder(
       return {};
     });
 
+    // Every drive's processor writes the same tables, so they are set up once
+    // for all, not once for each.
+    let opened: Promise<IRelationalDb<DB>> | undefined;
+    /** The drive whose processor replays the history. */
+    let replayedBy: string | undefined;
+
     return async (driveHeader: PHDocumentHeader) => {
       // One namespace shared by every drive (see BillingIndex.getNamespace).
       const namespace = BillingIndex.getNamespace(driveHeader.id);
-
-      const store =
-        await module.relationalDb.createNamespace<BillingIndex>(namespace);
-
       // An omitted field matches every value. Only `documentId` honours "*".
       // Scope "document" carries DELETE_DOCUMENT and PURGE_DOCUMENT.
       const filter: ProcessorFilter = {
@@ -79,31 +83,62 @@ export function createBillingIndexFactoryBuilder(
         documentType: ["billing/workspace"],
         scope: ["global", "document"],
       };
+      const create = (
+        store: IRelationalDb<DB>,
+        trustedDids: string[],
+        keyRotation: KeyRotation,
+      ) =>
+        // Only operations signed by a trusted billing key count. Without K
+        // the processor still records signed operations (07c SL5) and the
+        // query answers SIGNER_MISSING.
+        new BillingIndex(
+          namespace,
+          filter,
+          store,
+          driveHeader.id,
+          trustedDids,
+          hostDid,
+          keyRotation,
+          replayedBy === driveHeader.id ? undefined : replayedBy,
+        );
+      const trustedDids = await trusted;
+      const keyRotation = await rotation;
+      opened ??= module.relationalDb
+        .createNamespace<DB>(namespace)
+        .then(async (store) => {
+          // Runs the migration and records the trusted dids and the host did.
+          // Nothing in the runtime calls this, so without it the first write
+          // hits no tables.
+          await create(store, trustedDids, keyRotation).initAndUpgrade();
+          return store;
+        });
+      const opening = opened;
+      let store: IRelationalDb<DB>;
+      try {
+        store = await opening;
+      } catch (error) {
+        // The next drive tries again.
+        if (opened === opening) opened = undefined;
+        throw error;
+      }
 
-      // Only operations signed by a trusted billing key count. Without K the
-      // processor still records signed operations (07c SL5) and the query
-      // answers SIGNER_MISSING.
-      const processor = new BillingIndex(
-        namespace,
-        filter,
-        store,
-        driveHeader.id,
-        await trusted,
-        hostDid,
-        await rotation,
-      );
-
-      // Runs the migration and records the trusted dids and the host did. Nothing in the
-      // runtime calls this, so without it the first write hits no tables.
-      await processor.initAndUpgrade();
-
+      // Every version of the package is a new processor to the host, one for
+      // each drive, and from the beginning each reads the whole log of the
+      // Switchboard. One is enough for the shared tables. It can't be none:
+      // an ordinal, on which trust rests (ADR 0019), is told only by a
+      // delivery, never by a read of the document.
+      replayedBy ??= driveHeader.id;
       return [
         {
-          processor,
+          processor: create(store, trustedDids, keyRotation),
           filter,
-          // Only action inputs and signers are read. "exact" would carry the
-          // whole workspace state with every operation (design 07 A12).
-          replayState: "operations",
+          startFrom:
+            replayedBy === driveHeader.id
+              ? ("beginning" as const)
+              : ("current" as const),
+          // "exact" would carry the whole workspace state with every
+          // operation (design 07 A12).
+          replayState: "operations" as const,
         },
       ];
     };

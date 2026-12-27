@@ -154,6 +154,8 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
   private readonly trustedDids: readonly string[];
   private readonly hostDid: string | undefined;
   private readonly rotation: KeyRotation;
+  /** The drive whose processor replays the history; undefined: this one. */
+  private readonly replayedBy: string | undefined;
 
   constructor(
     namespace: string,
@@ -163,8 +165,10 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
     trustedDids: readonly string[] = [],
     hostDid?: string,
     rotation: KeyRotation = {},
+    replayedBy?: string,
   ) {
     super(namespace, filter, relationalDb, driveId);
+    this.replayedBy = replayedBy;
     this.hostDid = hostDid;
     this.rotation = rotation;
     // Never the host key, whatever the loader says (design 07 A12). The
@@ -284,8 +288,15 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
    * operations, never the namespace. The trust set and the operator's
    * rotation record stay in place, so a crash or another processor's setup
    * in the middle loses or zeroes nothing (security review 31, L1, L2).
+   * Refused, before anything is dropped, where the host might replay only
+   * what came after this processor started.
    */
   override async clear(): Promise<void> {
+    if (this.replayedBy !== undefined) {
+      throw new Error(
+        `Only the billing index of drive ${this.replayedBy} replays the history. Rerun that one. If the drive is gone, restart Switchboard first.`,
+      );
+    }
     for (const table of REPLAYED_TABLES) {
       await this.relationalDb.schema.dropTable(table).ifExists().execute();
     }
@@ -565,30 +576,25 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
       ) {
         return { available: false, reason: "SIGNER_MISSING" };
       }
-      // Pre-31e rows have no input verdict. Never present an upgrade as
-      // an empty drive before the required full replay, whichever key
-      // signed them: a re-anchored organization's first row may name a
-      // key that is no longer listed.
-      if (
-        await query
+      const { signers } = trust;
+      const [unvalidated, binding, reanchorRows] = await Promise.all([
+        // Pre-31e rows have no input verdict. Never present an upgrade as
+        // an empty drive before the required full replay, whichever key
+        // signed them: a re-anchored organization's first row may name a
+        // key that is no longer listed.
+        query
           .selectFrom("billing_candidates")
           .select("ordinal")
           .where("app_drive_id", "=", appDriveId)
           .where("configures", "is", null)
-          .executeTakeFirst()
-      ) {
-        return { available: false, reason: "INDEX_NOT_READY" };
-      }
-      const binding = await query
-        .selectFrom("billing_workspace_bindings")
-        .select("workspace_document_id")
-        .where("app_drive_id", "=", appDriveId)
-        .executeTakeFirst();
-      const { signers } = trust;
-      const anchors = (did: string, ordinal: unknown) =>
-        trust.anchors(did, Number(ordinal));
-      const vouching = (
-        await query
+          .limit(1)
+          .executeTakeFirst(),
+        query
+          .selectFrom("billing_workspace_bindings")
+          .select("workspace_document_id")
+          .where("app_drive_id", "=", appDriveId)
+          .executeTakeFirst(),
+        query
           .selectFrom("billing_reanchors")
           .select([
             "workspace_document_id as workspaceDocumentId",
@@ -599,8 +605,16 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
           ])
           .where("app_drive_id", "=", appDriveId)
           .where("signer_did", "in", signers)
-          .execute()
-      ).filter((row) => anchors(row.signerDid, row.ordinal));
+          .execute(),
+      ]);
+      if (unvalidated) {
+        return { available: false, reason: "INDEX_NOT_READY" };
+      }
+      const anchors = (did: string, ordinal: unknown) =>
+        trust.anchors(did, Number(ordinal));
+      const vouching = reanchorRows.filter((row) =>
+        anchors(row.signerDid, row.ordinal),
+      );
       const vouchedIds = [
         ...new Set(vouching.map((row) => row.workspaceDocumentId)),
       ];
@@ -762,32 +776,35 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
   private static async storedTrust(
     query: IRelationalQueryBuilder<DB>,
   ): Promise<StoredTrust | null> {
-    const signers = (
-      await query.selectFrom("billing_index_signer").select("did").execute()
-    ).map((row) => row.did);
-    const currentRows = await query
-      .selectFrom("billing_index_signer_current")
-      .select("did")
-      .execute();
+    const [signerRows, currentRows, cutoffRows, windowRows] = await Promise.all(
+      [
+        query.selectFrom("billing_index_signer").select("did").execute(),
+        query
+          .selectFrom("billing_index_signer_current")
+          .select("did")
+          .execute(),
+        // Every key's record, listed now or not: a dropped key's record still
+        // says where a re-anchored workspace ranks.
+        query
+          .selectFrom("billing_index_signer_cutoff")
+          .select(["did", "cutoff_ordinal"])
+          .execute(),
+        query
+          .selectFrom("billing_index_signer_reinstated")
+          .select(["did", "from_ordinal", "until_ordinal"])
+          .execute(),
+      ],
+    );
+    const signers = signerRows.map((row) => row.did);
     if (signers.length === 0 || currentRows.length !== 1) return null;
     const current = currentRows[0].did;
     if (!signers.includes(current)) return null;
-    // Every key's record, listed now or not: a dropped key's record still
-    // says where a re-anchored workspace ranks.
     const cutoffs = new Map(
-      (
-        await query
-          .selectFrom("billing_index_signer_cutoff")
-          .select(["did", "cutoff_ordinal"])
-          .execute()
-      ).map((row) => [row.did, ordinalOrNull(row.cutoff_ordinal)] as const),
+      cutoffRows.map(
+        (row) => [row.did, ordinalOrNull(row.cutoff_ordinal)] as const,
+      ),
     );
-    const windows = (
-      await query
-        .selectFrom("billing_index_signer_reinstated")
-        .select(["did", "from_ordinal", "until_ordinal"])
-        .execute()
-    ).map((row) => ({
+    const windows = windowRows.map((row) => ({
       did: row.did,
       from: Number(row.from_ordinal),
       until: ordinalOrNull(row.until_ordinal),
@@ -875,6 +892,7 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
         .where("workspace_document_id", "=", workspaceDocumentId)
         .where("configures", "=", true)
         .orderBy("ordinal")
+        .limit(1)
         .executeTakeFirst();
       if (!bootstrap?.signerDid) return false;
       if (
@@ -923,6 +941,7 @@ export class BillingIndex extends RelationalDbProcessor<DB> {
       const row = await BillingIndex.query(NAMESPACE, db)
         .selectFrom("billing_index_host_key")
         .select("did")
+        .limit(1)
         .executeTakeFirst();
       return { ready: true, did: row?.did ?? null };
     } catch (error) {

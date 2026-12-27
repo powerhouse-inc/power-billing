@@ -78,6 +78,13 @@ export async function up(db: IRelationalDb<any>): Promise<void> {
     .ifNotExists()
     .execute();
 
+  await db.schema
+    .createIndex("billing_reanchors_app_drive_idx")
+    .on("billing_reanchors")
+    .columns(["app_drive_id", "ordinal", "workspace_document_id"])
+    .ifNotExists()
+    .execute();
+
   // Upgrade in place. Old rows lack input validation until a full replay.
   await db.schema
     .alterTable("billing_candidates")
