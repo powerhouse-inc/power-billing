@@ -110,6 +110,8 @@ export type BillingSubscriptionHandlers = {
   onChange: () => void;
   onComplete?: () => void;
   onError?: (error: unknown) => void;
+  /** Whether changes are being told, so that nobody needs to ask for them. */
+  onLive?: (live: boolean) => void;
 };
 
 export type SubscribeBillingChangesOptions = BillingSubscriptionHandlers & {
@@ -197,6 +199,10 @@ export function subscribeBillingChanges(
         if (!stopped && wasRetry) {
           options.onChange();
         }
+        if (!stopped) options.onLive?.(true);
+      },
+      closed: () => {
+        if (!stopped) options.onLive?.(false);
       },
     },
     ...(options.webSocketImpl ? { webSocketImpl: options.webSocketImpl } : {}),
@@ -241,6 +247,7 @@ export function subscribeBillingChanges(
         error: (error) => {
           if (stopped || ended) return;
           ended = true;
+          options.onLive?.(false);
           options.onError?.(error);
           if (isTerminalOperationError(error)) stop();
           else resubscribeLater();
@@ -248,6 +255,7 @@ export function subscribeBillingChanges(
         complete: () => {
           if (stopped || ended) return;
           ended = true;
+          options.onLive?.(false);
           options.onComplete?.();
           resubscribeLater();
         },

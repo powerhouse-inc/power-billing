@@ -156,13 +156,19 @@ export function useBillingWorkspace({
   const sequence = useRef(0);
   const applied = useRef(0);
   const pendingLiveRefreshRef = useRef(false);
+  /** Something changed while the tab was hidden. */
+  const pendingVisibleRefreshRef = useRef(false);
+  /** The server tells of changes, so asking is only for safety. */
+  const liveRef = useRef(false);
   useLayoutEffect(() => {
     applied.current = ++sequence.current;
     pendingLiveRefreshRef.current = false;
+    pendingVisibleRefreshRef.current = false;
     const controller = new AbortController();
     session.current = { key: sessionKey, signal: controller.signal };
     return () => {
       pendingLiveRefreshRef.current = false;
+      pendingVisibleRefreshRef.current = false;
       session.current = null;
       controller.abort();
     };
@@ -394,25 +400,43 @@ export function useBillingWorkspace({
     }
     const AUTO_REFRESH_THROTTLE_MS = 15_000;
     const AUTO_REFRESH_INTERVAL_MS = 60_000;
+    const LIVE_REFRESH_INTERVAL_MS = 300_000;
     lastAutoRefreshAtRef.current = 0;
 
-    const maybeRefresh = () => {
+    const maybeRefresh = (atLeast = AUTO_REFRESH_THROTTLE_MS) => {
       if (document.visibilityState !== "visible") return;
       if (!canAutoRefreshRef.current) return;
+      if (pendingVisibleRefreshRef.current) {
+        pendingVisibleRefreshRef.current = false;
+        lastAutoRefreshAtRef.current = Date.now();
+        if (requestsInFlightRef.current > 0) {
+          pendingLiveRefreshRef.current = true;
+          return;
+        }
+        void refetchRef.current();
+        return;
+      }
       if (requestsInFlightRef.current > 0) return;
       const now = Date.now();
-      if (now - lastAutoRefreshAtRef.current < AUTO_REFRESH_THROTTLE_MS) return;
+      if (now - lastAutoRefreshAtRef.current < atLeast) return;
       lastAutoRefreshAtRef.current = now;
       void refreshRef.current();
     };
 
-    document.addEventListener("visibilitychange", maybeRefresh);
-    window.addEventListener("focus", maybeRefresh);
-    const intervalId = setInterval(maybeRefresh, AUTO_REFRESH_INTERVAL_MS);
+    const onSeen = () => maybeRefresh();
+    document.addEventListener("visibilitychange", onSeen);
+    window.addEventListener("focus", onSeen);
+    const intervalId = setInterval(
+      () =>
+        maybeRefresh(
+          liveRef.current ? LIVE_REFRESH_INTERVAL_MS : AUTO_REFRESH_THROTTLE_MS,
+        ),
+      AUTO_REFRESH_INTERVAL_MS,
+    );
 
     return () => {
-      document.removeEventListener("visibilitychange", maybeRefresh);
-      window.removeEventListener("focus", maybeRefresh);
+      document.removeEventListener("visibilitychange", onSeen);
+      window.removeEventListener("focus", onSeen);
       clearInterval(intervalId);
     };
   }, [sessionKey]);
@@ -459,16 +483,30 @@ export function useBillingWorkspace({
     const triggerLiveRefresh = () => {
       if (!canAutoRefreshRef.current) return;
       if (session.current?.key !== sessionKey) return;
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        pendingVisibleRefreshRef.current = true;
+        return;
+      }
       if (requestsInFlightRef.current > 0) {
         pendingLiveRefreshRef.current = true;
         return;
       }
       void refetchRef.current();
     };
-    return client.subscribeChanges(driveId, {
+    const stop = client.subscribeChanges(driveId, {
       onChange: triggerLiveRefresh,
       onComplete: triggerLiveRefresh,
+      onLive: (live) => {
+        liveRef.current = live;
+      },
     });
+    return () => {
+      liveRef.current = false;
+      stop();
+    };
   }, [eligibleForLiveUpdates, client, driveId, sessionKey]);
   const lastRefreshedAt =
     address && client && isCurrentSession ? wsState.lastRefreshedAt : null;

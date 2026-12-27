@@ -31,7 +31,11 @@ const mocks = vi.hoisted(() => ({
     vi.fn<
       (
         driveId: string,
-        handlers: { onChange: () => void; onComplete?: () => void },
+        handlers: {
+          onChange: () => void;
+          onComplete?: () => void;
+          onLive?: (live: boolean) => void;
+        },
       ) => () => void
     >(),
 }));
@@ -59,7 +63,11 @@ vi.mock("../lib/billingClient.js", async (importOriginal) => {
       }
       subscribeChanges(
         driveId: string,
-        handlers: { onChange: () => void; onComplete?: () => void },
+        handlers: {
+          onChange: () => void;
+          onComplete?: () => void;
+          onLive?: (live: boolean) => void;
+        },
       ) {
         return mocks.subscribeChanges(driveId, handlers);
       }
@@ -476,8 +484,11 @@ describe("useBillingWorkspace auto refresh", () => {
 
   it("reloads the workspace on live change events and respects in-flight requests", async () => {
     const stop = vi.fn();
-    let handlers: { onChange: () => void; onComplete?: () => void } | null =
-      null;
+    let handlers: {
+      onChange: () => void;
+      onComplete?: () => void;
+      onLive?: (live: boolean) => void;
+    } | null = null;
     mocks.subscribeChanges.mockImplementation((_driveId, h) => {
       handlers = h;
       return stop;
@@ -531,6 +542,59 @@ describe("useBillingWorkspace auto refresh", () => {
     });
     await flushMicrotasks();
     expect(mocks.fetchWorkspace).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads what changed meanwhile once when a hidden tab is looked at again", async () => {
+    let handlers: { onChange: () => void } | null = null;
+    mocks.subscribeChanges.mockImplementation((_driveId, h) => {
+      handlers = h;
+      return vi.fn();
+    });
+    const session = mountWorkspace(ALICE);
+    mounted = session.mounted;
+    await flushMicrotasks();
+    mocks.fetchWorkspace.mockClear();
+
+    setVisibility(session.doc, "hidden");
+    await act(async () => {
+      for (let i = 0; i < 5; i += 1) handlers?.onChange();
+      await vi.advanceTimersByTimeAsync(300_000);
+    });
+    expect(mocks.fetchWorkspace).not.toHaveBeenCalled();
+
+    setVisibility(session.doc, "visible");
+    await act(async () => {
+      session.doc.dispatchEvent(new Event("visibilitychange"));
+      session.win.dispatchEvent(new Event("focus"));
+      await Promise.resolve();
+    });
+    expect(mocks.fetchWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks every five minutes while the server tells of changes, and every minute otherwise", async () => {
+    let handlers: { onLive?: (live: boolean) => void } | null = null;
+    mocks.subscribeChanges.mockImplementation((_driveId, h) => {
+      handlers = h;
+      return vi.fn();
+    });
+    const session = mountWorkspace(ALICE);
+    mounted = session.mounted;
+    await flushMicrotasks();
+    setVisibility(session.doc, "visible");
+    const after = async (minutes: number) => {
+      mocks.fetchWorkspace.mockClear();
+      for (let i = 0; i < minutes; i += 1)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+      return mocks.fetchWorkspace.mock.calls.length;
+    };
+
+    handlers!.onLive?.(true);
+    await after(1);
+    expect(await after(10)).toBe(2);
+    handlers!.onLive?.(false);
+    expect(await after(10)).toBe(10);
   });
 
   it("closes the live subscription on sign-out, account switch, and unmount", async () => {

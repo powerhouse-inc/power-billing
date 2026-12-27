@@ -192,6 +192,37 @@ describe("subscribeBillingChanges", () => {
     expect(ws.readyState).toBe(FakeWebSocket.CLOSED);
   });
 
+  it("says whether the server tells of changes: from the connection until it ends or refuses", async () => {
+    const onLive = vi.fn();
+    const stop = subscribeBillingChanges({
+      endpoint: "https://org.example/graphql/billing-api",
+      driveId: "drive-1",
+      getToken: () => Promise.resolve("jwt"),
+      onChange: vi.fn(),
+      onLive,
+      webSocketImpl: FakeWebSocket,
+      retryDelayMs: () => 1_000,
+    });
+    await flushMicrotasks();
+    const ws = FakeWebSocket.instances[0];
+    ws.serverOpen();
+    await flushMicrotasks();
+    expect(onLive).not.toHaveBeenCalled();
+    ws.serverMessage({ type: "connection_ack" });
+    await flushMicrotasks();
+    expect(onLive).toHaveBeenLastCalledWith(true);
+
+    const { id } = ws.sent.find((m) => m.type === "subscribe")!;
+    ws.serverMessage({
+      id,
+      type: "error",
+      payload: [{ message: "no", extensions: { code: "FORBIDDEN" } }],
+    });
+    await flushMicrotasks();
+    expect(onLive).toHaveBeenLastCalledWith(false);
+    stop();
+  });
+
   it("reconnects with backoff using a fresh bearer token and reloads after reconnect", async () => {
     const onChange = vi.fn();
     let tokenSeq = 0;
