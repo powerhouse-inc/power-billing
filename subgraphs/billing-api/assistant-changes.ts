@@ -195,6 +195,9 @@ export function billingChanges(read: ReadShared) {
         // Nobody has the Switchboard's right to write to an invoice: Billing
         // decides by role, and `asOwner` and Billing itself see to that here.
         // So the drive is what is named. Without any, a chat refuses the plan.
+        // The chat asks for the right to write there, which Billing gives no
+        // member: where the drive is protected, only who has it otherwise
+        // gets a card (ADR 0028).
         touches: [ctx.driveId],
         basis: `${row.id} ${todo.basis}`,
         todo,

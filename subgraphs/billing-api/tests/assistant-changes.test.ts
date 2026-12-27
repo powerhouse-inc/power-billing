@@ -17,6 +17,7 @@ import {
   PAYER,
   REVIEWER,
 } from "./harness.js";
+import { MOST_OF_AN_ANSWER, planFrom } from "./power-chat-limits.fixture.js";
 
 type Billing = Awaited<ReturnType<typeof team>>;
 
@@ -49,8 +50,12 @@ function bot(t: Billing, owner: string, ...others: string[]) {
     billingAssistant(t.api.shared).changes.find((one) => one.name === name)!;
   return {
     calls,
-    plan: (name: string, args: Record<string, unknown>) =>
-      change(name).plan(args, ctx),
+    /** As Power Chat has it: it refuses a plan that is no card. */
+    plan: async (name: string, args: Record<string, unknown>) => {
+      const plan = await change(name).plan(args, ctx);
+      planFrom(plan);
+      return plan;
+    },
     run: (name: string, todo: unknown, by: Partial<ChangeContext["by"]> = {}) =>
       change(name).run(JSON.parse(JSON.stringify(todo)), {
         ...ctx,
@@ -123,6 +128,19 @@ describe("what a bot may propose to change in Billing", () => {
       "nothing was done",
     );
     expect(rex.calls).toEqual(["billing-api: billingReject"]);
+  });
+
+  it("fits a card and an answer with the longest number and reason", async () => {
+    const t = await team();
+    const number = "A".repeat(64);
+    await t.submit(ALICE, "a-1", {}, number);
+    const rex = bot(t, RITA2);
+    const { todo } = await rex.plan("returnInvoice", {
+      number,
+      text: "It is wrong. ".repeat(76),
+    });
+    const { text } = await rex.run("returnInvoice", todo);
+    expect(text.length).toBeLessThanOrEqual(MOST_OF_AN_ANSWER);
   });
 
   it("does nothing once somebody else decided", async () => {
