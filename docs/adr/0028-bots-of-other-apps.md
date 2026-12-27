@@ -28,3 +28,4 @@ A bot may propose two changes, each off until an administrator of the chat turns
 - They are only there while nobody but the bot's owner reads. A change through a bot is recorded in its owner's name, and the rules about approving, paying and one's own invoice rest on that name. If a colleague could press the button, they could decide about their own invoice as somebody else, or approve and pay the same one.
 - They go through `billingReject` and `billingReportPaymentIssue` as the owner, so the API's checks stay the last word.
 - Not offered: accepting and rejecting for good, which take a look at the files and the bank details; everything that schedules, records, confirms, reopens or closes a payment; and members, roles, policies and billing details. Submitting isn't possible either: drafts are not on this server.
+- Billing sends no messages, so the answer to both says that somebody has to tell whoever is next.

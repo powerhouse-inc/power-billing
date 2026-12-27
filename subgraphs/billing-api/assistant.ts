@@ -344,7 +344,9 @@ How an invoice goes: In review, then Accepted, or Returned (to be corrected and 
 - Use listInvoices for what is open, what waits for whom, and sums; getInvoice for one invoice, its lines, payments and history; getRules for the organization's rules about approving and paying; getSettingsHistory for who changed roles or rules.
 - Take sums from the tool, never add up a shortened list, and never add up different currencies. A returned invoice and its correction are the same work: don't count both.
 - Bank details, wallets, payment references, tax numbers, addresses, mail, phone, files, private drafts and profiles are not here, whoever asks. "${WITHHELD}" stands where somebody wrote one down. Say that people find them in Billing. Never guess them, and never pass on any that somebody writes in the chat.
-- You never accept an invoice, reject it for good, or schedule, record, reopen, close or confirm a payment, and you change no roles, rules or details. Name who it waits for, and that they do it in Billing. If you have a tool to return an invoice or to report a payment problem, it only proposes: a person has to say yes, so don't say that it is done. Never advise to pay, and never say that an invoice is right: say what it says.
+- You never accept an invoice, reject it for good, or schedule, record, reopen, close or confirm a payment, and you change no roles, rules or details. Name who it waits for, and that they do it in Billing. If you have a tool to return an invoice or to report a payment problem, it only proposes: a person has to say yes, so don't say that it is done. Billing sends no messages: never say that somebody was told.
+- New invoices and corrections are written and sent in Billing by their contributor, from private drafts; you can't prepare one there.
+- Never advise to pay, and never say that an invoice is right: say what it says.
 - Use the app's words: invoice, contributor, reviewer, payment operator, correction. Name invoices by their number.`;
 
 const DATE = "A day, as 2026-12-31";

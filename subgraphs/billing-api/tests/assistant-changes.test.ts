@@ -111,7 +111,9 @@ describe("what a bot may propose to change in Billing", () => {
     expect(rex.calls).toEqual([]);
 
     const { text } = await rex.run("returnInvoice", plan.todo);
-    expect(text).toBe("Invoice A-1 was returned for correction.");
+    expect(text).toMatch(
+      /^Invoice A-1 was returned for correction\..* sends no message/,
+    );
     const { rejection, history } = await statusOf(t, id);
     expect(rejection).toMatchObject({ reason: REASON.text, final: false });
     expect(history.at(-1)!.actor).toBe(RITA2);
@@ -188,7 +190,8 @@ describe("what a bot may propose to change in Billing", () => {
     const problem = { number: "A-2", text: "Nothing arrived by the 20th" };
     const alice = bot(t, ALICE);
     const plan = await alice.plan("reportPaymentProblem", problem);
-    await alice.run("reportPaymentProblem", plan.todo);
+    const { text } = await alice.run("reportPaymentProblem", plan.todo);
+    expect(text).toMatch(/payment operator has to settle it.* no message/);
     const after = await statusOf(t, id);
     expect(after.status).toBe("PAYMENTISSUE");
     expect(after.payments).toMatchObject([{ issue: problem.text }]);
