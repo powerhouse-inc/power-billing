@@ -15,9 +15,28 @@ import { fail } from "./errors.js";
 export const DEFAULT_COALESCE_MS = 300;
 export const DEFAULT_MAX_SUBSCRIPTIONS_PER_CALLER = 5;
 
-export type LiveEmitCheck = () => Promise<
-  { allowed: true; emit: boolean } | { allowed: false }
->;
+/** How long the subscribers told of one change share what they read of it. */
+const SHARED_READ_MS = 1_000;
+
+/**
+ * Reads the workspace once for all the subscribers told of one change. One
+ * that takes the change later reads for itself: rights may have changed.
+ */
+export type SharedRead = <T>(read: () => Promise<T>) => Promise<T>;
+
+export function sharedRead(clock: () => number = Date.now): SharedRead {
+  let shared: { at: number; answer: Promise<unknown> } | undefined;
+  return <T>(read: () => Promise<T>) => {
+    if (!shared) shared = { at: clock(), answer: read() };
+    else if (clock() - shared.at > SHARED_READ_MS) return read();
+    return shared.answer as Promise<T>;
+  };
+}
+
+/** `once` is for the workspace alone: a check asks nothing else through it. */
+export type LiveEmitCheck = (
+  once: SharedRead,
+) => Promise<{ allowed: true; emit: boolean } | { allowed: false }>;
 
 export type OpenLiveSubscription = {
   driveId: string;
@@ -37,6 +56,7 @@ export type LiveChangeHubOptions = {
 class ChangeStream implements AsyncIterableIterator<BillingChangeEvent> {
   #closed = false;
   #dirty = false;
+  #once: SharedRead | null = null;
   #seq = 0;
   #wake: (() => void) | null = null;
   readonly #now: () => Date;
@@ -57,9 +77,10 @@ class ChangeStream implements AsyncIterableIterator<BillingChangeEvent> {
   }
 
   /** Marks this stream as having a pending change and wakes any waiter. */
-  notify(): void {
+  notify(once: SharedRead): void {
     if (this.#closed) return;
     this.#dirty = true;
+    this.#once = once;
     const wake = this.#wake;
     this.#wake = null;
     wake?.();
@@ -70,6 +91,7 @@ class ChangeStream implements AsyncIterableIterator<BillingChangeEvent> {
     if (this.#closed) return;
     this.#closed = true;
     this.#dirty = false;
+    this.#once = null;
     const wake = this.#wake;
     this.#wake = null;
     this.#onClose();
@@ -89,9 +111,11 @@ class ChangeStream implements AsyncIterableIterator<BillingChangeEvent> {
         if (this.#isClosed()) break;
       }
       this.#dirty = false;
+      const once = this.#once ?? sharedRead();
+      this.#once = null;
       let verdict: Awaited<ReturnType<LiveEmitCheck>>;
       try {
-        verdict = await this.#checkBeforeEmit();
+        verdict = await this.#checkBeforeEmit(once);
       } catch (error) {
         this.#onUnexpected?.(error);
         // Fail closed on unexpected error: do not emit without verifying access.
@@ -235,8 +259,9 @@ export function createLiveChangeHub(options: LiveChangeHubOptions) {
     const bucket = byDrive.get(driveId);
     if (!bucket) return;
     bucket.timer = undefined;
+    const once = sharedRead();
     for (const stream of [...bucket.streams]) {
-      stream.notify();
+      stream.notify(once);
     }
   }
 

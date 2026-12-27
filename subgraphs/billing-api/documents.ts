@@ -46,13 +46,28 @@ export type WorkspaceRef = {
   ledgerDriveId: string;
 };
 
+/** A workspace document as it was read. */
+export type WorkspaceRead = {
+  state: WorkspaceState;
+  /**
+   * PHDocumentHeader.revision: per scope, updated on every operation
+   * (@powerhousedao/shared dist/types-6Us02E_e.d.ts:518-524).
+   */
+  revision: number;
+};
+
 /**
  * Only an unbound drive can be unconfigured. A missing bound target
  * during replay is unavailable except to the process holding the recent
  * setup receipt. Failed safety checks need operator investigation.
  */
 export type WorkspaceLookup =
-  | { kind: "found"; workspace: WorkspaceRef }
+  | {
+      kind: "found";
+      workspace: WorkspaceRef;
+      /** What the check of the workspace read of it. */
+      read?: WorkspaceRead;
+    }
   | { kind: "none"; rejected: readonly string[] }
   | {
       kind: "unavailable";
@@ -187,7 +202,7 @@ export interface BillingDocuments {
   readWorkspaceRevision(
     workspaceId: string,
     request: BillingRequest,
-  ): Promise<{ state: WorkspaceState; revision: number }>;
+  ): Promise<WorkspaceRead>;
 
   /**
    * The workspace's DIRECTORY_ACTION_TYPES operations on branch `main`,
@@ -312,12 +327,16 @@ export interface BillingDocuments {
   ): Promise<{ status: string }>;
 
   /**
-   * Whether `address` may read the app drive by the host's own rules (its
-   * policy, protection, grants and listed admins), as `assertCanRead` decides
-   * for a caller. A host read, so it also runs outside a request (the
-   * sweep). Host READ on invoices follows it (14 L6).
+   * Whether each of the addresses may read the app drive by the host's own
+   * rules (its policy, protection, grants and listed admins), as
+   * `assertCanRead` decides for a caller; in the order given. A host read, so
+   * it also runs outside a request (the sweep). Host READ on invoices follows
+   * it (14 L6).
    */
-  canReadDrive(appDriveId: string, address: string): Promise<boolean>;
+  canReadDrive(
+    appDriveId: string,
+    addresses: readonly string[],
+  ): Promise<boolean[]>;
 
   /** Ids of the documents under a ledger drive (`child` edges), for the orphan check (07e). */
   listLedger(ledgerDriveId: string): Promise<string[]>;
@@ -371,6 +390,8 @@ export type CandidateEvidence =
       /** Document plus operation grants on each (07c SL1); 0 without a permission service. */
       workspaceGrants: number;
       ledgerGrants: number;
+      /** The workspace as this evidence read it, so nobody reads it again. */
+      read?: WorkspaceRead;
       /** Sources of incoming `child` edges. */
       workspaceParents: readonly string[];
       ledgerParents: readonly string[];
@@ -464,6 +485,7 @@ export async function selectWorkspace(
       return {
         kind: "found",
         workspace: { workspaceId, ledgerDriveId: candidate.ledgerDriveId },
+        ...(evidence.readable && evidence.read ? { read: evidence.read } : {}),
       };
     }
     if (!verdict.accept && verdict.catchingUp)
@@ -504,6 +526,13 @@ export function organizationOf(
       }
     : null;
 }
+
+const readOf = (
+  document: ReturnType<typeof BillingWorkspace.utils.createDocument>,
+): WorkspaceRead => ({
+  state: document.state.global,
+  revision: document.header.revision.global,
+});
 
 // ---------------------------------------------------------------------------
 // The Switchboard adapter.
@@ -669,7 +698,10 @@ export type SwitchboardDocumentsDeps = {
    * The host's read decision for `address` on the app drive
    * (IAuthorizationService.canRead), outside any request (14 L6).
    */
-  canReadDrive: (appDriveId: string, address: string) => Promise<boolean>;
+  canReadDrive: (
+    appDriveId: string,
+    addresses: readonly string[],
+  ) => Promise<boolean[]>;
 };
 
 const NO_CHANGE = (): ReaderChange => ({
@@ -819,6 +851,9 @@ export function createSwitchboardDocuments(
         ledgerParents,
         workspaceGrants,
         ledgerGrants,
+        ...(BillingWorkspace.utils.isDocumentOfType(document)
+          ? { read: readOf(document) }
+          : {}),
       };
     },
 
@@ -873,12 +908,7 @@ export function createSwitchboardDocuments(
           `Document ${workspaceId} is not a ${WORKSPACE_DOCUMENT_TYPE}.`,
         );
       }
-      // PHDocumentHeader.revision: per scope, updated on every operation
-      // (@powerhousedao/shared dist/types-6Us02E_e.d.ts:518-524).
-      return {
-        state: document.state.global,
-        revision: document.header.revision.global,
-      };
+      return readOf(document);
     },
 
     async readDirectoryOperations(workspaceId, request, max) {
@@ -1098,8 +1128,8 @@ export function createSwitchboardDocuments(
       return indexedAppDrives(deps.relationalDb);
     },
 
-    canReadDrive(appDriveId, address) {
-      return deps.canReadDrive(appDriveId, address);
+    canReadDrive(appDriveId, addresses) {
+      return deps.canReadDrive(appDriveId, addresses);
     },
   };
 }

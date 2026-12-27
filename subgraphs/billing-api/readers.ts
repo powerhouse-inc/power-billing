@@ -16,12 +16,33 @@
  * role alone, other unpublished and abandoned records, and orphan documents
  * get nobody.
  */
+import type { Member } from "../../billing/protocol.js";
 import type { WorkspaceState } from "./documents.js";
-import { canView, type SubmissionRecord } from "./view.js";
+import {
+  canView,
+  indexRecords,
+  type RecordIndex,
+  type SubmissionRecord,
+} from "./view.js";
 
 /** `canView` reads no clock; the viewer still needs one. */
 const EPOCH = new Date(0);
 const NO_ONE: ReadonlySet<string> = new Set();
+
+/** A state's members and submissions, looked up once for all its records. */
+export type ReadersContext = {
+  readonly members: ReadonlyMap<string, Member>;
+  readonly byId: RecordIndex;
+};
+
+export function createReadersContext(state: WorkspaceState): ReadersContext {
+  return {
+    members: new Map(
+      state.members.map((member) => [member.address.toLowerCase(), member]),
+    ),
+    byId: indexRecords(state.submissions),
+  };
+}
 
 /**
  * The addresses that may read `record`'s invoice document, lowercase and
@@ -33,17 +54,15 @@ export function readersOf(
   state: WorkspaceState,
   record: SubmissionRecord,
   withoutDriveRead: ReadonlySet<string> = NO_ONE,
+  { members, byId }: ReadersContext = createReadersContext(state),
 ): string[] {
   const organization = state.organization;
   if (!organization || organization.retired) return [];
   if (!record.documentId) return [];
   if (record.phase === "PUBLISHING") {
-    return evidenceChecker(state, record, withoutDriveRead);
+    return evidenceChecker(members, record, withoutDriveRead);
   }
   if (record.phase !== "PUBLISHED") return [];
-  const members = new Map(
-    state.members.map((member) => [member.address.toLowerCase(), member]),
-  );
   const candidates = new Set([
     record.contributor.toLowerCase(),
     ...members.keys(),
@@ -60,6 +79,7 @@ export function readersOf(
         },
         state.submissions,
         record,
+        byId,
       ),
     )
     .sort();
@@ -74,16 +94,14 @@ export function readersOf(
  * former member then, who reads only published submissions (ADR 0008).
  */
 function evidenceChecker(
-  state: WorkspaceState,
+  members: ReadonlyMap<string, Member>,
   record: SubmissionRecord,
   withoutDriveRead: ReadonlySet<string>,
 ): string[] {
   if (record.evidence.length === 0) return [];
   const contributor = record.contributor.toLowerCase();
   if (withoutDriveRead.has(contributor)) return [];
-  const member = state.members.find(
-    (m) => m.address.toLowerCase() === contributor,
-  );
+  const member = members.get(contributor);
   return member?.roles.includes("contributor") ? [contributor] : [];
 }
 

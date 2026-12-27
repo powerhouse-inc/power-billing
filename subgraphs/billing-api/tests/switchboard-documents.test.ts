@@ -314,7 +314,8 @@ function adapter(
       attachmentClient(
         `subject ${JSON.stringify(subject)}${"key" in subject ? " WITH KEY" : ""}`,
       ),
-    canReadDrive: () => Promise.resolve(true),
+    canReadDrive: (_drive, addresses) =>
+      Promise.resolve(addresses.map(() => true)),
     refusedSubjects: () =>
       options.refusedSubjects instanceof Error
         ? Promise.reject(options.refusedSubjects)
@@ -421,9 +422,14 @@ describe("Switchboard adapter: findWorkspace checks candidates on the document (
         reason: "SIGNER_MISSING",
       });
     }
+    const workspace = documents.get("ws-1")!;
     expect(await port.findWorkspace(APP_DRIVE, [k.did])).toEqual({
       kind: "found",
       workspace: { workspaceId: "ws-1", ledgerDriveId: "ledger-1" },
+      read: {
+        state: (workspace.state as unknown as { global: unknown }).global,
+        revision: workspace.header.revision.global,
+      },
     });
     // ADR 0019: the re-anchor check reads the same index.
     expect(await port.anchoredBy("ws-1", k.did)).toBe(true);

@@ -656,6 +656,14 @@ export function createFakeBillingDocuments(
         readable: true,
         documentType: record.documentType,
         organization: doc ? organizationOf(doc) : null,
+        ...(doc
+          ? {
+              read: {
+                state: structuredClone(doc.state.global),
+                revision: doc.header.revision.global,
+              },
+            }
+          : {}),
         workspaceProtection: {
           protected: record.protected,
           ownerAddress: record.owner,
@@ -834,8 +842,10 @@ export function createFakeBillingDocuments(
       return Promise.resolve(found);
     },
 
-    canReadDrive(appDriveId, address) {
-      return Promise.resolve(fake.driveReaders(appDriveId, address));
+    canReadDrive(appDriveId, addresses) {
+      return Promise.resolve(
+        addresses.map((address) => fake.driveReaders(appDriveId, address)),
+      );
     },
 
     readInvoice(documentId) {

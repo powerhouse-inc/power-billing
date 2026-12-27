@@ -79,10 +79,48 @@ const own = (viewer: Viewer, s: SubmissionRecord) =>
 
 const published = (s: SubmissionRecord) => s.phase === "PUBLISHED";
 
+export type RecordIndex = ReadonlyMap<string, SubmissionRecord>;
+
+/** By a key, the first of each as `find` would give it. */
+function firstBy<T, V>(
+  rows: readonly T[],
+  key: (row: T) => string,
+  value: (row: T) => V,
+): Map<string, V> {
+  const out = new Map<string, V>();
+  for (const row of rows) if (!out.has(key(row))) out.set(key(row), value(row));
+  return out;
+}
+
+/** The records by id, so that following a chain searches no list. */
+export const indexRecords = (
+  records: readonly SubmissionRecord[],
+): RecordIndex =>
+  firstBy(
+    records,
+    (r) => r.id,
+    (r) => r,
+  );
+
+export const indexMemberNames = (
+  members: readonly Member[],
+): ReadonlyMap<string, string> =>
+  firstBy(
+    members,
+    (m) => m.address.toLowerCase(),
+    (m) => m.name,
+  );
+
 const findRecord = (
   records: readonly SubmissionRecord[],
   id: string | null | undefined,
-) => (id == null ? null : (records.find((r) => r.id === id) ?? null));
+  byId?: RecordIndex,
+) =>
+  id == null
+    ? null
+    : byId
+      ? (byId.get(id) ?? null)
+      : (records.find((r) => r.id === id) ?? null);
 
 /**
  * Who may act on a submission, and so who finds it with a command: the owner
@@ -128,11 +166,12 @@ const paidAtOf = (s: SubmissionRecord) =>
 export function chainHead(
   records: readonly SubmissionRecord[],
   s: SubmissionRecord,
+  byId?: RecordIndex,
 ): SubmissionRecord {
   let head = s;
   const seen = new Set<string>([s.id]);
   for (;;) {
-    const next = findRecord(records, head.replacedBy);
+    const next = findRecord(records, head.replacedBy, byId);
     if (!next || !published(next) || seen.has(next.id)) return head;
     seen.add(next.id);
     head = next;
@@ -149,13 +188,14 @@ export function canView(
   viewer: Viewer,
   records: readonly SubmissionRecord[],
   s: SubmissionRecord,
+  byId?: RecordIndex,
 ): boolean {
   if (canAct(viewer, s)) return true;
   if (!published(s) || own(viewer, s)) return false;
   if (has(viewer, "payments") && paidBy(s, viewer.address)) return true;
   if (!has(viewer, "reviewer")) return false;
   if (decidedBy(s, viewer.address)) return true;
-  const head = chainHead(records, s);
+  const head = chainHead(records, s, byId);
   return head.status === "ISSUED" && head.round > 1 && !own(viewer, head);
 }
 
@@ -164,9 +204,10 @@ export function readablePrevious(
   viewer: Viewer,
   records: readonly SubmissionRecord[],
   s: SubmissionRecord,
+  byId?: RecordIndex,
 ): SubmissionRecord | null {
-  const previous = findRecord(records, s.replaces);
-  return previous && canView(viewer, records, previous) ? previous : null;
+  const previous = findRecord(records, s.replaces, byId);
+  return previous && canView(viewer, records, previous, byId) ? previous : null;
 }
 
 /**
@@ -179,9 +220,10 @@ export function readableReplacement(
   viewer: Viewer,
   records: readonly SubmissionRecord[],
   s: SubmissionRecord,
+  byId?: RecordIndex,
 ): SubmissionRecord | null {
-  const replacement = findRecord(records, s.replacedBy);
-  return replacement && canView(viewer, records, replacement)
+  const replacement = findRecord(records, s.replacedBy, byId);
+  return replacement && canView(viewer, records, replacement, byId)
     ? replacement
     : null;
 }
@@ -284,9 +326,15 @@ export function problemActions(
   return whileFailed(viewer, s, out);
 }
 
-const nameOf = (members: readonly Member[], address: string) =>
-  members.find((m) => m.address.toLowerCase() === address.toLowerCase())
-    ?.name ?? null;
+const nameOf = (
+  members: readonly Member[],
+  address: string,
+  memberNames?: ReadonlyMap<string, string>,
+) =>
+  memberNames
+    ? (memberNames.get(address.toLowerCase()) ?? null)
+    : (members.find((m) => m.address.toLowerCase() === address.toLowerCase())
+        ?.name ?? null);
 
 const LEGACY_ACTION: Record<HistoryKind, HistoryAction> = {
   SUBMITTED: "SUBMITTED",
@@ -332,19 +380,21 @@ export function summary(
   viewer: Viewer,
   ws: WorkspaceState,
   s: SubmissionRecord,
+  byId?: RecordIndex,
+  memberNames?: ReadonlyMap<string, string>,
 ): SubmissionSummary {
   // Each end of a correction chain is shown only to that version's readers;
   // to anyone else a version looks like it replaces, or was replaced by,
   // nothing. canView admits only published records.
-  const replacement = readableReplacement(viewer, ws.submissions, s);
-  const previous = readablePrevious(viewer, ws.submissions, s);
+  const replacement = readableReplacement(viewer, ws.submissions, s, byId);
+  const previous = readablePrevious(viewer, ws.submissions, s, byId);
   const returned = previous?.rejection ?? null;
   return {
     id: s.id,
     contributor: {
       address: s.contributor,
       name:
-        nameOf(ws.members, s.contributor) ??
+        nameOf(ws.members, s.contributor, memberNames) ??
         `${s.contributorName} (former member)`,
     },
     invoiceNo: s.summary.invoiceNo,
@@ -361,7 +411,7 @@ export function summary(
           final: s.rejection.final,
           // Who returned or rejected it (ADR 0007 §2).
           by: s.rejection.by,
-          byName: nameOf(ws.members, s.rejection.by),
+          byName: nameOf(ws.members, s.rejection.by, memberNames),
         }
       : null,
     replaces: previous?.id ?? null,
@@ -401,8 +451,12 @@ export function sharedSummary(
   viewers: readonly Viewer[],
   ws: WorkspaceState,
   s: SubmissionRecord,
+  byId?: RecordIndex,
+  memberNames?: ReadonlyMap<string, string>,
 ): SharedSummary {
-  const [first, ...others] = viewers.map((viewer) => summary(viewer, ws, s));
+  const [first, ...others] = viewers.map((viewer) =>
+    summary(viewer, ws, s, byId, memberNames),
+  );
   const same = Object.entries(first).filter(([field, value]) =>
     others.every(
       (other) =>
@@ -416,13 +470,14 @@ export function sharedSummary(
 function history(
   members: readonly Member[],
   s: SubmissionRecord,
+  memberNames?: ReadonlyMap<string, string>,
 ): HistoryEntry[] {
   // A submission is rejected at most once (REJECT only leaves ISSUED), so
   // its rejection says whether that event was final.
   return s.events.map((e) => ({
     at: e.at,
     actor: e.actor,
-    actorName: nameOf(members, e.actor),
+    actorName: nameOf(members, e.actor, memberNames),
     action: LEGACY_ACTION[e.action],
     kind: e.action,
     detail: e.detail ?? null,
@@ -446,7 +501,9 @@ export function detail(
   sources: DetailSources,
 ): SubmissionDetail {
   const state = sources.invoice;
-  const base = summary(viewer, ws, s);
+  const byId = indexRecords(ws.submissions);
+  const memberNames = indexMemberNames(ws.members);
+  const base = summary(viewer, ws, s, byId, memberNames);
   return {
     ...base,
     // The invoice document is the authority on its status (design 07 D5).
@@ -485,7 +542,7 @@ export function detail(
       issue: p.issue || null,
       amount: p.amount ?? null,
     })),
-    history: history(ws.members, s),
+    history: history(ws.members, s, memberNames),
   };
 }
 
@@ -506,9 +563,12 @@ export function workspaceView(
     ws?.organization && !ws.organization.retired ? ws.organization : null;
   const member = organization ? viewer.member : null;
   const records = organization && ws ? ws.submissions.filter(published) : [];
+  const byId = organization && ws ? indexRecords(ws.submissions) : undefined;
+  const memberNames =
+    organization && ws ? indexMemberNames(ws.members) : undefined;
   const others = records.filter((s) => !own(viewer, s));
   const list = (rows: SubmissionRecord[]) =>
-    ws ? rows.map((s) => summary(viewer, ws, s)) : [];
+    ws ? rows.map((s) => summary(viewer, ws, s, byId, memberNames)) : [];
   const mine = records
     .filter((s) => own(viewer, s))
     .sort(byKey((s) => s.submittedAt, -1));

@@ -129,13 +129,16 @@ export class BillingApiSubgraph
         requireProtection: !allowOpenPolicy,
         // Host READ on invoices follows the app drive's READ (14 L6): the
         // host's own decision, with the id resolved the sanctioned way.
-        canReadDrive: async (appDriveId, address) =>
-          this.authorizationService.canRead(
-            await createCanonicalDocumentIdResolver(this.readClient)(
-              appDriveId,
+        canReadDrive: async (appDriveId, addresses) => {
+          const canonical = await createCanonicalDocumentIdResolver(
+            this.readClient,
+          )(appDriveId);
+          return Promise.all(
+            addresses.map((address) =>
+              this.authorizationService.canRead(canonical, address),
             ),
-            address,
-          ),
+          );
+        },
       });
       this.#api = createBillingApi(documents, {
         allowOpenPolicy,
@@ -150,10 +153,14 @@ export class BillingApiSubgraph
         // SL2). An index without tables is not ready, not a missing K (C12).
         hostKey: () => BillingIndex.hostKey(this.relationalDb),
         // READ rows an earlier billing key granted stay billing-api's (07e).
-        managedGranters: async () =>
+        // Reuse the host did already read by `hostKey()` when supplied.
+        managedGranters: async (hostDid) =>
           (
             await trustedBillingDids({
-              hostDid: await BillingIndex.hostKeyDid(this.relationalDb),
+              hostDid:
+                hostDid === undefined
+                  ? await BillingIndex.hostKeyDid(this.relationalDb)
+                  : (hostDid ?? undefined),
             })
           ).slice(1),
         onUnexpected: (error) => console.error("[billing-api]", error),
@@ -309,7 +316,9 @@ export class BillingApiSubgraph
         this.resolveCanonicalDocumentId(identifier, request),
       isListedAdmin: () => this.isListedAdmin(request),
       documentType: async (canonicalId) => {
-        const document = await this.clientsOf(request).read.get(canonicalId);
+        const document = await this.clientsOf(request).read.get(canonicalId, {
+          scopes: ["document"],
+        });
         return document.header.documentType;
       },
     };

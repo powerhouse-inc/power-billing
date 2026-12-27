@@ -39,6 +39,7 @@ import {
   type BillingRequest,
   type WorkspaceAction,
   type WorkspaceLookup,
+  type WorkspaceRead,
   type WorkspaceRef,
   type WorkspaceState,
 } from "./documents.js";
@@ -75,6 +76,7 @@ import { createLiveChangeHub } from "./live.js";
 import {
   AccessRemovalFailed,
   chainOf,
+  createReadersContext,
   readersOf,
   type ReaderGranter,
 } from "./readers.js";
@@ -84,6 +86,8 @@ import {
   detail,
   evidenceOf,
   has,
+  indexMemberNames,
+  indexRecords,
   mayActOnOwn,
   readablePrevious,
   sharedSummary,
@@ -429,8 +433,9 @@ export type BillingApiOptions = {
   /**
    * Earlier billing keys' dids (BILLING_SIGNER_PREVIOUS_DIDS): READ rows they
    * granted are billing-api's too, so a key rotation moves them to K (07e).
+   * Receives `hostDid` already read from `hostKey()` when available.
    */
-  managedGranters?: () => Promise<readonly string[]>;
+  managedGranters?: (hostDid?: string | null) => Promise<readonly string[]>;
   /**
    * Records repaired before one command at most (default 5, oldest first);
    * the rest wait for the next command (07e review M4). The background
@@ -508,6 +513,12 @@ export type WorkspaceRepairs = {
   workspaceId: string;
   due: number;
   repaired: number;
+};
+
+type LoadedWorkspace = WorkspaceRead & {
+  ref: WorkspaceRef;
+  /** Served from this process's write-through entry, not the index (23b L2). */
+  fromCache: boolean;
 };
 
 /**
@@ -755,9 +766,13 @@ export function createBillingApi(
     return caller;
   }
 
-  async function billingSigner(): Promise<BillingSigner> {
+  async function billingSignerWithHost(): Promise<{
+    signer: BillingSigner;
+    hostDid?: string | null;
+  }> {
     if (!options.loadSigner) return fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
     let signer: BillingSigner;
+    let hostDid: string | null | undefined;
     let notReady = false;
     try {
       signer = await options.loadSigner();
@@ -772,13 +787,18 @@ export function createBillingApi(
         if (!hostKey.did || hostKey.did === signer.did) {
           throw new Error("host key");
         }
+        hostDid = hostKey.did;
       }
     } catch {
       if (notReady) return fail("UNAVAILABLE", INDEX_NOT_READY);
       // Never pass the loader's error on: it may describe the key.
       return fail("UNAVAILABLE", SIGNER_UNAVAILABLE);
     }
-    return signer;
+    return { signer, hostDid };
+  }
+
+  async function billingSigner(): Promise<BillingSigner> {
+    return (await billingSignerWithHost()).signer;
   }
 
   /**
@@ -841,7 +861,11 @@ export function createBillingApi(
   async function lookupWorkspaceRef(
     caller: Caller,
     request: BillingRequest,
-  ): Promise<{ ref: WorkspaceRef; fromCache: boolean } | null> {
+  ): Promise<{
+    ref: WorkspaceRef;
+    fromCache: boolean;
+    read?: WorkspaceRead;
+  } | null> {
     const appDriveId = caller.driveId;
     // Persisted processor rows can outlive the process that loaded K. An
     // index without tables is not ready (C12): the lag entry may still serve.
@@ -851,7 +875,7 @@ export function createBillingApi(
     } catch (error) {
       if (!isIndexNotReady(error)) throw error;
     }
-    const lookup: Awaited<ReturnType<typeof documents.findWorkspace>> =
+    const lookup: WorkspaceLookup =
       managed === null
         ? { kind: "unavailable", reason: "INDEX_NOT_READY" }
         : await documents.findWorkspace(appDriveId, managed);
@@ -860,7 +884,7 @@ export function createBillingApi(
     const lagging = !!cached && now().getTime() < cached.graceUntil;
     switch (lookup.kind) {
       case "found": {
-        const winner = lookup.workspace;
+        const { workspace: winner, read } = lookup;
         // Another replica won the binding race (07c review M3).
         // The duplicate is ignored here; only a mutation retires it, and the
         // entry moves to the winner once it has (07c SM2).
@@ -878,10 +902,10 @@ export function createBillingApi(
             ))
           )
         ) {
-          return { ref: winner, fromCache: false };
+          return { ref: winner, fromCache: false, read };
         }
         knownWorkspaces.set(appDriveId, { ref: winner, graceUntil: 0 });
-        return { ref: winner, fromCache: false };
+        return { ref: winner, fromCache: false, read };
       }
       case "none":
         knownWorkspaces.delete(appDriveId);
@@ -929,21 +953,39 @@ export function createBillingApi(
   async function loadWorkspace(
     caller: Caller,
     request: BillingRequest,
-  ): Promise<{
-    ref: WorkspaceRef;
-    state: WorkspaceState;
-    revision: number;
-    /** Served from this process's write-through entry, not the index (23b L2). */
-    fromCache: boolean;
-  } | null> {
+  ): Promise<LoadedWorkspace | null> {
     const appDriveId = caller.driveId;
     const lookup = await lookupWorkspaceRef(caller, request);
     if (!lookup) return null;
     const { ref, fromCache } = lookup;
-    const { state, revision } = await documents.readWorkspaceRevision(
-      ref.workspaceId,
-      request,
-    );
+    const { state, revision } =
+      lookup.read ??
+      (await documents.readWorkspaceRevision(ref.workspaceId, request));
+    assertWorkspaceBelongs(appDriveId, ref, state);
+    if (fromCache) {
+      const evidence = await documents.inspectWorkspace(ref);
+      if (!evidence.readable && evidence.unsafe) {
+        options.onUnexpected?.(
+          new Error(
+            `WORKSPACE_UNSAFE: workspace ${ref.workspaceId} of drive ${appDriveId}: ${evidence.unsafe}.`,
+          ),
+        );
+        fail("UNAVAILABLE", workspaceUnsafe(evidence.unsafe));
+      }
+      if (
+        !judgeCandidate(appDriveId, { ...ref, retired: false }, evidence).accept
+      ) {
+        fail("UNAVAILABLE", "Billing cannot verify the new workspace yet.");
+      }
+    }
+    return { ref, state, revision, fromCache };
+  }
+
+  function assertWorkspaceBelongs(
+    appDriveId: string,
+    ref: WorkspaceRef,
+    state: WorkspaceState,
+  ): void {
     const organization = state.organization;
     // The document must belong to this drive and ledger (07c review M4).
     const belongs =
@@ -965,23 +1007,16 @@ export function createBillingApi(
       }
       fail("UNAVAILABLE", "Billing cannot verify the bound workspace.");
     }
-    if (fromCache) {
-      const evidence = await documents.inspectWorkspace(ref);
-      if (!evidence.readable && evidence.unsafe) {
-        options.onUnexpected?.(
-          new Error(
-            `WORKSPACE_UNSAFE: workspace ${ref.workspaceId} of drive ${appDriveId}: ${evidence.unsafe}.`,
-          ),
-        );
-        fail("UNAVAILABLE", workspaceUnsafe(evidence.unsafe));
-      }
-      if (
-        !judgeCandidate(appDriveId, { ...ref, retired: false }, evidence).accept
-      ) {
-        fail("UNAVAILABLE", "Billing cannot verify the new workspace yet.");
-      }
-    }
-    return { ref, state, revision, fromCache };
+  }
+
+  async function readVerifiedWorkspace(
+    caller: Caller,
+    ref: WorkspaceRef,
+    request: BillingRequest,
+  ): Promise<WorkspaceState> {
+    const state = await documents.readWorkspace(ref.workspaceId, request);
+    assertWorkspaceBelongs(caller.driveId, ref, state);
+    return state;
   }
 
   function viewerOf(caller: Caller, ws: WorkspaceState | null): Viewer {
@@ -1009,9 +1044,11 @@ export function createBillingApi(
   async function workspaceFor(
     caller: Caller,
     request: BillingRequest,
+    knownRef?: WorkspaceRef,
   ): Promise<Workspace> {
-    const loaded = await loadWorkspace(caller, request);
-    const ws = loaded?.state ?? null;
+    const ws = knownRef
+      ? await readVerifiedWorkspace(caller, knownRef, request)
+      : ((await loadWorkspace(caller, request))?.state ?? null);
     return workspaceView(
       caller.driveId,
       ws,
@@ -1034,22 +1071,23 @@ export function createBillingApi(
     // Everything would be open to all of nobody.
     if (readers.length === 0) throw new Error("Nobody to read Billing for");
     const request: BillingRequest = {};
-    const callers = await Promise.all(
-      readers.map(async (reader): Promise<Caller> => ({
-        address: reader.toLowerCase(),
-        driveId,
-        hostAdmin: false,
-        canWrite: false,
-        // As `authorize` admits them.
-        restricted: !(await documents.canReadDrive(driveId, reader)),
-      })),
-    );
+    const readable = await documents.canReadDrive(driveId, readers);
+    const callers: Caller[] = readers.map((reader, index) => ({
+      address: reader.toLowerCase(),
+      driveId,
+      hostAdmin: false,
+      canWrite: false,
+      // As `authorize` admits them.
+      restricted: !readable[index],
+    }));
     const state = (await loadWorkspace(callers[0], request))?.state;
     if (!state?.organization?.active) return null;
     const viewers = callers.map((caller) => viewerOf(caller, state));
     const { submissions } = state;
+    const byId = indexRecords(submissions);
+    const memberNames = indexMemberNames(state.members);
     const open = submissions.filter((s) =>
-      viewers.every((viewer) => canView(viewer, submissions, s)),
+      viewers.every((viewer) => canView(viewer, submissions, s, byId)),
     );
     const { policies, policyRequest } = workspaceView(
       driveId,
@@ -1060,19 +1098,21 @@ export function createBillingApi(
     const isForAdmins = viewers.every((viewer) => has(viewer, "admin"));
     return {
       organization: state.organization.name,
-      submissions: open.map((s) => sharedSummary(viewers, state, s)),
+      submissions: open.map((s) =>
+        sharedSummary(viewers, state, s, byId, memberNames),
+      ),
       async detail(id) {
         const record = findRecord(open, id);
         if (!record) return null;
         // What changed is for those who may open the version before.
         const least =
           viewers.find(
-            (viewer) => !readablePrevious(viewer, submissions, record),
+            (viewer) => !readablePrevious(viewer, submissions, record, byId),
           ) ?? viewers[0];
         const { status, invoice, evidence, payments, history, changes } =
           await detailOf(least, state, record, request);
         return {
-          ...sharedSummary(viewers, state, record),
+          ...sharedSummary(viewers, state, record, byId, memberNames),
           ...{ status, invoice, evidence, payments, history, changes },
         };
       },
@@ -1579,7 +1619,13 @@ export function createBillingApi(
       // access loses it before the directory changes (07e review M3), and
       // only the records whose readers change are written (M4).
       narrowed = null;
-      changed = await narrowBefore(ref, repaired, [save], null);
+      changed = await narrowBefore(
+        ref,
+        repaired,
+        [save],
+        null,
+        repaired === state ? preview : undefined,
+      );
       narrowed = changed;
       assertActionsApplied(
         await documents.dispatchWorkspace(ref.workspaceId, [save], request),
@@ -1598,7 +1644,7 @@ export function createBillingApi(
     // C4: a submit or decision that landed after `repaired` was read and
     // synced its readers under the old directory is synced again too.
     await syncAfter(ref, changed, request, caller.driveId, repaired);
-    return { workspace: await workspaceFor(caller, request) };
+    return { workspace: await workspaceFor(caller, request, ref) };
   }
 
   /**
@@ -1650,7 +1696,7 @@ export function createBillingApi(
       await documents.dispatchWorkspace(ref.workspaceId, [action], request),
       1,
     );
-    return { workspace: await workspaceFor(caller, request) };
+    return { workspace: await workspaceFor(caller, request, ref) };
   }
 
   /**
@@ -1691,7 +1737,7 @@ export function createBillingApi(
       await documents.dispatchWorkspace(ref.workspaceId, [action], request),
       1,
     );
-    return { workspace: await workspaceFor(caller, request) };
+    return { workspace: await workspaceFor(caller, request, ref) };
   }
 
   /**
@@ -1720,7 +1766,7 @@ export function createBillingApi(
       await documents.dispatchWorkspace(ref.workspaceId, [action], request),
       1,
     );
-    return { workspace: await workspaceFor(caller, request) };
+    return { workspace: await workspaceFor(caller, request, ref) };
   }
 
   /**
@@ -2325,11 +2371,17 @@ export function createBillingApi(
       caller.address,
       at,
     );
-    dryRunWorkspace(state, begin, applied);
+    const preview = dryRunWorkspace(state, begin, applied);
     dryRunDecision(invoice, invoiceAction);
     // Who loses READ when the decision applies loses it before BEGIN (07e
     // review M3); a FAILED or refused decision gets it back with the sync below.
-    await narrowBefore(ref, state, [begin, applied], chainIds(state, id));
+    await narrowBefore(
+      ref,
+      state,
+      [begin, applied],
+      chainIds(state, id),
+      preview,
+    );
     try {
       assertActionsApplied(
         await documents.dispatchWorkspace(ref.workspaceId, [begin], request),
@@ -2379,7 +2431,7 @@ export function createBillingApi(
     // Status decides who reads it, in the same command (design 07 D4).
     await syncAfter(ref, chainIds(state, id), request);
     if (outcome.kind === "refused") fail(outcome.code, outcome.message);
-    return output(caller, request, id, {}, true);
+    return output(caller, request, id, {}, true, ref);
   }
 
   /**
@@ -2488,9 +2540,11 @@ export function createBillingApi(
     id: string,
     extra: Partial<CommandOutput> = {},
     actedOn = false,
+    knownRef?: WorkspaceRef,
   ): Promise<CommandOutput> {
-    const loaded = await loadWorkspace(caller, request);
-    const ws = loaded?.state ?? null;
+    const ws = knownRef
+      ? await readVerifiedWorkspace(caller, knownRef, request)
+      : ((await loadWorkspace(caller, request))?.state ?? null);
     const viewer = viewerOf(caller, ws);
     const workspace = workspaceView(
       caller.driveId,
@@ -2574,7 +2628,7 @@ export function createBillingApi(
         }
         if (previous.phase === "PUBLISHED") {
           await syncChain(ref, id, request);
-          return output(caller, request, id, { duplicate: true });
+          return output(caller, request, id, { duplicate: true }, false, ref);
         }
       } else {
         // An own claim on this number whose publish stopped: while its job
@@ -2649,7 +2703,7 @@ export function createBillingApi(
       await publish(caller, ref, claimed, invoice, chosen, request);
       // The new version, and for a correction every earlier one (ADR 0007).
       await syncChain(ref, id, request);
-      return output(caller, request, id, { duplicate: false });
+      return output(caller, request, id, { duplicate: false }, false, ref);
     });
   }
 
@@ -2918,9 +2972,9 @@ export function createBillingApi(
 
   /** billing-api's rows: granted by K, and by earlier billing keys (rotation). */
   async function granter(): Promise<ReaderGranter> {
-    const { did } = await billingSigner();
-    const managed = (await options.managedGranters?.()) ?? [];
-    return { marker: did, managed: [did, ...managed] };
+    const { signer, hostDid } = await billingSignerWithHost();
+    const managed = (await options.managedGranters?.(hostDid)) ?? [];
+    return { marker: signer.did, managed: [signer.did, ...managed] };
   }
 
   /** Ids of every record in the correction chain of `id`. */
@@ -3013,9 +3067,7 @@ export function createBillingApi(
     const appDriveId = state.organization?.appDriveId;
     if (!appDriveId) return new Set();
     const addresses = state.members.map((m) => m.address.toLowerCase());
-    const allowed = await Promise.all(
-      addresses.map((address) => documents.canReadDrive(appDriveId, address)),
-    );
+    const allowed = await documents.canReadDrive(appDriveId, addresses);
     return new Set(addresses.filter((_, index) => !allowed[index]));
   }
 
@@ -3037,6 +3089,7 @@ export function createBillingApi(
       pass?: SweepPass;
       appDriveId?: string;
       since?: WorkspaceState;
+      granter?: ReaderGranter;
     } = {},
   ): Promise<ReaderTotals> {
     const { pass, appDriveId, since } = optionsForSync;
@@ -3049,7 +3102,7 @@ export function createBillingApi(
     let by: ReaderGranter;
     let state: WorkspaceState;
     try {
-      by = await granter();
+      by = optionsForSync.granter ?? (await granter());
       state = await documents.readWorkspace(ref.workspaceId, request);
     } catch (error) {
       options.onUnexpected?.(error);
@@ -3148,23 +3201,31 @@ export function createBillingApi(
       totals.removalErrors += 1;
       return totals;
     }
+    const idSet = ids === null ? null : new Set(ids);
     const inScope = (s: SubmissionRecord) =>
       s.documentId != null &&
-      (ids === null ||
-        ids.includes(s.id) ||
+      (idSet === null ||
+        idSet.has(s.id) ||
         (seenBefore !== null && seenBefore.get(s.id) !== JSON.stringify(s)));
     /** The readers each record had when it was considered. */
     const considered = new Map<string, string>();
     const apply = async (records: readonly SubmissionRecord[]) => {
+      const ctx = createReadersContext(state);
       for (const record of records) {
         const documentId = record.documentId!;
-        const readers = readersOf(state, record, lacking);
+        const readers = readersOf(state, record, lacking, ctx);
         const key = readers.join(",");
         considered.set(record.id, key);
         await applyRows(documentId, readers, key);
       }
     };
     await apply(state.submissions.filter(inScope));
+    // During an idle background sweep where pass 1 wrote nothing and had no
+    // errors, no stale grant could have been written, so skip the redundant
+    // second workspace read, drive-read check, and full submission scan.
+    if (pass && totals.documents === 0 && totals.errors === 0) {
+      return totals;
+    }
     try {
       state = await documents.readWorkspace(ref.workspaceId, request);
       await syncDrive();
@@ -3175,11 +3236,13 @@ export function createBillingApi(
       totals.removalErrors += 1;
       return totals;
     }
+    const secondCtx = createReadersContext(state);
     await apply(
       state.submissions.filter(
         (s) =>
           inScope(s) &&
-          considered.get(s.id) !== readersOf(state, s, lacking).join(","),
+          considered.get(s.id) !==
+            readersOf(state, s, lacking, secondCtx).join(","),
       ),
     );
     return totals;
@@ -3200,12 +3263,17 @@ export function createBillingApi(
     state: WorkspaceState,
     actions: WorkspaceAction[],
     ids: readonly string[] | null,
+    preview?: WorkspaceState,
   ): Promise<string[]> {
     let next: WorkspaceState;
-    try {
-      next = dryRunWorkspace(state, ...actions);
-    } catch {
-      return [];
+    if (preview) {
+      next = preview;
+    } else {
+      try {
+        next = dryRunWorkspace(state, ...actions);
+      } catch {
+        return [];
+      }
     }
     const changed: string[] = [];
     let by: ReaderGranter | null = null;
@@ -3216,14 +3284,17 @@ export function createBillingApi(
       options.onUnexpected?.(error);
       return fail("UNAVAILABLE", ACCESS_NOT_REMOVED);
     }
+    const idSet = ids === null ? null : new Set(ids);
+    const beforeCtx = createReadersContext(state);
+    const afterCtx = createReadersContext(next);
     for (const record of state.submissions) {
-      if (!record.documentId || (ids !== null && !ids.includes(record.id))) {
+      if (!record.documentId || (idSet !== null && !idSet.has(record.id))) {
         continue;
       }
       // Direct grants made before an app-drive revocation can still exist.
-      const before = readersOf(state, record);
-      const later = findRecord(next.submissions, record.id);
-      const after = later ? readersOf(next, later, lacking) : [];
+      const before = readersOf(state, record, undefined, beforeCtx);
+      const later = afterCtx.byId.get(record.id) ?? null;
+      const after = later ? readersOf(next, later, lacking, afterCtx) : [];
       if (before.join(",") === after.join(",")) continue;
       changed.push(record.id);
       const keep = before.filter((address) => after.includes(address));
@@ -3676,7 +3747,12 @@ export function createBillingApi(
         add(
           await withDriveLock(
             appDriveId,
-            () => syncReaders(ref, null, request, { pass, appDriveId }),
+            () =>
+              syncReaders(ref, null, request, {
+                pass,
+                appDriveId,
+                granter: by,
+              }),
             "sweep",
           ),
         );
@@ -3915,7 +3991,7 @@ export function createBillingApi(
           callerAddress: caller.address,
           workspaceId: loaded.ref.workspaceId,
           ledgerDriveId: loaded.ref.ledgerDriveId,
-          checkBeforeEmit: async () => {
+          checkBeforeEmit: async (once) => {
             if (isMember) {
               try {
                 await host.assertCanRead(caller.driveId, request);
@@ -3927,9 +4003,16 @@ export function createBillingApi(
             }
             let fresh: Awaited<ReturnType<typeof loadWorkspace>>;
             try {
-              fresh = await loadWorkspace(
-                { ...caller, canWrite: false },
-                request,
+              fresh = await once(() =>
+                loadWorkspace(
+                  {
+                    address: caller.address,
+                    driveId: caller.driveId,
+                    hostAdmin: false,
+                    canWrite: false,
+                  },
+                  request,
+                ),
               );
             } catch (error) {
               if (
