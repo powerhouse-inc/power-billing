@@ -230,6 +230,30 @@ describe("installEditorNetworkGuard", () => {
     release();
   });
 
+  it("refuses Renown profile lookups on any host while a history is open", async () => {
+    const { sent, target } = fakeWindow();
+    const release = installEditorNetworkGuard(target);
+    const lookups = [
+      "https://www.renown.id/api/profile",
+      "https://renown.example/api/profile/",
+    ];
+    const releaseHistory = holdDraftHistory();
+    for (const lookup of lookups) {
+      await expect(target.fetch(lookup, { method: "POST" })).rejects.toThrow(
+        "Billing stopped the history view from looking up a signer at",
+      );
+    }
+    await target.fetch("https://www.renown.id/api/other");
+    expect(sent).toEqual(["https://www.renown.id/api/other"]);
+
+    releaseHistory();
+    for (const lookup of lookups) {
+      await target.fetch(lookup, { method: "POST" });
+    }
+    expect(sent).toHaveLength(3);
+    release();
+  });
+
   it("stays on until the last guarded editor closes, then restores fetch", async () => {
     const { target } = fakeWindow();
     const original = target.fetch;
