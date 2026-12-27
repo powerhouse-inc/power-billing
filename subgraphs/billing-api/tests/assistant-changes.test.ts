@@ -56,6 +56,8 @@ function bot(t: Billing, owner: string, ...others: string[]) {
       planFrom(plan);
       return plan;
     },
+    may: (name: string, who: string, todo: unknown) =>
+      change(name).may(who.toLowerCase(), todo, ctx),
     run: (name: string, todo: unknown, by: Partial<ChangeContext["by"]> = {}) =>
       change(name).run(JSON.parse(JSON.stringify(todo)), {
         ...ctx,
@@ -187,6 +189,19 @@ describe("what a bot may propose to change in Billing", () => {
     await expect(
       bot(t, owner).plan("returnInvoice", { ...REASON, number }),
     ).rejects.toThrow(/You can't return|There is no invoice/);
+  });
+
+  it("says that only the bot's owner may, about an invoice they see", async () => {
+    const t = await team();
+    await t.submit(ALICE, "a-1", {}, "A-1");
+    const rex = bot(t, RITA2);
+    const { todo } = await rex.plan("returnInvoice", REASON);
+    expect(await rex.may("returnInvoice", RITA2, todo)).toBe(true);
+    expect(await rex.may("returnInvoice", BOB, todo)).toBe(false);
+    const read = bot(t, RITA2, BOB);
+    expect(await read.may("returnInvoice", RITA2, todo)).toBe(false);
+    // Bob doesn't see Alice's invoice.
+    expect(await bot(t, BOB).may("returnInvoice", BOB, todo)).toBe(false);
   });
 
   it("still meets Billing's own refusal when the plan was made up", async () => {

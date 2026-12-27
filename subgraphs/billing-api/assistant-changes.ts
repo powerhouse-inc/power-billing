@@ -195,13 +195,23 @@ export function billingChanges(read: ReadShared) {
         // Nobody has the Switchboard's right to write to an invoice: Billing
         // decides by role, and `asOwner` and Billing itself see to that here.
         // So the drive is what is named. Without any, a chat refuses the plan.
-        // The chat asks for the right to write there, which Billing gives no
-        // member: where the drive is protected, only who has it otherwise
-        // gets a card (ADR 0028).
+        // An older Power Chat asks for the right to write there, which Billing
+        // gives no member. A newer one asks `may` instead (ADR 0028).
         touches: [ctx.driveId],
         basis: `${row.id} ${todo.basis}`,
         todo,
       };
+    },
+    /**
+     * For the bot's owner alone, about an invoice they see. Whether their role
+     * lets them, and the invoice's state, `plan` says with a reason.
+     */
+    async may(who: string, todo: unknown, ctx: AssistantContext) {
+      const { readers, shared } = await open(read, ctx);
+      if (readers.length !== 1 || readers[0] !== who.toLowerCase())
+        return false;
+      const { submissionId } = todo as Todo;
+      return !!shared?.submissions.some(({ id }) => id === submissionId);
     },
     async run(todo: unknown, ctx: ChangeContext) {
       const given = todo as Todo;
