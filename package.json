@@ -87,7 +87,7 @@
     "design": "node design-system/build.mjs"
   },
   "dependencies": {
-    "@powerhousedao/invoice": "2.0.16",
+    "@powerhousedao/invoice": "2.0.18",
     "@react-pdf/renderer": "4.9.2",
     "countries-list": "3.4.1",
     "graphql-ws": "6.0.7",
