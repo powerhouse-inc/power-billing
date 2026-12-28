@@ -14,7 +14,7 @@
       "scalars/*": ["./scalars/*/index.ts"],
       "subgraphs": ["./subgraphs/index.ts"],
       "subgraphs/*": ["./subgraphs/*/index.ts"],
-      // Connect's routes plus hosts/connect/routes/, once Vetra, a build or npm run tsc
+      // Connect's routes plus hosts/connect/routes/, once Vetra, a build or bun run tsc
       // generates the tree; until then the imports fall back to core's own tree.
       "@powerhousedao/connect-core/route-tree": ["./.ph/connect-routes.gen.ts"],
       "@powerhousedao/connect/route-tree": ["./.ph/connect-routes.gen.ts"]

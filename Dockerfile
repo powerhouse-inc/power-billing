@@ -7,6 +7,9 @@
 #   docker build --target switchboard -t <registry>/<project>/switchboard:<tag> .
 # =============================================================================
 
+# Bun for the stages below
+FROM oven/bun:1.4.5-alpine AS bun
+
 # -----------------------------------------------------------------------------
 # Base stage: Common setup for building
 # -----------------------------------------------------------------------------
@@ -18,32 +21,33 @@ WORKDIR /app
 RUN apk add --no-cache python3 make g++ git bash \
     && ln -sf /usr/bin/python3 /usr/bin/python
 
-# Setup pnpm
-ENV PNPM_HOME="/pnpm"
-ENV PATH="$PNPM_HOME/bin:$PNPM_HOME:$PATH"
-RUN corepack enable && corepack prepare pnpm@latest --activate
+# Setup Bun. Global packages go to $BUN_INSTALL
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+RUN ln -s bun /usr/local/bin/bunx
+ENV BUN_INSTALL="/bun"
+ENV PATH="$BUN_INSTALL/bin:$PATH"
 
 # Configure JSR registry
-RUN pnpm config set @jsr:registry https://npm.jsr.io
+RUN echo "@jsr:registry=https://npm.jsr.io" >> /root/.npmrc
 
 # Build arguments
 ARG TAG=latest
 ARG PH_CONNECT_BASE_PATH="/"
 
 # Install ph-cmd, prisma, and oxfmt globally
-RUN pnpm add -g ph-cmd@$TAG prisma@5.17.0 oxfmt
+RUN bun add -g ph-cmd@$TAG prisma@5.17.0 oxfmt
 
 # Initialize project based on tag (dev/staging/latest)
 RUN case "$TAG" in \
-        *dev*) ph init project --dev --package-manager pnpm ;; \
-        *staging*) ph init project --staging --package-manager pnpm ;; \
-        *) ph init project --package-manager pnpm ;; \
+        *dev*) ph init project --dev --package-manager bun ;; \
+        *staging*) ph init project --staging --package-manager bun ;; \
+        *) ph init project --package-manager bun ;; \
     esac
 
 WORKDIR /app/project
 
 # Copy package files for the current package
-COPY package.json pnpm-lock.yaml ./
+COPY package.json bun.lock ./
 
 # Install the current package (this package)
 ARG PACKAGE_NAME
@@ -52,7 +56,7 @@ RUN if [ -n "$PACKAGE_NAME" ]; then \
         ph install "$PACKAGE_NAME"; \
     else \
         echo "Warning: PACKAGE_NAME not provided, using local build"; \
-        pnpm install; \
+        bun install; \
     fi
 
 # Regenerate Prisma client for Alpine Linux
@@ -107,17 +111,18 @@ WORKDIR /app
 # Install runtime dependencies
 RUN apk add --no-cache curl openssl
 
-# Setup pnpm
-ENV PNPM_HOME="/pnpm"
-ENV PATH="$PNPM_HOME/bin:$PNPM_HOME:$PATH"
-RUN corepack enable && corepack prepare pnpm@latest --activate
+# Setup Bun. Global packages go to $BUN_INSTALL
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+RUN ln -s bun /usr/local/bin/bunx
+ENV BUN_INSTALL="/bun"
+ENV PATH="$BUN_INSTALL/bin:$PATH"
 
 # Configure JSR registry
-RUN pnpm config set @jsr:registry https://npm.jsr.io
+RUN echo "@jsr:registry=https://npm.jsr.io" >> /root/.npmrc
 
 # Install ph-cmd and prisma globally (needed at runtime)
 ARG TAG=latest
-RUN pnpm add -g ph-cmd@$TAG prisma@5.17.0
+RUN bun add -g ph-cmd@$TAG prisma@5.17.0
 
 # Copy built project from build stage
 COPY --from=base /app/project /app/project

@@ -1,6 +1,6 @@
 {
   // Type-checks hosts/*/host.js against the runners' host types
-  // (`npm run tsc` runs `tsc -p hosts`). Generated outputs.js files are
+  // (`bun run tsc` runs `tsc -p hosts`). Generated outputs.js files are
   // typed by their outputs.d.ts.
   "extends": "../tsconfig.json",
   "compilerOptions": {

@@ -34,7 +34,7 @@ on:
 
 env:
   NODE_VERSION: "24"
-  PNPM_VERSION: "10"
+  BUN_VERSION: "1.4.5"
   DOCKER_REGISTRY: cr.vetra.io
   GHCR_REGISTRY: ghcr.io
 
@@ -138,16 +138,15 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
+      - name: Install Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          version: ${{ env.PNPM_VERSION }}
+          bun-version: ${{ env.BUN_VERSION }}
 
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: "pnpm"
 
       - name: Configure git
         run: |
@@ -158,22 +157,22 @@ jobs:
         run: |
           CHANNEL="${{ needs.prepare.outputs.channel }}"
           case "$CHANNEL" in
-            dev) pnpm add -g @powerhousedao/ph-cli@dev ;;
-            staging) pnpm add -g @powerhousedao/ph-cli@staging ;;
-            *) pnpm add -g @powerhousedao/ph-cli@latest ;;
+            dev) bun add -g @powerhousedao/ph-cli@dev ;;
+            staging) bun add -g @powerhousedao/ph-cli@staging ;;
+            *) bun add -g @powerhousedao/ph-cli@latest ;;
           esac
 
       - name: Update Powerhouse dependencies
         run: ph update
 
       - name: Install dependencies
-        run: pnpm install
+        run: bun install
 
       - name: Build package
-        run: pnpm build
+        run: bun run build
 
       - name: Run tests
-        run: pnpm test || true
+        run: bun run test || true
         continue-on-error: true
 
       - name: Bump version
@@ -185,10 +184,10 @@ jobs:
           # Determine new version
           if [ "$CHANNEL" = "latest" ] || [ "$CHANNEL" = "main" ]; then
             # For production, use patch bump
-            npm version patch --no-git-tag-version
+            bun pm version patch --no-git-tag-version
           else
             # For dev/staging, use prerelease
-            npm version prerelease --preid=$CHANNEL --no-git-tag-version
+            bun pm version prerelease --preid=$CHANNEL --no-git-tag-version
           fi
 
           NEW_VERSION=$(node -p "require('./package.json').version")
@@ -197,7 +196,7 @@ jobs:
 
       - name: Commit changes
         run: |
-          git add package.json pnpm-lock.yaml
+          git add package.json bun.lock
           git commit -m "chore: sync powerhouse dependencies to ${{ needs.prepare.outputs.version }}
 
           - Updated to powerhouse ${{ needs.prepare.outputs.version }}
@@ -214,6 +213,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           registry-url: "https://registry.npmjs.org"
 
+      # With npm, which comes with Node.js: `bun publish` can't write a provenance statement.
       - name: Publish to npm with provenance
         if: needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.npm_token_set == 'true'
         env:
@@ -222,9 +222,9 @@ jobs:
         run: |
           CHANNEL="${{ needs.prepare.outputs.channel }}"
           if [ "$CHANNEL" = "latest" ] || [ "$CHANNEL" = "main" ]; then
-            pnpm publish --access public --tag latest --no-git-checks
+            npm publish --access public --tag latest
           else
-            pnpm publish --access public --tag $CHANNEL --no-git-checks
+            npm publish --access public --tag $CHANNEL
           fi
 
       - name: Create git tag

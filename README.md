@@ -25,11 +25,14 @@ Billing is a Powerhouse Connect Drive App (`editors/billing/`, app id `billing`)
 
 ## Run the project
 
+This project uses [Bun](https://bun.com) 1.4.5 or later to install its dependencies and start its scripts. The scripts themselves run on Node.js 24 or later.
+
 ```bash
-npm run vetra
+bun install
+bun run vetra
 ```
 
-This runs `ph run vetra`: Vetra Studio and a Switchboard. The applications this project can run are its hosts, defined under `hosts/` and started with `ph run <host>` (for example `ph run vetra` or `ph run switchboard`). See `hosts/README.md`.
+`vetra` runs `ph run vetra`: Vetra Studio and a Switchboard. The applications this project can run are its hosts, defined under `hosts/` and started with `ph run <host>` (for example `ph run vetra` or `ph run switchboard`). See `hosts/README.md`.
 
 ## Add a module
 
@@ -43,11 +46,11 @@ This runs `ph run vetra`: Vetra Studio and a Switchboard. The applications this 
 | Processor                       | `ph generate processor --name <name>`                     |
 | Subgraph                        | `ph generate subgraph --name <name>`                      |
 
-Without a global install of `ph`, run the project's copy through your package manager, such as `npx ph-cli` or `pnpm exec ph-cli`.
+Without a global install of `ph`, run the project's copy: `bunx ph-cli`.
 
 A document model with a `<name>.json` file or a `gen/` folder, and a subgraph class that extends `BaseSubgraph` but not `Subgraph`, are legacy code. 6.4 removes support for them. See `13-legacy-and-migration/01-legacy-code.md` in the docs.
 
-## npm scripts
+## Scripts
 
 - `vetra`: runs the `vetra` host (`ph run vetra`): Vetra Studio and a Switchboard.
 - `connect`: runs the `connect` host (`ph run connect`).
@@ -66,12 +69,12 @@ A document model with a `<name>.json` file or a `gen/` folder, and a subgraph cl
 After a change, run these from the project root:
 
 ```bash
-npm run tsc
-npm run lint:fix
-npm run test
+bun run tsc
+bun run lint:fix
+bun run test
 ```
 
-After a change to a document model, also run `npm run test:coverage` and `ph model check`. See `01-get-started/07-check-your-work.md` in the docs.
+After a change to a document model, also run `bun run test:coverage` and `ph model check`. See `01-get-started/07-check-your-work.md` in the docs.
 
 ## Build and publish
 
