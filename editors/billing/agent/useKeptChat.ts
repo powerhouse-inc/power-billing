@@ -46,7 +46,7 @@ function updateParts(
             state: event.state,
             result: event.result,
             error: event.error
-              ? "Billing refused the tool or it failed."
+              ? "Billing refused this step, or it failed."
               : undefined,
           };
         if (event.type === "approval-request")

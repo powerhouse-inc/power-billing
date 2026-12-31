@@ -25,7 +25,7 @@ interface HistoryLoadState {
 /**
  * Read-only directory history ("Changes") for administrators (`workspace.can` includes `directoryHistory`).
  * Fetches pages newest-first via `directoryHistory`, supports "Load older" paging,
- * shows "Host operator" for null actors, and distinguishes the "too long" refusal.
+ * shows "Whoever runs your workspace" for null actors, and distinguishes the "too long" refusal.
  */
 export function DirectoryChangesPanel({
   revision,

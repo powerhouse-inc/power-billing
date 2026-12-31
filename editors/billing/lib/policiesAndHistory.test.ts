@@ -127,7 +127,7 @@ describe("policiesAndHistory helpers", () => {
 
     const formatted = formatDirectoryHistoryEntry(entry);
     expect(formatted.isHostOperator).toBe(true);
-    expect(formatted.actorLabel).toBe("Host operator");
+    expect(formatted.actorLabel).toBe("Whoever runs your workspace");
     expect(formatted.actorAddressShort).toBeNull();
     expect(formatted.changes[0]?.text).toBe("Created organization Powerhouse");
     expect(formatted.changes[1]?.text).toContain("Added Alice");

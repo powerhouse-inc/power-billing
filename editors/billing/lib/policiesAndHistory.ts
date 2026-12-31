@@ -337,7 +337,7 @@ export function formatDirectoryHistoryEntry(
 ): FormattedDirectoryHistoryEntry {
   const isHostOperator = entry.actor === null;
   const actorLabel = isHostOperator
-    ? "Host operator"
+    ? "Whoever runs your workspace"
     : entry.actorName.trim() || shortAddress(entry.actor!);
   const actorAddressShort = isHostOperator ? null : shortAddress(entry.actor!);
 

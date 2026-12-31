@@ -434,7 +434,9 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
       before: "op-2",
       limit: 50,
     });
-    expect(mounted.container.textContent).toContain("Host operator");
+    expect(mounted.container.textContent).toContain(
+      "Whoever runs your workspace",
+    );
     expect(mounted.container.textContent).toContain(
       "Created organization Powerhouse",
     );
