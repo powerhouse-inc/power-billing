@@ -11,6 +11,14 @@ export type Side = "left" | "right";
 
 /** Movement up to here is a finger's tremble, in pixels. */
 const SLOP = 10;
+/**
+ * Up to here a finger that goes sideways trembles. A phone's browser tells of
+ * one from its eighth pixel on, and what we let pass then is its scroll until
+ * the finger is lifted. That still glides when the swipe is done, and the next
+ * tap only halts it: the sidebar needed two taps to go. So a step at a slant is
+ * kept from it too, until it is sure; the browser can still scroll after that.
+ */
+const SIDE_SLOP = 6;
 /** How far a finger goes sideways until it is a swipe, in pixels. */
 const DISTANCE = 56;
 /** A finger that rested this long first holds something: a menu, selected text. */
@@ -30,21 +38,30 @@ export function followFinger() {
       isSide = false;
     },
     stop,
-    /** Where it goes, once that is sure, and whether it went far enough. */
-    move(x: number, y: number, at: number): { to: Side; done: boolean } | null {
+    /** Where it goes, whether that is sure yet, and whether it went far enough. */
+    move(
+      x: number,
+      y: number,
+      at: number,
+    ): { to: Side; sure: boolean; done: boolean } | null {
       if (!from) return null;
       const dx = x - from.x;
+      const to = dx > 0 ? "right" : "left";
       if (!isSide) {
         const across = Math.abs(dx);
         const along = Math.abs(y - from.y);
-        if (Math.max(across, along) <= SLOP) return null;
-        if (across <= along * 1.5 || at - from.at >= HOLD_MS) {
+        const goesSide = across > along * 1.5;
+        if (Math.max(across, along) <= (goesSide ? SIDE_SLOP : SLOP))
+          return across > SIDE_SLOP && across >= along
+            ? { to, sure: false, done: false }
+            : null;
+        if (!goesSide || at - from.at >= HOLD_MS) {
           stop();
           return null;
         }
         isSide = true;
       }
-      return { to: dx > 0 ? "right" : "left", done: Math.abs(dx) >= DISTANCE };
+      return { to, sure: true, done: Math.abs(dx) >= DISTANCE };
     },
   };
 }
@@ -132,7 +149,10 @@ export function useSwipe(on: boolean, to: Side, onSwipe: () => void) {
             !event.defaultPrevented &&
             target instanceof Element &&
             maySwipe(target, area, to);
-          if (!isOurs) return finger.stop();
+          if (!isOurs) {
+            if (way.sure) finger.stop();
+            return;
+          }
         }
         // Else the browser takes a quick swipe for a scroll, and the tap that
         // follows it only for a halt.
