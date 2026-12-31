@@ -81,7 +81,7 @@
     "check-circular-imports": "npx dpdm -T ./index.ts",
     "generate": "ph-cli generate",
     "connect": "ph-cli run connect",
-    "build": "ph-cli build && node scripts/check-browser-imports.mjs",
+    "build": "ph-cli build && node scripts/lighter-style.ts && node scripts/check-browser-imports.mjs",
     "vetra": "ph-cli run vetra",
     "mcp": "ph-cli mcp",
     "design": "node design-system/build.mjs"
