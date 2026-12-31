@@ -112,7 +112,7 @@ describe("private index registry", () => {
     reactor.port.listRemotes = () => null;
     expect(await registry.read(account)).toMatchObject({ kind: "refused" });
     await expect(registry.ensureIndex(account)).rejects.toThrow(
-      /local reactor/,
+      /cannot keep a draft on this device/,
     );
     expect(reactor.writes).toEqual([]);
   });
@@ -126,10 +126,12 @@ describe("private index registry", () => {
     });
     const account = accountOf(ALICE);
     const read = await registry.read(account);
-    expect(read.kind === "refused" && read.reason).toMatch(/browser storage/);
+    expect(read.kind === "refused" && read.reason).toMatch(
+      /keeps nothing for this site/,
+    );
     registry.retire(account);
     await expect(registry.ensureIndex(account)).rejects.toThrow(
-      /browser storage/,
+      /keeps nothing for this site/,
     );
     expect(reactor.writes).toEqual([]);
   });
@@ -307,7 +309,7 @@ describe("private index registry", () => {
       return id;
     };
     await expect(created.registry.ensureIndex(created.account)).rejects.toThrow(
-      /added to another drive.*some-drive/,
+      /added to another drive or document, so/,
     );
     expect(
       created.reactor.writes.filter((w) => w.startsWith("index-ops")),

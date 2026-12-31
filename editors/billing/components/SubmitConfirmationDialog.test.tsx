@@ -390,7 +390,7 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
     const text = mounted.container.textContent;
     expect(text).toContain("only when you select Submit for payment");
     expect(text).toContain(
-      "If Powerhouse refuses the submission, files already uploaded stay on its Switchboard",
+      "If Powerhouse refuses the submission, files already uploaded stay stored with Powerhouse",
     );
     expect(text).toContain("Billing cannot delete them");
 

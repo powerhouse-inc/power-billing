@@ -257,33 +257,39 @@ export function browserLock(): Lock {
   return (name, run) => locks.request(name, run);
 }
 
+const UNKNOWN_HOST = "a host Billing cannot identify";
+
 export const DEVICE_DRIVE_SYNCING_REASON = `${OLD_DEVICE_DRIVE} is now connected to a place that Billing did not set up. Billing stopped saving to it to keep the drafts private. Remove that connection in Connect's drive settings, or reset this device's private space in Settings to start a new one.`;
 
 export const LEGACY_DRIVE_NOT_MIGRATED_REASON = `${OLD_DEVICE_DRIVE} is no longer migrated by Billing. Reset this device's private space in Settings to start a new private space on this device; that old drive and its drafts stay in Connect.`;
+
+/** The hosts in quotation marks: an address is a name here, not our words. */
+const named = (origins: readonly string[]): string =>
+  origins
+    .map((origin) => (origin === UNKNOWN_HOST ? origin : `"${origin}"`))
+    .join(", ");
 
 /** Where an old device drive syncs with the organization's host, or with a host Billing cannot identify. */
 export function deviceDriveSyncingWithOrganizationReason(
   origins: readonly string[],
 ): string {
-  return `${OLD_DEVICE_DRIVE} is now connected to your organization's host (${origins.join(", ")}). Billing stopped saving to it; drafts already in that drive may have reached that host. Remove that connection in Connect's drive settings; Billing checks again when it is gone.`;
+  return `${OLD_DEVICE_DRIVE} is now connected to your organization's host (${named(origins)}). Billing stopped saving to it; drafts already in that drive may have reached that host. Remove that connection in Connect's drive settings; Billing checks again when it is gone.`;
 }
 
 export function retiredDriveSyncingWithOrganizationReason(
   origins: readonly string[],
 ): string {
-  return `A "Billing · private drafts (this device)" drive you reset earlier is now connected to your organization's host (${origins.join(", ")}). Its drafts may have reached that host. Remove that connection in Connect's drive settings; Billing checks again when it is gone.`;
+  return `A "Billing · private drafts (this device)" drive you reset earlier is now connected to your organization's host (${named(origins)}). Its drafts may have reached that host. Remove that connection in Connect's drive settings; Billing checks again when it is gone.`;
 }
 
 export const DEVICE_INDEX_MISSING_REASON =
-  "Billing cannot find this device's private-draft settings. Reset this device's private space in Settings to start a new one; no draft is deleted.";
+  "This device's private-draft settings are missing. Reset this device's private space in Settings to start a new one; no draft is deleted.";
 
 export const NO_LOCAL_REACTOR_REASON =
   "This Connect cannot keep a draft on this device, so it would be stored somewhere else. Private drafts are not available here.";
 
 export const NO_BROWSER_STORAGE_REASON =
   "This browser keeps nothing for this site, so Billing cannot tell your own private-draft settings from ones that came from elsewhere. Allow this site to store data to use private drafts.";
-
-const UNKNOWN_HOST = "a host Billing cannot identify";
 
 export interface SyncProblem {
   reason: string;

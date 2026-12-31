@@ -195,7 +195,7 @@ async function historyOf(
     throw new Error("This draft is no longer in your private workspace.");
   }
   if (!index.readOperations) {
-    throw new Error("Billing cannot read the history of this draft here.");
+    throw new Error("The history of this draft is not available here.");
   }
   const operations = await index.readOperations(id, scope);
   if (ended()) throw new Error(SESSION_ENDED_REASON);

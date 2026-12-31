@@ -382,7 +382,7 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
       expect(redo).toHaveBeenCalledWith("draft-history-1", "global");
 
       // When the draft write check refuses, neither undo nor redo runs and the reason is shown.
-      mockSpace.writeProblem = "Draft linked to another drive";
+      mockSpace.writeProblem = "Your private draft is linked to another drive.";
       await act(async () => {
         undoBtn?.click();
         redoBtn?.click();
@@ -391,7 +391,7 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
       expect(undo).toHaveBeenCalledTimes(1);
       expect(redo).toHaveBeenCalledTimes(1);
       expect(mounted.container.textContent).toContain(
-        "Draft linked to another drive",
+        "Your private draft is linked to another drive.",
       );
     } finally {
       if (prevPh === undefined) delete win.ph;

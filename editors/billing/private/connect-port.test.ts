@@ -443,7 +443,7 @@ describe("createConnectStoragePort (injected deps)", () => {
       addDriveDocument: fake.addDriveDocument,
     });
     await expect(port.listParents("draft-1")).rejects.toThrow(
-      /complete incoming relationship/,
+      /could not check every link/,
     );
   });
 
@@ -457,7 +457,7 @@ describe("createConnectStoragePort (injected deps)", () => {
       addDriveDocument: fake.addDriveDocument,
     });
     await expect(port.hasUnexpectedParent("draft-1", null)).rejects.toThrow(
-      /unfiltered parent relationships/,
+      /could not check that this is still private/,
     );
   });
 
@@ -597,11 +597,11 @@ describe("createConnectStoragePort private index (injected deps)", () => {
       Promise.resolve({ readable: Promise.resolve({ job: {} }) }),
     );
     await expect(port.executePrivateIndex("index-1", [action])).rejects.toThrow(
-      /did not confirm/,
+      /couldn't confirm that every change was saved/,
     );
     await expect(
       port.executePrivateIndex("index-1", [action, action]),
-    ).rejects.toThrow(/did not confirm/);
+    ).rejects.toThrow(/couldn't confirm that every change was saved/);
   });
 
   it("lists every document with a relationship to a document, of any type, page by page (L-a)", async () => {

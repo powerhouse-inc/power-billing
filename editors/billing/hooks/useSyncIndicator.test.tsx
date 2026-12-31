@@ -49,7 +49,7 @@ describe("useSyncIndicator", () => {
       new Map([["mine", { state: "error", requiresAuth: true }]]),
     );
     expect(renderToStaticMarkup(<Probe personalDriveId="p1" />)).toContain(
-      "Sign in to sync|warn",
+      "Sign in again|warn",
     );
 
     // A remote with no state yet is still connecting.
@@ -59,10 +59,10 @@ describe("useSyncIndicator", () => {
     );
   });
 
-  it("says Sync stopped when no remote syncs the personal drive, and Device only without one", () => {
+  it("says Not connected when no remote syncs the personal drive, and Device only without one", () => {
     mockRemotes.mockReturnValue([remote("other", "x")]);
     expect(renderToStaticMarkup(<Probe personalDriveId="p1" />)).toContain(
-      "Sync stopped|warn",
+      "Not connected|warn",
     );
     expect(renderToStaticMarkup(<Probe personalDriveId={null} />)).toContain(
       "Device only|device",

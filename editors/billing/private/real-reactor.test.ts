@@ -513,7 +513,7 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
     hidden = driveHandle.documentId;
     expect(await customPort.listParents(indexId)).toEqual([]);
     await expect(reg.recordDraft(account, "blocked")).rejects.toThrow(
-      /linked to another drive/,
+      /linked to a drive or another place/,
     );
     expect(
       (await customPort.readPrivateIndex(indexId))?.state.draftIds ?? [],
@@ -590,7 +590,7 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
         port: intercepted,
         values: { name: "After" },
       }),
-    ).rejects.toThrow(/Billing stopped writing/);
+    ).rejects.toThrow(/Billing stopped saving/);
     expect((await port.readProfiles([id]))[0]?.state.name).toBe("Before");
     const queued = JSON.stringify(
       remote.channel.outbox.items
@@ -656,12 +656,12 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
   }, 15_000);
 
   it("warns against deleting the file or drive in Connect so users do not lose data (M8)", () => {
-    const reason = documentInDriveReason("Your private draft", ["drive-1"]);
+    const reason = documentInDriveReason("Your private draft");
     expect(reason).not.toContain("Remove it from there in Connect");
     expect(reason).toMatch(/Do not delete the file or drive in Connect/i);
     expect(reason).toMatch(/disconnect/i);
     expect(reason).toMatch(/backup/i);
-    expect(reason).toMatch(/relationship/i);
+    expect(reason).toMatch(/remove only the link/i);
   });
 });
 

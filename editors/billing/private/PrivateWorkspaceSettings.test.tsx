@@ -308,7 +308,7 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
 
     const text = mounted.container.textContent;
     expect(text).toContain(
-      "refuses the Switchboard of every organization you opened Billing from on this device",
+      "refuses the host of every organization you opened Billing from on this device",
     );
     expect(text).toContain("cannot recognize an organization's host");
   });
@@ -550,7 +550,7 @@ describe("PrivateWorkspaceSettings Reset and copy (ticket 22)", () => {
 
   it("shows the Reset error when it fails", async () => {
     const model = makeModel(readyView);
-    model.reset = vi.fn(() => Promise.reject(new Error("Nope.")));
+    model.reset = vi.fn(() => Promise.reject(new Error("That did not work.")));
     mounted = mountReact(<PrivateWorkspaceSettings model={model} />);
     await act(async () => {
       button(mounted!, "Reset device settings")?.click();
@@ -560,7 +560,7 @@ describe("PrivateWorkspaceSettings Reset and copy (ticket 22)", () => {
       button(mounted!, "Reset this device's settings")?.click();
       await Promise.resolve();
     });
-    expect(mounted.container.textContent).toContain("Nope.");
+    expect(mounted.container.textContent).toContain("That did not work.");
   });
 
   it("says write access is checked on the first draft, and has one privacy callout (B3, D9)", () => {

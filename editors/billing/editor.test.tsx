@@ -914,7 +914,7 @@ describe("Billing Drive App Editor", () => {
     expect(text).toContain("Retry");
     const sync = tree.container.findOne((el) => el.className === "ba-sync");
     expect(sync?.getAttribute("data-tone")).toBe("warn");
-    expect(sync?.textContent).toContain("Offline");
+    expect(sync?.textContent).toContain("Not up to date");
   });
 
   describe("after assigning the first administrator (setup step 1)", () => {

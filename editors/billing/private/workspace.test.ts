@@ -288,7 +288,7 @@ describe("loadPrivateWorkspace", () => {
       recovery: "connect",
     });
     expect(view.kind === "refused" && view.reason).toMatch(
-      /started syncing with your organization's host \(https:\/\/org\.example\)/,
+      /is now connected to your organization's host \("https:\/\/org\.example"\)/,
     );
     expect(reactor.drives.has(old.driveId)).toBe(true);
     const writes = reactor.writes.length;
@@ -562,7 +562,7 @@ describe("loadPrivateWorkspace", () => {
     [
       "a drive syncing with another host than the confirmed one",
       { graphqlEndpoint: "https://elsewhere.example/graphql" },
-      /only syncs with the host you confirmed/,
+      /only connects to the host you confirmed/,
     ],
     [
       "a drive syncing without https",
@@ -570,7 +570,7 @@ describe("loadPrivateWorkspace", () => {
         origin: "http://alice.example",
         graphqlEndpoint: "http://alice.example/graphql",
       },
-      /only syncs with the host you confirmed/,
+      /only connects to the host you confirmed/,
     ],
   ])("refuses to connect %s", async (_name, overrides, reason) => {
     const { reactor, registry, account } = aliceSetup();
@@ -935,7 +935,7 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
       recovery: "none",
     });
     await expect(resetPrivateSpace({ account, registry })).rejects.toThrow(
-      /local reactor/,
+      /cannot keep a draft on this device/,
     );
 
     offline = false;
@@ -1000,7 +1000,7 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
     const refused = await load();
     expect(refused).toMatchObject({ kind: "refused", recovery: "connect" });
     expect(refused.kind === "refused" && refused.reason).toMatch(
-      /organization's host \(https:\/\/org\.example\)/,
+      /organization's host \("https:\/\/org\.example"\)/,
     );
     expect(refused.kind === "refused" && refused.reason).not.toMatch(/reset/i);
     await expect(resetPrivateSpace({ account, registry })).rejects.toThrow(
@@ -1101,10 +1101,10 @@ describe("an open draft stops writing when it is no longer private (M-a, ADR 002
         known: NO_KNOWN_ORGANIZATION_HOSTS,
       });
     expect(await check([org])).toBeNull();
-    expect(await check(null)).toMatch(/local reactor/);
+    expect(await check(null)).toMatch(/cannot keep a draft on this device/);
     reactor.addParent(draft, ORG_DRIVE);
     expect(await check([org])).toMatch(
-      /added to another drive or document \(org-drive\)/,
+      /added to another drive or document, so/,
     );
     reactor.removeParent(draft, ORG_DRIVE);
     expect(await check([org])).toBeNull();
@@ -1166,7 +1166,7 @@ describe("an open draft stops writing when it is no longer private (M-a, ADR 002
     expect(await check([org])).toBeNull(); // sync stopped: writes stay on the device
     expect(
       await check([org, mine, { driveId: PERSONAL.driveId, url: ORG_URL }]),
-    ).toMatch(/connected to https:\/\/org\.example\/graphql instead of/);
+    ).toMatch(/connected to "https:\/\/org\.example\/graphql" instead of/);
     expect(await check([org, mine], device)).toMatch(
       /no longer your personal drive/,
     );
@@ -1178,9 +1178,7 @@ describe("an open draft stops writing when it is no longer private (M-a, ADR 002
       ]),
     ).toMatch(/serves your organization's billing drive/);
     reactor.addParent(draft, LEDGER);
-    expect(await check([org, mine])).toMatch(
-      /another drive or document \(ledger-drive\)/,
-    );
+    expect(await check([org, mine])).toMatch(/another drive or document, so/);
   });
 
   it("closes the open space when a retired drive or the personal drive gains a remote it must not have", async () => {
@@ -1204,7 +1202,7 @@ describe("an open draft stops writing when it is no longer private (M-a, ADR 002
     reactor.dropRemotes(old.driveId);
     expect(problem()).toBeNull();
     reactor.port.listRemotes = () => null;
-    expect(problem()).toMatch(/local reactor/);
+    expect(problem()).toMatch(/cannot keep a draft on this device/);
   });
 });
 
@@ -1217,7 +1215,7 @@ describe("a private document that also sits in another drive (L-a)", () => {
     const view = await load();
     expect(view).toMatchObject({ kind: "refused", recovery: "connect" });
     expect(view.kind === "refused" && view.reason).toMatch(
-      /private-draft settings has been added to another drive or document \(ledger-drive\)/,
+      /private-draft settings has been added to another drive or document, so/,
     );
     await expect(
       registry.recordSubmissions(account, [
@@ -1242,7 +1240,7 @@ describe("a private document that also sits in another drive (L-a)", () => {
     const view = await load();
     expect(view).toMatchObject({ kind: "refused", recovery: "connect" });
     expect(view.kind === "refused" && view.reason).toMatch(
-      /another drive or document \(org-drive\)/,
+      /another drive or document, so/,
     );
   });
 });
@@ -1475,7 +1473,7 @@ describe("a personal Switchboard is never a host of any organization this device
     expect(view).toMatchObject({
       kind: "refused",
       recovery: "none",
-      reason: expect.stringMatching(/browser storage/i) as unknown,
+      reason: expect.stringMatching(/keeps nothing for this site/i) as unknown,
     });
     expect(view.kind === "refused" && view.reason).not.toMatch(
       /holds private drafts/,
@@ -1834,7 +1832,7 @@ describe("private profile (ADR 0016)", () => {
         values: PROFILE,
         now: LATER,
       }),
-    ).rejects.toThrow(/added to another drive or document \(org-drive\)/);
+    ).rejects.toThrow(/added to another drive or document, so/);
     expect(reactor.writes).toHaveLength(before);
   });
 

@@ -663,7 +663,7 @@ function personalMismatchReason(
   personal: PersonalDriveRecord,
   registeredUrl: string | null,
 ): string {
-  return `Your personal drive is connected to ${registeredUrl ?? "an unknown host"} instead of ${personal.origin}. Billing stopped; disconnect it in Settings and connect again.`;
+  return `Your personal drive is connected to ${registeredUrl ? `"${registeredUrl}"` : "an unknown host"} instead of "${personal.origin}". Billing stopped; disconnect it in Settings and connect again.`;
 }
 
 /**
@@ -681,10 +681,10 @@ function personalDriveProblem({
 }): string | null {
   const endpoint = httpsOriginOf(personal.graphqlEndpoint);
   if (endpoint === null || endpoint !== comparableOrigin(personal.origin)) {
-    return `Your personal drive is not connected to ${personal.origin} over a secure connection. Billing stopped; disconnect it in Settings and connect again.`;
+    return `Your personal drive is not connected to "${personal.origin}" over a secure connection. Billing stopped; disconnect it in Settings and connect again.`;
   }
   if (organizationOrigins.includes(endpoint)) {
-    return `Your personal drive settings point at ${endpoint}, which serves your organization's billing drive. Billing stopped to keep your drafts private; disconnect it in Settings.`;
+    return `Your personal drive settings point at "${endpoint}", which serves your organization's billing drive. Billing stopped to keep your drafts private; disconnect it in Settings.`;
   }
   return null;
 }
@@ -1058,7 +1058,7 @@ export async function deletePrivateDraft(input: {
   ) {
     if (assessed.personalSync !== "on") {
       throw new Error(
-        `Your personal drive (${record.personal.origin}) is not connected on this device, so the draft would stay there. Reconnect it in Settings, then delete the draft.`,
+        `Your personal drive ("${record.personal.origin}") is not connected on this device, so the draft would stay there. Reconnect it in Settings, then delete the draft.`,
       );
     }
     target = { location: "personal", driveId: record.personal.driveId };
@@ -1196,7 +1196,7 @@ async function personalDestination(
     !(await port.driveExists(record.personal.driveId))
   ) {
     throw new Error(
-      `Your personal drive (${record.personal.origin}) is not connected on this device. Reconnect it in Settings, or choose This device for new drafts.`,
+      `Your personal drive ("${record.personal.origin}") is not connected on this device. Reconnect it in Settings, or choose This device for new drafts.`,
     );
   }
   return record.personal.driveId;
@@ -1283,12 +1283,12 @@ export async function connectPersonalDrive(
   const endpoint = httpsOriginOf(verified.graphqlEndpoint);
   if (endpoint === null || endpoint !== comparableOrigin(verified.origin)) {
     throw new Error(
-      `${verified.origin} asked Billing to connect somewhere else. Billing only connects to the host you confirmed, over a secure connection.`,
+      `"${verified.origin}" asked Billing to connect somewhere else. Billing only connects to the host you confirmed, over a secure connection.`,
     );
   }
   if (organizationOrigins.includes(endpoint)) {
     throw new Error(
-      `${verified.origin} serves your organization's billing drive, so it cannot hold private drafts.`,
+      `"${verified.origin}" serves your organization's billing drive, so it cannot hold private drafts.`,
     );
   }
   const registration = compareRemoteRegistration({
@@ -1298,7 +1298,7 @@ export async function connectPersonalDrive(
   });
   if (registration.kind === "mismatch") {
     throw new Error(
-      `This device already connects that drive to ${registration.registeredUrl ?? "another host"}. Billing will not change or reuse that.`,
+      `This device already connects that drive to ${registration.registeredUrl ? `"${registration.registeredUrl}"` : "another host"}. Billing will not change or reuse that.`,
     );
   }
   // Record confirmed personal drive id device-wide before syncing, so another

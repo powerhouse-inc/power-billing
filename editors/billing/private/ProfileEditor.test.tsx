@@ -202,7 +202,7 @@ describe("ProfileEditor (My profile)", () => {
 
   it("loads a saved profile and shows a save error", async () => {
     const profile = profileState();
-    const onSave = vi.fn(() => Promise.reject(new Error("Offline.")));
+    const onSave = vi.fn(() => Promise.reject(new Error("Failed to fetch")));
     mounted = mountReact(<ProfileEditor profile={profile} onSave={onSave} />);
     const root = mounted.container;
     expect(input(root, "name").value).toBe("Alice Consulting");
@@ -211,7 +211,9 @@ describe("ProfileEditor (My profile)", () => {
 
     await save(root);
     expect(onSave).toHaveBeenCalledTimes(1);
-    expect(root.textContent).toContain("Offline.");
+    expect(root.textContent).toContain(
+      "We couldn't save your profile. Check your connection and try again.",
+    );
   });
 
   it("stores the country code and shows the country name", async () => {

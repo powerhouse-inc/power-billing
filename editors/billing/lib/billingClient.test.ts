@@ -424,7 +424,7 @@ describe("BillingApiClient", () => {
           }),
         ),
       "UNAVAILABLE",
-      "Subgraph failed",
+      "We couldn't load your invoices.",
     ],
     [
       "HTTP 401",

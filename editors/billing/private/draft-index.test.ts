@@ -65,7 +65,7 @@ describe("draft index (who may open and write a private draft)", () => {
     const access = draftAccessOf("d1");
     if (access.kind !== "open") throw new Error("not open");
     expect(await access.checkWrite()).toMatch(
-      /could not check this draft before saving: no reactor/,
+      /couldn't check this draft, so nothing was saved/,
     );
     expect(onWriteStopped).toHaveBeenCalledTimes(1);
     expect(draftAccessOf("d1").kind).toBe("closed");
@@ -189,7 +189,7 @@ describe("draft index (who may open and write a private draft)", () => {
     const unbound = draftAccessOf("d1");
     if (unbound.kind !== "open") throw new Error("not open");
     await expect(unbound.readHistory("global")).rejects.toThrow(
-      "Billing cannot read the history of this draft here.",
+      "The history of this draft is not available here.",
     );
     expect(readOperations).toHaveBeenCalledTimes(1);
   });

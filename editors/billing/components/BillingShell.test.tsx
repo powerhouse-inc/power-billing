@@ -131,7 +131,9 @@ describe("BillingShell", () => {
         (service as { reserve: (o: unknown) => Promise<unknown> }).reserve({}),
       ).rejects.toThrow(/never upload to the organization/);
     }
-    await expect(seen.addon).rejects.toThrow(/Billing blocked a request/);
+    await expect(seen.addon).rejects.toThrow(
+      /Billing stopped the invoice editor from contacting/,
+    );
     mounted.unmount();
     expect(mockAttachments.service).toBe(organizationService);
   });

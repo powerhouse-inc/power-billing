@@ -94,7 +94,7 @@ describe("guardDraftDispatch", () => {
     answers[1](null);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(real.received).toEqual([first, second]);
-    answers[2]("This draft has been added to another drive or document (x).");
+    answers[2]("This draft has been added to another drive or document.");
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(real.received).toEqual([first, second]);
     expect(errors[0][0]).toBeInstanceOf(DraftWriteStoppedError);
@@ -110,7 +110,9 @@ describe("guardDraftDispatch", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(real.received).toEqual([]);
     expect(errors[0][0]).toBeInstanceOf(DraftWriteStoppedError);
-    expect(errors[0][0].message).toMatch(/reactor gone/);
+    expect(errors[0][0].message).toMatch(
+      /couldn't check this draft, so nothing was saved/,
+    );
   });
 });
 
@@ -191,7 +193,7 @@ describe("installEditorNetworkGuard", () => {
 
     // Another app rerouted the editor's dispatch to a Switchboard.
     await expect(post(write, "draft-xyz")).rejects.toThrow(
-      "Billing stopped a private draft from being sent to https://org-switchboard.example/graphql/r",
+      'Billing stopped a private draft from being sent to "https://org-switchboard.example/graphql/r"',
     );
     await post(read, "draft-xyz"); // the id only: how that app learns the draft is not the server's
     await post(write, "another-document");
@@ -215,7 +217,7 @@ describe("installEditorNetworkGuard", () => {
     await expect(
       target.fetch(`https://api.ensdata.net/${address}`),
     ).rejects.toThrow(
-      "Billing stopped the history view from looking up a signer at https://api.ensdata.net",
+      'Billing stopped the history view from looking up a signer at "https://api.ensdata.net',
     );
     await target.fetch("https://alice.example/graphql");
     expect(sent).toEqual([
@@ -249,7 +251,7 @@ describe("installEditorNetworkGuard", () => {
       "https://renown.example/base/api/profile/",
     ]) {
       await expect(ask(url)).rejects.toThrow(
-        `Billing stopped the history view from looking up a signer at ${url}`,
+        `Billing stopped the history view from looking up a signer at "${url}"`,
       );
     }
     // Signing in goes on: only the profile is refused.

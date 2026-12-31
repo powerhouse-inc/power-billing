@@ -335,7 +335,7 @@ describe("organization transport hardening", () => {
       fileName: "a.pdf",
     });
     await expect(handle.send(new Blob(["abc"]))).rejects.toThrow(
-      /different file reference/,
+      /Another file reference came back/,
     );
   });
 

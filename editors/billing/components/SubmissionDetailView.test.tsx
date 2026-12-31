@@ -213,7 +213,7 @@ describe("SubmissionDetailView (organization attachments scoped to Shared files)
 
     expect(findButton(mounted, "Download")?.disabled).toBe(true);
     expect(mounted.container.textContent).toContain(
-      "Connect to the organization Switchboard",
+      "once this drive is connected to your organization",
     );
     // Not even the global service is used as a fallback.
     expect(store.attachmentService).not.toBe(initialService);

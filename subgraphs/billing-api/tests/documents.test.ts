@@ -151,7 +151,8 @@ describe("billing API: fail-closed policy, signer and index checks", () => {
       });
       const message = JSON.stringify(answer);
       expect(message).not.toContain("catching up");
-      expect(message).toContain("the ledger drive no longer exists");
+      expect(message).toContain("a safety check failed");
+      expect(message).not.toContain("the ledger drive no longer exists");
       expect(message).toContain("will not fix itself");
     }
     expect(String(unexpected[0])).toContain("WORKSPACE_UNSAFE");
@@ -989,12 +990,12 @@ describe("billing API: security review fixes (07c SM1, SM2, SL1, SL2, SL6)", () 
     });
     const out = await t.command(OPERATOR, BOOTSTRAP);
     expect(code(out)).toBe("UNAVAILABLE");
-    expect(!out.ok && out.error.message).toMatch(/not ready/);
+    expect(!out.ok && out.error.message).toMatch(/still getting ready/);
     expect(!out.ok && out.error.message).not.toMatch(/signing key/);
     expect(t.documents.documentsOfType()).toEqual([]);
     const view = await t.workspace(ADMIN);
     expect(code(view)).toBe("UNAVAILABLE");
-    expect(!view.ok && view.error.message).toMatch(/not ready/);
+    expect(!view.ok && view.error.message).toMatch(/still getting ready/);
   });
 
   it("23 C12: the write-through entry still serves while the index rebuilds", async () => {

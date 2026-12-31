@@ -571,7 +571,9 @@ describe("a decision whose outcome is unknown stays in flight", () => {
       ok: false,
       error: { code: "INVALID_STATE" },
     });
-    expect(!retried.ok && retried.error.message).toMatch(/accepted/);
+    expect(!retried.ok && retried.error.message).toMatch(
+      /cannot be changed that way/,
+    );
     expect(
       (await lastOf(t, "COMPLETE_TRANSITION"))?.action.input,
     ).toMatchObject({ outcome: "APPLIED" });
@@ -659,7 +661,9 @@ describe("a decision whose outcome is unknown stays in flight", () => {
       final: false,
     });
     expect(!reject.ok && reject.error.code).toBe("INVALID_STATE");
-    expect(!reject.ok && reject.error.message).toMatch(/accepted/);
+    expect(!reject.ok && reject.error.message).toMatch(
+      /cannot be changed that way/,
+    );
     expect(await recordOf(t, t.id)).toMatchObject({
       status: "ACCEPTED",
       pending: null,

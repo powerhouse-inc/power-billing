@@ -253,7 +253,9 @@ describe("migrateLegacyStorage", () => {
     const initial = { [LINKS_KEY]: JSON.stringify([legacyLink("a", 1)]) };
     const { reactor, storage, migrate } = setup(initial);
     reactor.port.listRemotes = () => null;
-    await expect(migrate()).rejects.toThrow(/local reactor/);
+    await expect(migrate()).rejects.toThrow(
+      /cannot keep a draft on this device/,
+    );
     expect(Object.fromEntries(storage.items)).toEqual(initial);
   });
 

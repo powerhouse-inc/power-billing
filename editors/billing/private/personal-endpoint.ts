@@ -92,7 +92,7 @@ export async function discoverPersonalDrive(
   const { drive, trustedOrigin } = input;
   if (trustedOrigin !== drive.origin) {
     return fail(
-      `Confirm that you trust ${drive.origin} before Billing contacts it.`,
+      `Confirm that you trust "${drive.origin}" before Billing contacts it.`,
     );
   }
   if (
@@ -101,7 +101,7 @@ export async function discoverPersonalDrive(
     )
   ) {
     return fail(
-      `${drive.origin} serves your organization's billing drive. Its operators can read every drive on it, so private drafts need a host you control.`,
+      `"${drive.origin}" serves your organization's billing drive. Its operators can read every drive on it, so private drafts need a host you control.`,
     );
   }
   const token = await input.tokenProvider();
@@ -117,31 +117,31 @@ export async function discoverPersonalDrive(
   } catch (error) {
     console.error("Couldn't reach the personal drive:", error);
     return fail(
-      `Could not reach ${drive.origin}. Check the address, your connection and that the host allows this app.`,
+      `Could not reach "${drive.origin}". Check the address, your connection and that the host allows this app.`,
     );
   }
   if (response.redirected || (response.url && response.url !== drive.url)) {
     return fail(
-      `${drive.origin} sent Billing to another address. Billing only connects to the exact address you confirmed.`,
+      `"${drive.origin}" sent Billing to another address. Billing only connects to the exact address you confirmed.`,
     );
   }
   if (response.status === 401 || response.status === 403) {
     return fail(
-      `${drive.origin} refused this account. Ask whoever runs it to give your Renown address access to the drive.`,
+      `"${drive.origin}" refused this account. Ask whoever runs it to give your Renown address access to the drive.`,
     );
   }
   if (!response.ok) {
     console.error(`The personal drive answered with HTTP ${response.status}.`);
     return fail(
       response.status === 404
-        ? `${drive.origin} has no such drive, or it is not open to you. Check the address.`
-        : `${drive.origin} could not open this drive. Try again in a moment.`,
+        ? `"${drive.origin}" has no such drive, or it is not open to you. Check the address.`
+        : `"${drive.origin}" could not open this drive. Try again in a moment.`,
     );
   }
   const parsed = DriveInfoSchema.safeParse(await readJson(response));
   if (!parsed.success) {
     return fail(
-      `${drive.origin} has no drive at this address. Check it and try again.`,
+      `"${drive.origin}" has no drive at this address. Check it and try again.`,
     );
   }
   const info = parsed.data;
@@ -171,10 +171,10 @@ function driveInfoProblem({
   try {
     endpoint = new URL(info.graphqlEndpoint);
   } catch {
-    return `${drive.origin} gave Billing an address that is not valid.`;
+    return `"${drive.origin}" gave Billing an address that is not valid.`;
   }
   if (endpoint.protocol !== "https:" || endpoint.origin !== drive.origin) {
-    return `${drive.origin} asked Billing to connect to ${endpoint.origin}. Billing only connects to the host you confirmed.`;
+    return `"${drive.origin}" asked Billing to connect to "${endpoint.origin}". Billing only connects to the host you confirmed.`;
   }
   if (
     endpoint.username ||
@@ -182,13 +182,13 @@ function driveInfoProblem({
     endpoint.search ||
     endpoint.hash
   ) {
-    return `${drive.origin} gave Billing an address that it will not use.`;
+    return `"${drive.origin}" gave Billing an address that it will not use.`;
   }
   if (drive.driveRef !== info.id && drive.driveRef !== info.slug) {
-    return `${drive.origin} answered for a different drive than ${drive.driveRef}.`;
+    return `"${drive.origin}" answered for a different drive than "${drive.driveRef}".`;
   }
   if (input.expectedDriveId && input.expectedDriveId !== info.id) {
-    return `This is drive ${info.id}, not the drive ${input.expectedDriveId} you expected.`;
+    return `This is drive "${info.id}", not the drive "${input.expectedDriveId}" you expected.`;
   }
   if (info.id === input.organizationDriveId) {
     return "This is the organization's billing drive. Private drafts must live in a drive only you control.";
