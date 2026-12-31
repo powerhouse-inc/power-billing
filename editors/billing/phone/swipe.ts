@@ -138,9 +138,14 @@ export function useSwipe(on: boolean, to: Side, onSwipe: () => void) {
       },
       { signal, passive: true },
     );
-    area.addEventListener(
+    // Heard one level above: a browser asks a page about a finger only where a
+    // listener's element lies, and an area may lie nowhere (`display: contents`).
+    // Each swipe is a scroll then, and the next tap only the end of it.
+    (area.parentElement ?? area).addEventListener(
       "touchmove",
       (event) => {
+        if (!(event.target instanceof Node && area.contains(event.target)))
+          return;
         // What is left of its way would be a scroll as well.
         if (isDone && event.cancelable) event.preventDefault();
         const [touch] = Array.from(event.touches);
