@@ -1,6 +1,6 @@
 {
   "name": "@powerhousedao/billing",
-  "version": "0.0.27",
+  "version": "0.0.28",
   "license": "AGPL-3.0-only",
   "files": [
     "/dist"
