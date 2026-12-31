@@ -60,7 +60,7 @@ export const usePhone = (): boolean =>
 
 /** As long as the sidebar takes to come and go, here and in the styles below. */
 const SLIDE_MS = 200;
-/** A slow phone takes this long until a slide starts, so it ends later too. */
+/** A slow phone takes this long until a slide begins, so it ends later too. */
 const FIRST_MS = 50;
 const EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
 
@@ -191,28 +191,46 @@ function useMark(name: string, value: string | null): void {
 }
 
 /**
- * Which opening of the sidebar stands there: from when it has come until it has
- * gone, else 0. What would hold up the slide waits for that. What lies behind
- * gets inert, which has the browser go over the styles of all of it, and "back"
- * gets its entry in the history, which has Connect draw its page anew.
+ * What would hold up the slide, and so waits: it runs by itself once it has
+ * begun.
+ *
+ * `behind`: what lies behind gets inert, which has the browser go over the
+ * styles of all of it. From when the sidebar has come until it is on its way
+ * out, so that a finger counts there again at once.
+ *
+ * `standing`: "back" gets its entry in the history, which has Connect draw its
+ * page anew. From when the sidebar has come until it has gone, else 0; another
+ * number each time it is opened, also when it was still on its way out.
  */
-function useStanding(stage: Stage): number {
-  const [now, setNow] = useState({ stage, turn: 1, stands: false });
+function useStanding(stage: Stage): { behind: boolean; standing: number } {
+  const [now, setNow] = useState({
+    stage,
+    turn: 1,
+    stands: false,
+    behind: false,
+  });
   if (now.stage !== stage)
     setNow({
       stage,
       turn: stage === "open" ? now.turn + 1 : now.turn,
       stands: now.stands && stage !== null,
+      behind: now.behind && stage !== null,
     });
   useEffect(() => {
-    if (stage !== "open") return;
+    if (stage === null) return;
+    const isOpen = stage === "open";
     const timer = setTimeout(
-      () => setNow((last) => ({ ...last, stands: true })),
-      SLIDE_MS,
+      () =>
+        setNow((last) => ({
+          ...last,
+          stands: last.stands || isOpen,
+          behind: isOpen,
+        })),
+      isOpen ? SLIDE_MS : FIRST_MS,
     );
     return () => clearTimeout(timer);
   }, [stage]);
-  return now.stands ? now.turn : 0;
+  return { behind: now.behind, standing: now.stands ? now.turn : 0 };
 }
 
 /** What the bar covered last. It mostly does again, so the sidebar starts with it. */
@@ -285,8 +303,7 @@ export function usePhoneSidebar({
   useBarRoom(on && stage !== null);
   const page = useSwipe(on && !open, "right", onOpen);
   const drawer = useSwipe(on && open, "left", onClose);
-  const standing = useStanding(on ? stage : null);
-  const behind = standing > 0;
-  useBack(behind && !hasOwnBack, onClose, standing);
+  const { behind, standing } = useStanding(on ? stage : null);
+  useBack(standing > 0 && !hasOwnBack, onClose, standing);
   return { stage: on ? stage : null, page, drawer, behind };
 }
