@@ -350,9 +350,9 @@ export const POLICY_MESSAGES = {
     "Settings or access changed since you loaded them. Reload and try again.",
   historyNotAdmin: "Only an administrator can see the change history.",
   historyUnavailable:
-    "The change history cannot be shown right now. Try again later, or ask the operator.",
+    "The change history cannot be shown right now. Try again later, or ask whoever looks after your workspace.",
   historyTooLong:
-    "The change history is too long to show here. Ask the operator for it.",
+    "The change history is too long to show here. Ask whoever looks after your workspace for it.",
 } as const;
 
 const sameRoles = (a: readonly Role[], b: readonly Role[]) =>
@@ -474,12 +474,12 @@ export type BillingApiOptions = {
   onUnexpected?: (error: unknown) => void;
 };
 
+/** SIGNER_MISSING: BillingIndex logs what is wrong with the key. */
 const SIGNER_UNAVAILABLE =
-  "Billing needs its signing key on this Switchboard. Ask the operator.";
+  "Billing isn't fully set up here. Ask whoever looks after your workspace.";
 
 /** INDEX_NOT_READY: no processor has set the index up yet, or it is rebuilding (C12). */
-const INDEX_NOT_READY =
-  "The billing workspace index is not ready yet. Try again shortly.";
+const INDEX_NOT_READY = "Billing is still getting ready. Try again shortly.";
 
 /**
  * 23b M1: host READ is inherited down `child` edges, so every member reads
@@ -489,7 +489,7 @@ const INDEX_NOT_READY =
 const DRIVE_NOT_EMPTY_SETUP =
   "This drive holds documents, and every Billing member could read them. Move the documents out of this drive, then start setup again.";
 const DRIVE_NOT_EMPTY_ADD =
-  "This drive holds documents, and every member could read them, so Billing cannot add anyone. Ask the Switchboard operator to move the documents out of this drive, then try again.";
+  "This drive holds documents, and every member could read them, so Billing cannot add anyone. Ask whoever looks after your workspace to move the documents out of this drive, then try again.";
 const DRIVE_UNCHECKED =
   "Billing cannot check this drive right now. Try again shortly.";
 /** 23b L4: a command does not wait behind the reader sweep. */
@@ -502,10 +502,11 @@ const isIndexNotReady = (error: unknown) =>
 /**
  * Review 16 H1/H2: the host records prove the workspace was tampered with or
  * its ledger is gone. Kept as UNAVAILABLE (no new protocol code) with a
- * message that says it will not pass by itself.
+ * message that says it will not pass by itself. The log says which check
+ * failed (WORKSPACE_UNSAFE); BILLING-OPERATOR.md says what to do.
  */
-const workspaceUnsafe = (detail: string) =>
-  `Billing stopped: this drive's billing workspace failed its safety check (${detail}). This will not fix itself. Ask the operator to follow "Workspace failed its safety check" in BILLING-OPERATOR.md.`;
+const WORKSPACE_UNSAFE =
+  "Billing stopped here because a safety check failed. This will not fix itself. Ask whoever looks after your workspace.";
 
 /** What the sweep found due and repaired in one workspace (ADR 0018). */
 export type WorkspaceRepairs = {
@@ -686,9 +687,14 @@ export function createBillingApi(
       (host.policy === "DOCUMENT_PERMISSIONS" && host.hasPermissionService) ||
       (host.policy === "OPEN" && options.allowOpenPolicy === true);
     if (!policyAllowed) {
+      options.onUnexpected?.(
+        new Error(
+          "Billing needs a Switchboard with document permissions enabled.",
+        ),
+      );
       fail(
         "UNAVAILABLE",
-        "Billing needs a Switchboard with document permissions enabled.",
+        "Billing isn't set up here yet. Ask whoever looks after your workspace.",
       );
     }
     if (
@@ -940,13 +946,10 @@ export function createBillingApi(
           `WORKSPACE_UNSAFE: workspace ${lookup.workspaceId} of drive ${appDriveId}: ${lookup.detail}.`,
         ),
       );
-      fail("UNAVAILABLE", workspaceUnsafe(lookup.detail));
+      fail("UNAVAILABLE", WORKSPACE_UNSAFE);
     }
     if (lookup.reason === "INDEX_CATCHING_UP") {
-      fail(
-        "UNAVAILABLE",
-        "The billing workspace index is catching up. Try again shortly.",
-      );
+      fail("UNAVAILABLE", "Billing is catching up. Try again shortly.");
     }
   }
 
@@ -970,12 +973,15 @@ export function createBillingApi(
             `WORKSPACE_UNSAFE: workspace ${ref.workspaceId} of drive ${appDriveId}: ${evidence.unsafe}.`,
           ),
         );
-        fail("UNAVAILABLE", workspaceUnsafe(evidence.unsafe));
+        fail("UNAVAILABLE", WORKSPACE_UNSAFE);
       }
       if (
         !judgeCandidate(appDriveId, { ...ref, retired: false }, evidence).accept
       ) {
-        fail("UNAVAILABLE", "Billing cannot verify the new workspace yet.");
+        fail(
+          "UNAVAILABLE",
+          "Billing is still checking your new organization. Try again shortly.",
+        );
       }
     }
     return { ref, state, revision, fromCache };
@@ -1005,7 +1011,10 @@ export function createBillingApi(
       ) {
         knownWorkspaces.delete(appDriveId);
       }
-      fail("UNAVAILABLE", "Billing cannot verify the bound workspace.");
+      fail(
+        "UNAVAILABLE",
+        "Billing cannot check your organization right now. Try again shortly.",
+      );
     }
   }
 
@@ -1340,7 +1349,7 @@ export function createBillingApi(
     request: BillingRequest,
   ): Promise<CommandOutput> {
     if (!caller.hostAdmin) {
-      fail("FORBIDDEN", "Only a listed Switchboard operator can start setup.");
+      fail("FORBIDDEN", "Only whoever runs your workspace can start setup.");
     }
     return withDriveLock(caller.driveId, async () => {
       const at = now().toISOString();
@@ -1412,7 +1421,10 @@ export function createBillingApi(
         },
       );
       if (!loaded) {
-        fail("UNAVAILABLE", "Billing cannot verify the new workspace yet.");
+        fail(
+          "UNAVAILABLE",
+          "Billing is still checking your new organization. Try again shortly.",
+        );
       }
       if (loaded.ref.workspaceId !== created.workspaceId) {
         fail("ALREADY_CONFIGURED", "Billing is already set up for this drive.");
@@ -1450,10 +1462,7 @@ export function createBillingApi(
     request: BillingRequest,
   ): Promise<CommandOutput> {
     if (!caller.hostAdmin) {
-      fail(
-        "FORBIDDEN",
-        "Only a listed Switchboard operator can re-anchor an organization.",
-      );
+      fail("FORBIDDEN", "Only whoever runs your workspace can do this.");
     }
     return withDriveLock(caller.driveId, async () => {
       const { marker, managed } = await granter();
@@ -2224,7 +2233,7 @@ export function createBillingApi(
         if (mode === "command") {
           fail(
             "UNAVAILABLE",
-            "This invoice needs repair before it can change. Ask the operator.",
+            "This invoice needs repair before it can change. Ask whoever looks after your workspace.",
           );
         }
       } else {
@@ -2324,7 +2333,7 @@ export function createBillingApi(
     if (!rule.from.includes(record.status) || record.replacedBy !== null) {
       fail(
         "INVALID_STATE",
-        `This submission is ${record.status.toLowerCase()} and cannot change that way.`,
+        "This invoice cannot be changed that way any more. Reload to see where it stands.",
       );
     }
     // 14 M1: an earlier decision's job may still apply; only its actor may
@@ -2334,7 +2343,7 @@ export function createBillingApi(
     if (held && (held.action !== action || held.actor !== caller.address)) {
       fail(
         "UNAVAILABLE",
-        "Another member's earlier decision on this invoice may still be applied, so nobody else can decide on it yet. Billing clears it once that change is shown to have failed; if it stays, ask the operator.",
+        "Another member's earlier decision on this invoice may still be applied, so nobody else can decide on it yet. Billing clears it once that change is shown to have failed; if it stays, ask whoever looks after your workspace.",
       );
     }
 
@@ -2487,7 +2496,7 @@ export function createBillingApi(
         message:
           refused.kind === "reducer-error"
             ? refusal(refused.message)
-            : "The invoice model refused the change.",
+            : "This invoice cannot be changed that way. Reload to see where it stands.",
       };
     }
     return outcomes.length === 1 ? { kind: "applied" } : { kind: "unknown" };

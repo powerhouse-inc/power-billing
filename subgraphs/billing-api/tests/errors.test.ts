@@ -109,7 +109,7 @@ describe("asGraphQL", () => {
     ).catch((error: unknown) => error);
     expect(thrown).toBeInstanceOf(GraphQLError);
     expect(thrown).toMatchObject({
-      message: "The billing service could not complete the request.",
+      message: "We couldn't complete your request. Please try again.",
       extensions: { code: "UNAVAILABLE" },
     });
     expect(onUnexpected).toHaveBeenCalledWith(internal);

@@ -44,6 +44,7 @@ import { OrgAttachmentScope } from "./OrgAttachmentScope.js";
 import { PaymentConfirmationSummary } from "./PaymentConfirmationSummary.js";
 import { ClosePaymentPanel, PayAgainPanel } from "./PaymentProblemPanels.js";
 import { Button, Status } from "./Primitives.js";
+import { plainError } from "../lib/plain-error.js";
 
 const HISTORY_LABELS: Record<HistoryKind, string> = {
   SUBMITTED: "Submitted for review",
@@ -268,11 +269,7 @@ export function SubmissionDetailView({
       ) {
         setFieldError({ field: err.field, message: err.message });
       } else {
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Could not complete this action.",
-        );
+        setError(plainError(err));
       }
     } finally {
       setBusy(false);

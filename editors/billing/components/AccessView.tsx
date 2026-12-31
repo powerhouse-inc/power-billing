@@ -37,6 +37,8 @@ import type { Tone } from "../vocabulary.js";
 import { DirectoryChangesPanel } from "./DirectoryChangesPanel.js";
 import { AdminPoliciesPanel } from "./PoliciesPanel.js";
 import { Button, Dialog, Segment } from "./Primitives.js";
+import { plainError } from "../lib/plain-error.js";
+import { formatFieldPath } from "../lib/correctionComparison.js";
 
 const ROLE_META: Record<
   Role,
@@ -161,9 +163,7 @@ function EditMemberDialog({
         await onSave(null);
         onClose();
       } catch (err) {
-        setError(
-          err instanceof Error ? err.message : "Unable to remove access.",
-        );
+        setError(plainError(err, "remove access"));
       } finally {
         setBusy(false);
       }
@@ -216,12 +216,10 @@ function EditMemberDialog({
         } else if (err.field.endsWith(".roles")) {
           setFieldErrors({ roles: err.message });
         } else {
-          setError(`${err.message} (${err.field})`);
+          setError(`${err.message} (${formatFieldPath(err.field)})`);
         }
       } else {
-        setError(
-          err instanceof Error ? err.message : "Unable to save access changes.",
-        );
+        setError(plainError(err, "save the access changes"));
       }
     } finally {
       setBusy(false);
@@ -566,9 +564,7 @@ export function AccessView({
       if (onActivated) onActivated(message);
       else setNotice(message);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Unable to activate Billing.",
-      );
+      setError(plainError(err, "activate Billing"));
     } finally {
       setBusy(false);
     }
@@ -920,10 +916,10 @@ export function BootstrapView({
         } else if (err.field === "admin.address") {
           setFieldErrors({ adminAddress: err.message });
         } else {
-          setError(`${err.message} (${err.field})`);
+          setError(`${err.message} (${formatFieldPath(err.field)})`);
         }
       } else {
-        setError(err instanceof Error ? err.message : "Setup failed.");
+        setError(plainError(err, "set up Billing"));
       }
     } finally {
       setBusy(false);
@@ -935,7 +931,7 @@ export function BootstrapView({
       <p className="bl-note">Set up Billing · 1 of 3</p>
       <h1 tabIndex={-1}>Choose an administrator</h1>
       <p>
-        Only a listed Switchboard operator can start setup. The selected
+        Only whoever runs your workspace can start setup. The selected
         administrator signs in to add the team and activate Billing.
       </p>
       <p className="bl-note">

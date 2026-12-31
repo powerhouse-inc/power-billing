@@ -26,7 +26,7 @@ export function DeviceOnlyWarning({
           <>
             <strong>This draft lives only on this device.</strong> Clearing
             browser storage removes it, and drafts are not moved automatically
-            to a personal Switchboard. Submitted invoices stay safe in the
+            to a personal drive. Submitted invoices stay safe in the
             organization&rsquo;s ledger. Use Download .phd to keep a backup you
             can import again. {SHARED_COMPUTER_NOTE}
           </>
@@ -34,9 +34,9 @@ export function DeviceOnlyWarning({
           <>
             <strong>Drafts in this browser live only on this device.</strong>{" "}
             Clearing browser storage removes them, and existing drafts are not
-            moved automatically to a personal Switchboard. Submitted invoices
-            stay safe in your organization&rsquo;s ledger. Download any draft as
-            a .phd file to keep a backup you can import again.
+            moved automatically to a personal drive. Submitted invoices stay
+            safe in your organization&rsquo;s ledger. Download any draft as a
+            .phd file to keep a backup you can import again.
           </>
         )}
       </span>

@@ -10,6 +10,7 @@ import type {
 } from "../../../billing/protocol.js";
 import { shortAddress } from "../vocabulary.js";
 import { BillingCommandError } from "./billingClient.js";
+import { plainError } from "./plain-error.js";
 
 export interface PolicyMeta {
   key: PolicyName;
@@ -179,7 +180,7 @@ export function formatPolicyCommandError(err: unknown): string {
         return raw || "Unable to save policy changes.";
     }
   }
-  return err instanceof Error ? err.message : "Unable to save policy changes.";
+  return plainError(err, "save these settings");
 }
 
 export interface FormattedDirectoryChange {
@@ -379,7 +380,7 @@ export function classifyDirectoryHistoryError(error: {
     return {
       message:
         rawMessage ||
-        "The change history is too long to show here. Ask the operator for it.",
+        "The change history is too long to show here. Ask whoever looks after your workspace for it.",
       isTooLong: true,
       canRetry: false,
     };
@@ -387,7 +388,7 @@ export function classifyDirectoryHistoryError(error: {
   return {
     message:
       rawMessage ||
-      "The change history cannot be shown right now. Try again later, or ask the operator.",
+      "The change history cannot be shown right now. Try again later, or ask whoever looks after your workspace.",
     isTooLong: false,
     canRetry: true,
   };

@@ -24,7 +24,10 @@ import type {
   SubmissionSummary,
 } from "../../../billing/protocol.js";
 import { BillingCommandError } from "../lib/billingClient.js";
-import { validateChangeNote } from "../lib/correctionComparison.js";
+import {
+  formatFieldPath,
+  validateChangeNote,
+} from "../lib/correctionComparison.js";
 import {
   buildSubmissionPayload,
   computeSubmissionKey,
@@ -52,6 +55,7 @@ import { readOpenDraftFile } from "../private/attachments.js";
 import { formatDisplayDate, formatMoney } from "../vocabulary.js";
 import { OrgAttachmentScope } from "./OrgAttachmentScope.js";
 import { Button, Dialog } from "./Primitives.js";
+import { plainError } from "../lib/plain-error.js";
 
 const DEFAULT_PENDING_RETRY_DELAYS_MS: readonly number[] = [1500, 3000, 5000];
 
@@ -559,7 +563,7 @@ function SubmitConfirmationDialogBody({
             type: "submit-error",
             code: err.code,
             message: err.message,
-            field: err.field,
+            field: err.field && formatFieldPath(err.field),
           }),
         );
       } else {
@@ -567,10 +571,7 @@ function SubmitConfirmationDialogBody({
           reduceSubmitFlowState(prev, {
             type: "submit-error",
             code: null,
-            message:
-              err instanceof Error
-                ? err.message
-                : "Unable to submit this invoice. Your private draft was not changed.",
+            message: `${plainError(err, "submit this invoice")} Your private draft was not changed.`,
           }),
         );
       }
@@ -636,7 +637,7 @@ function SubmitConfirmationDialogBody({
           reduceSubmitFlowState(prev, {
             type: "upload-failed",
             message:
-              "Cannot upload files right now: no trusted organization Switchboard is connected for this drive.",
+              "We can't upload files right now: this drive isn't connected to your organization.",
           }),
         );
         return;
@@ -762,7 +763,7 @@ function SubmitConfirmationDialogBody({
       : flow.phase === "submitting"
         ? "Submitting…"
         : flow.phase === "evidence-pending"
-          ? "Waiting for server…"
+          ? "Checking files…"
           : flow.phase === "evidence-pending-manual"
             ? "Retry submission"
             : isLocked && flow.phase !== "done"
@@ -1155,12 +1156,12 @@ function SubmitConfirmationDialogBody({
         <div className="bl-callout" data-tone="blue">
           <Send aria-hidden="true" />
           <div>
-            Files you choose and check are hashed and uploaded to{" "}
-            {organizationName} only when you select{" "}
+            Files you choose and check are uploaded to {organizationName} only
+            when you select{" "}
             {isCorrection ? "Resubmit correction" : "Submit for payment"}. Your
             private draft, notes, draft edit history, and unchecked files stay
             private.{" "}
-            {`If ${organizationName} refuses the submission, files already uploaded stay on its Switchboard. No one can download them there, you included, unless a document there refers to them (as a later submission of the same file does), but Billing cannot delete them, and whoever runs that host can see its storage.`}
+            {`If ${organizationName} refuses the submission, files already uploaded stay stored with ${organizationName}. No one can download them there, you included, unless a document there refers to them (as a later submission of the same file does), but Billing cannot delete them, and whoever runs its workspace can see what is stored there.`}
           </div>
         </div>
 
@@ -1176,10 +1177,10 @@ function SubmitConfirmationDialogBody({
               <Loader2 aria-hidden="true" />
             </span>
             <div>
-              <strong>Finishing file verification…</strong> Your uploaded files
-              are still settling on {organizationName}&apos;s server. Retrying
-              safely with the same submission (attempt {flow.pendingAttempt + 1}{" "}
-              of {maxAutoRetries}) — no duplicate invoice will be created.
+              <strong>Finishing file verification…</strong> {organizationName}{" "}
+              is still checking your uploaded files. Retrying safely with the
+              same submission (attempt {flow.pendingAttempt + 1} of{" "}
+              {maxAutoRetries}) — no duplicate invoice will be created.
             </div>
           </div>
         ) : null}
@@ -1188,9 +1189,9 @@ function SubmitConfirmationDialogBody({
           <div className="bl-callout" role="alert" data-tone="amber">
             <RefreshCw aria-hidden="true" />
             <div>
-              <strong>Files are still processing on the server.</strong>{" "}
+              <strong>Your files are still being checked.</strong>{" "}
               {flow.error ||
-                "Select Retry submission to check again with the same submission key — no duplicate invoice will be created."}
+                "Select Retry submission to check again — no duplicate invoice will be created."}
             </div>
           </div>
         ) : null}

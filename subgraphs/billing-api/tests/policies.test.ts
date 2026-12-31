@@ -1019,7 +1019,7 @@ describe("directory history", () => {
       error: {
         code: "UNAVAILABLE",
         message:
-          "The change history is too long to show here. Ask the operator for it.",
+          "The change history is too long to show here. Ask whoever looks after your workspace for it.",
       },
     });
     expect(unexpected).toHaveLength(1);

@@ -52,6 +52,7 @@ import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
 import { createGuardedDraftQueue, holdDeviceDraft } from "./guards.js";
 import type { DraftAccess } from "./draft-index.js";
 import type { DraftLocation } from "./workspace.js";
+import { plainError } from "../lib/plain-error.js";
 
 export interface DraftEditorProps {
   id: string;
@@ -107,7 +108,7 @@ export function DraftEditor({
       ) : access.kind === "missing" ? (
         <Notice
           title="This draft is not in your private workspace"
-          body="It may belong to another account, or this device stopped syncing it. Nothing was opened."
+          body="It may belong to another account, or this device is no longer connected to where it is kept. Nothing was opened."
           onBack={onBack}
         />
       ) : (
@@ -115,7 +116,7 @@ export function DraftEditor({
           fallback={(error) => (
             <Notice
               title="The invoice editor could not open this draft"
-              body={error.message}
+              body={plainError(error, "open this draft")}
               onBack={onBack}
             />
           )}
@@ -194,7 +195,8 @@ function GuardedDraft({
             : await local.client.write.redo(id, "global");
         await handle.readable;
       },
-      (error) => onError(error.message),
+      (error) =>
+        onError(plainError(error, kind === "undo" ? "undo that" : "redo that")),
     );
   };
   if (!isInvoiceDocument(document)) {
@@ -289,11 +291,7 @@ function DraftBar({
     try {
       await onSubmit(state);
     } catch (error) {
-      setProblem(
-        error instanceof Error
-          ? error.message
-          : "The submission did not go through.",
-      );
+      setProblem(plainError(error, "submit this invoice"));
     } finally {
       setSubmitting(false);
     }
@@ -323,8 +321,8 @@ function DraftBar({
             </>
           ) : (
             <>
-              <Cloud className="bp-icon" aria-hidden /> Synced to your personal
-              Switchboard
+              <Cloud className="bp-icon" aria-hidden /> Kept on your personal
+              drive
             </>
           )}
         </span>

@@ -316,7 +316,7 @@ export function useBillingWorkspace({
           error: endpointResolution.ok
             ? {
                 code: "UNAVAILABLE",
-                message: "No trusted Billing API endpoint is available.",
+                message: "We couldn't complete your request. Please try again.",
               }
             : endpointResolution.error,
         };
@@ -337,7 +337,8 @@ export function useBillingWorkspace({
           ok: false,
           error: {
             code: "UNAVAILABLE",
-            message: "Account or drive changed while the request was running.",
+            message:
+              "Your account or the drive changed in the meantime. Please try again.",
           },
         };
       }
@@ -461,7 +462,7 @@ export function useBillingWorkspace({
         ? endpointResolution.ok
           ? {
               code: "UNAVAILABLE",
-              message: "No trusted Billing API endpoint is available.",
+              message: "We couldn't load your invoices. Please try again.",
             }
           : endpointResolution.error
         : isCurrentSession

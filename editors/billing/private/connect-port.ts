@@ -152,7 +152,7 @@ export function createConnectStoragePort(
     const check = getAuthoritativeCheck(client);
     if (!check) {
       throw new Error(
-        "Billing could not verify unfiltered parent relationships on this local reactor.",
+        "Billing could not check that this is still private, so it stopped.",
       );
     }
     return check(documentId, allowedParent);
@@ -197,7 +197,7 @@ export function createConnectStoragePort(
       if (!page.nextCursor) break;
       if (seenCursors.has(page.nextCursor) || count >= MAX_PAGES) {
         throw new Error(
-          "Could not read the complete incoming relationship list for this document.",
+          "Billing could not check every link to this draft. Please try again.",
         );
       }
       seenCursors.add(page.nextCursor);
@@ -231,7 +231,7 @@ export function createConnectStoragePort(
     const outcomes = job.result?.actions;
     if (!outcomes || outcomes.length !== actions.length) {
       throw new Error(
-        "The reactor did not confirm every private change. Try again.",
+        "We couldn't confirm that every change was saved. Please try again.",
       );
     }
     for (const outcome of outcomes) {
@@ -257,7 +257,7 @@ export function createConnectStoragePort(
       if (!page.nextCursor) break;
       if (seenCursors.has(page.nextCursor) || count >= MAX_PAGES) {
         throw new Error(
-          "Could not read the complete document list from the local reactor.",
+          "We couldn't read all your drafts on this device. Please try again.",
         );
       }
       seenCursors.add(page.nextCursor);
@@ -297,9 +297,7 @@ export function createConnectStoragePort(
       typeof isTaken === "function" &&
       (await isTaken.call(client.write, id))
     ) {
-      throw new Error(
-        "That private document id is already in use on this device.",
-      );
+      throw new Error("This draft or profile is already on this device.");
     }
     // Check raw relationship/collection state before the document exists in document-view.
     await assertAuthoritativeBeforeWrite(id, what, null);

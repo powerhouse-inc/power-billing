@@ -24,28 +24,28 @@ export function parsePersonalDriveUrl(input: string): Result<ParsedDriveUrl> {
     url = new URL(input.trim());
   } catch {
     return fail(
-      "Enter the full drive URL, for example https://alice.example/d/billing.",
+      "Enter the full address of the drive, for example https://alice.example/d/billing.",
     );
   }
   if (url.protocol !== "https:") {
-    return fail("The drive URL must start with https://.");
+    return fail("The address must start with https://.");
   }
   if (url.username || url.password) {
-    return fail("Remove the user name and password from the drive URL.");
+    return fail("Remove the user name and password from the address.");
   }
   if (url.search || url.hash) {
-    return fail("Remove the query string and fragment from the drive URL.");
+    return fail("Remove everything from ? or # on from the address.");
   }
   const match = /^(.*)\/d\/([^/]+)\/?$/.exec(url.pathname);
   if (!match) {
-    return fail("The drive URL must end in /d/<drive id or slug>.");
+    return fail("The address must end in /d/ and the name of the drive.");
   }
   const prefix = match[1];
   let driveRef: string;
   try {
     driveRef = decodeURIComponent(match[2]);
   } catch {
-    return fail("The drive id or slug in the URL is not valid.");
+    return fail("The name of the drive in the address is not valid.");
   }
   return {
     ok: true,
@@ -114,28 +114,34 @@ export async function discoverPersonalDrive(
       cache: "no-store",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
-  } catch {
+  } catch (error) {
+    console.error("Couldn't reach the personal drive:", error);
     return fail(
       `Could not reach ${drive.origin}. Check the address, your connection and that the host allows this app.`,
     );
   }
   if (response.redirected || (response.url && response.url !== drive.url)) {
     return fail(
-      `${drive.origin} redirected the request. Billing only connects to the exact address you confirmed.`,
+      `${drive.origin} sent Billing to another address. Billing only connects to the exact address you confirmed.`,
     );
   }
   if (response.status === 401 || response.status === 403) {
     return fail(
-      `${drive.origin} refused this account. Ask the host administrator to grant your Renown address access to the drive.`,
+      `${drive.origin} refused this account. Ask whoever runs it to give your Renown address access to the drive.`,
     );
   }
   if (!response.ok) {
-    return fail(`${drive.origin} answered with HTTP ${response.status}.`);
+    console.error(`The personal drive answered with HTTP ${response.status}.`);
+    return fail(
+      response.status === 404
+        ? `${drive.origin} has no such drive, or it is not open to you. Check the address.`
+        : `${drive.origin} could not open this drive. Try again in a moment.`,
+    );
   }
   const parsed = DriveInfoSchema.safeParse(await readJson(response));
   if (!parsed.success) {
     return fail(
-      `${drive.origin} did not answer like a Powerhouse Switchboard drive.`,
+      `${drive.origin} has no drive at this address. Check it and try again.`,
     );
   }
   const info = parsed.data;
@@ -165,10 +171,10 @@ function driveInfoProblem({
   try {
     endpoint = new URL(info.graphqlEndpoint);
   } catch {
-    return `${drive.origin} advertised an invalid sync endpoint.`;
+    return `${drive.origin} gave Billing an address that is not valid.`;
   }
   if (endpoint.protocol !== "https:" || endpoint.origin !== drive.origin) {
-    return `${drive.origin} asked Billing to sync with ${endpoint.origin}. Billing only syncs with the host you confirmed.`;
+    return `${drive.origin} asked Billing to connect to ${endpoint.origin}. Billing only connects to the host you confirmed.`;
   }
   if (
     endpoint.username ||
@@ -176,7 +182,7 @@ function driveInfoProblem({
     endpoint.search ||
     endpoint.hash
   ) {
-    return `${drive.origin} advertised a sync endpoint Billing will not use.`;
+    return `${drive.origin} gave Billing an address that it will not use.`;
   }
   if (drive.driveRef !== info.id && drive.driveRef !== info.slug) {
     return `${drive.origin} answered for a different drive than ${drive.driveRef}.`;

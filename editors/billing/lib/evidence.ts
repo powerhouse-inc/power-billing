@@ -15,7 +15,7 @@ export const ATTACHMENT_UNAVAILABLE_MESSAGE =
   "This file is not available to you.";
 
 export const ATTACHMENT_TRANSIENT_ERROR_MESSAGE =
-  "Could not load this file right now. Try again shortly.";
+  "We couldn't load this file. Please try again in a moment.";
 
 export type AttachmentRefString = `attachment://v1:${string}`;
 
@@ -521,8 +521,7 @@ export function getEvidenceDownloadEligibility(input: {
     return {
       eligible: false,
       reason: "missing-document-id",
-      message:
-        "File download is not available until this submission is stored on an organization invoice document.",
+      message: "You can download the files once this invoice is published.",
     };
   }
   if (!isAttachmentRef(input.ref)) {
@@ -537,7 +536,7 @@ export function getEvidenceDownloadEligibility(input: {
       eligible: false,
       reason: "no-client",
       message:
-        "Connect to the organization Switchboard to download or preview shared files.",
+        "You can download or preview shared files once this drive is connected to your organization.",
     };
   }
   return {
@@ -581,5 +580,6 @@ export function mapAttachmentReadError(error: unknown): string {
     }
   }
 
+  console.error("Couldn't load a file:", error);
   return ATTACHMENT_TRANSIENT_ERROR_MESSAGE;
 }

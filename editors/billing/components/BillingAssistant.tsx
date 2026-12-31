@@ -660,7 +660,8 @@ export function BillingAssistant({
         <div className="ba-chat__body">
           {warning && (
             <p role="alert" className="bl-callout">
-              Storage unavailable. This change only lasts until reload.
+              This browser can&rsquo;t keep your settings. This change only
+              lasts until you reload.
             </p>
           )}
           {full && !connection && (

@@ -158,8 +158,8 @@ export function OwnKeyCard({ saved, save, setModelId, removeKey }: Props) {
         </p>
       ) : (
         <p className="ba-key__text">
-          This server doesn't run the agent for you. With your own key from
-          OpenRouter, it runs here in this browser instead.
+          The agent doesn't run here by itself. With your own key from
+          OpenRouter, it runs in this browser.
         </p>
       )}
       {keyForm ? (

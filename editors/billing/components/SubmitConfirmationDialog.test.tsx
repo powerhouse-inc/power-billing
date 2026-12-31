@@ -516,7 +516,7 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
 
     expect(onConfirm).not.toHaveBeenCalled();
     expect(mounted.container.textContent).toContain(
-      "no trusted organization Switchboard",
+      "this drive isn't connected to your organization",
     );
   });
 

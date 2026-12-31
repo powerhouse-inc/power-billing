@@ -32,6 +32,7 @@ import {
   normalizeCountryValue,
 } from "../../../billing/profileCountry.js";
 import type { ContributorProfileState } from "./contributor-profile-model.js";
+import { plainError } from "../lib/plain-error.js";
 
 interface FormState {
   name: string;
@@ -359,12 +360,6 @@ function hasWallet(form: FormState): boolean {
   );
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error
-    ? error.message
-    : "Could not save your profile.";
-}
-
 function issueMatches(
   field: keyof FormState,
   issueField: string | undefined,
@@ -642,7 +637,7 @@ export function ProfileEditor({
       );
       setSaved("Profile saved.");
     } catch (error) {
-      setSaveError(messageOf(error));
+      setSaveError(plainError(error, "save your profile"));
     } finally {
       setSaving(false);
     }

@@ -51,10 +51,10 @@ export function deriveSyncIndicator(input: {
   }
   if (billingError) {
     return {
-      label: "Offline",
+      label: "Not up to date",
       detail: input.billingCachedAt
-        ? `Billing could not be reached. Showing data from ${timeOf(input.billingCachedAt)}.`
-        : "Billing could not be reached.",
+        ? `We couldn't load your invoices. Showing what was loaded at ${timeOf(input.billingCachedAt)}.`
+        : "We couldn't load your invoices.",
       tone: "warn",
     };
   }
@@ -69,16 +69,16 @@ export function deriveSyncIndicator(input: {
     const connection = input.personalConnection;
     if (!connection) {
       return {
-        label: "Sync stopped",
+        label: "Not connected",
         detail:
-          "Your personal Switchboard drive is not syncing. Reconnect it in Settings.",
+          "Your personal drive isn't connected on this device. Reconnect it in Settings.",
         tone: "warn",
       };
     }
     if (connection.requiresAuth) {
       return {
-        label: "Sign in to sync",
-        detail: "Your personal Switchboard needs you to sign in again.",
+        label: "Sign in again",
+        detail: "Your personal drive needs you to sign in again.",
         tone: "warn",
       };
     }
@@ -89,21 +89,21 @@ export function deriveSyncIndicator(input: {
       case "reconnecting":
         return {
           label: "Connecting…",
-          detail: "Connecting to your personal Switchboard.",
+          detail: "Connecting to your personal drive.",
           tone: "busy",
         };
       case "disconnected":
         return {
           label: "Offline",
           detail:
-            "Your personal Switchboard is not reachable. Changes wait on this device until it reconnects.",
+            "We can't reach your personal drive. Changes wait on this device until it's connected again.",
           tone: "warn",
         };
       case "error":
         return {
-          label: "Sync error",
+          label: "Changes waiting",
           detail:
-            "Your personal Switchboard refused or failed to sync. Changes wait on this device.",
+            "Your personal drive didn't take your latest changes. They wait on this device.",
           tone: "error",
         };
     }

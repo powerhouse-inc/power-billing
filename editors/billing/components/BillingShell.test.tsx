@@ -150,17 +150,15 @@ describe("BillingShell", () => {
     const html = renderShell({
       sync: {
         label: "Offline",
-        detail: "Your personal Switchboard is not reachable.",
+        detail: "Your personal drive is not reachable.",
         tone: "warn",
       },
     });
     expect(html).toContain('data-tone="warn"');
     expect(html).toContain("Offline");
+    expect(html).toContain('title="Your personal drive is not reachable."');
     expect(html).toContain(
-      'title="Your personal Switchboard is not reachable."',
-    );
-    expect(html).toContain(
-      '<span class="bl-sr-only">. Your personal Switchboard is not reachable.</span>',
+      '<span class="bl-sr-only">. Your personal drive is not reachable.</span>',
     );
     expect(html).not.toContain("Up to date");
   });

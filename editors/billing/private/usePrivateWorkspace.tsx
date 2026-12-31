@@ -70,6 +70,7 @@ import type {
   PrivateStoragePort,
   PrivateWorkspaceView,
 } from "./workspace.js";
+import { plainError } from "../lib/plain-error.js";
 
 export interface PrivateWorkspace {
   /** This account's private invoices on this device: device-only and synced personal drafts. */
@@ -126,13 +127,7 @@ const SYNC_CHECK_INTERVAL_MS = 2_000;
 const NO_SCOPE: PrivateScope = { documentIds: new Set(), driveIds: new Set() };
 
 const LOOSE_DOCUMENT_SYNCING_REASON =
-  "A document of your private space on this device has started to sync. Billing stopped writing to it. Reload Billing to see which one and how to stop it.";
-
-function messageOf(error: unknown): string {
-  return error instanceof Error
-    ? error.message
-    : "Something went wrong with the private workspace.";
-}
+  "Something in your private space on this device is now connected to another place. Billing stopped saving to it. Reload Billing to see what it is and how to stop it.";
 
 /**
  * The signed-in contributor's private workspace for the organization drive
@@ -206,7 +201,7 @@ export function usePrivateWorkspace({
     })
       .catch((error: unknown): PrivateWorkspaceView => ({
         kind: "refused",
-        reason: messageOf(error),
+        reason: plainError(error, "open your private drafts"),
         account: null,
         recovery: "none",
       }))
@@ -556,7 +551,7 @@ function destinationLabel(
 ): string {
   const { record } = view;
   if (record.destination === "personal") {
-    return `Personal Switchboard · ${new URL(record.personal.origin).host}`;
+    return `Personal drive · ${new URL(record.personal.origin).host}`;
   }
   return "This device";
 }
@@ -604,7 +599,7 @@ function useSettingsModel({
         const remotes = port.listRemotes();
         if (remotes === null) {
           throw new Error(
-            "This device cannot list its sync channels, so a personal drive cannot be checked safely.",
+            "Billing cannot see which drives this device is connected to, so it cannot check a personal drive safely.",
           );
         }
         const verified = await discoverPersonalDrive({

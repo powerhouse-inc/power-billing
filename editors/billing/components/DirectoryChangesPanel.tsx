@@ -11,6 +11,7 @@ import {
 } from "../lib/policiesAndHistory.js";
 import type { DirectoryHistoryErrorInfo } from "../lib/policiesAndHistory.js";
 import { Button } from "./Primitives.js";
+import { plainError } from "../lib/plain-error.js";
 
 const DEFAULT_PAGE_LIMIT = 50;
 
@@ -74,7 +75,7 @@ export function DirectoryChangesPanel({
               })
             : classifyDirectoryHistoryError({
                 code: "UNAVAILABLE",
-                message: err instanceof Error ? err.message : undefined,
+                message: plainError(err, "load the change history"),
               });
         setState({
           requestKey,
@@ -123,7 +124,7 @@ export function DirectoryChangesPanel({
             })
           : classifyDirectoryHistoryError({
               code: "UNAVAILABLE",
-              message: err instanceof Error ? err.message : undefined,
+              message: plainError(err, "load the change history"),
             });
       setLoadMoreError(info);
     } finally {

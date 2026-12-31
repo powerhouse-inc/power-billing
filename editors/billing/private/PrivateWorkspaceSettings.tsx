@@ -32,6 +32,7 @@ import type { ParsedDriveUrl } from "./personal-endpoint.js";
 import type { ContributorProfileValues } from "../../../billing/contributorProfile.js";
 import { ProfileEditor } from "./ProfileEditor.js";
 import type { DraftLocation, PrivateWorkspaceView } from "./workspace.js";
+import { plainError } from "../lib/plain-error.js";
 
 export interface SettingsModel {
   view: PrivateWorkspaceView | null;
@@ -44,10 +45,6 @@ export interface SettingsModel {
   choose: (destination: DraftLocation) => Promise<void>;
   reset: () => Promise<void>;
   saveProfile: (values: ContributorProfileValues) => Promise<void>;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : "Something went wrong.";
 }
 
 function hostOf(origin: string): string {
@@ -105,7 +102,7 @@ function RefusedPanel({
     try {
       await action();
     } catch (error) {
-      setProblem(messageOf(error));
+      setProblem(plainError(error));
     } finally {
       setBusy(false);
     }
@@ -124,9 +121,9 @@ function RefusedPanel({
         <div className="bp-section">
           <p className="bp-muted">
             Only a change in Connect ends this, as the message above says.
-            Billing checks again whenever a sync changes, and on reload.
+            Billing checks again whenever a connection changes, and on reload.
             Resetting is turned off here, because it would hide this warning
-            while your private documents can still sync.
+            while your private drafts can still be copied elsewhere.
           </p>
           {view.account !== null && (
             <div className="bp-row">
@@ -141,7 +138,7 @@ function RefusedPanel({
         <div className="bp-section">
           <p className="bp-muted">
             {canDisconnect
-              ? "Disconnecting stops syncing your personal drive on this device. "
+              ? "Disconnecting takes your personal drive off this device. "
               : null}
             Resetting forgets this device's private-draft settings for your
             account. The next draft starts a new private space on this device.
@@ -198,13 +195,13 @@ function ReadyPanel({
     try {
       await model.choose(destination);
     } catch (error) {
-      setProblem(messageOf(error));
+      setProblem(plainError(error));
     }
   }
 
   const destinationName =
     record.destination === "personal"
-      ? `Personal Switchboard · ${hostOf(record.personal.origin)}`
+      ? `Personal drive · ${hostOf(record.personal.origin)}`
       : "This device";
   const deviceDrafts = view.drafts
     .filter((draft) => draft.location === "device")
@@ -261,11 +258,11 @@ function ReadyPanel({
           />
           <span className="bp-choice-title">
             <Cloud className="bp-icon" aria-hidden />
-            Personal Switchboard
+            Personal drive
           </span>
           <span className="bp-muted">
             {personal
-              ? `Synced with ${hostOf(personal.origin)}. Sign in on another device and reconnect the same drive to continue there.`
+              ? `Kept on ${hostOf(personal.origin)}. Sign in on another device and reconnect the same drive to continue there.`
               : "Connect a drive you control below to choose this."}
           </span>
         </label>
@@ -296,7 +293,7 @@ function ReadyPanel({
 
       <section className="bp-section" aria-labelledby={`${legendId}-personal`}>
         <h3 id={`${legendId}-personal`} className="bp-section-title">
-          Personal Switchboard
+          Personal drive
         </h3>
         {personal ? (
           <ConnectedDrive model={model} personal={personal} />
@@ -323,7 +320,7 @@ function ResetSection({ model }: { model: SettingsModel }) {
       await model.reset();
       setConfirming(false);
     } catch (error) {
-      setProblem(messageOf(error));
+      setProblem(plainError(error));
     } finally {
       setBusy(false);
     }
@@ -418,7 +415,7 @@ function ConnectedDrive({
     try {
       await model.disconnect();
     } catch (error) {
-      setProblem(messageOf(error));
+      setProblem(plainError(error));
       setBusy(false);
     }
   }
@@ -433,7 +430,7 @@ function ConnectedDrive({
           {personal.name || personal.driveId}{" "}
           <span className="bp-muted">({personal.driveId})</span>
         </dd>
-        <dt>Sync</dt>
+        <dt>Status</dt>
         <dd>
           <PersonalSyncBadge driveId={personal.driveId} />
         </dd>
@@ -448,10 +445,9 @@ function ConnectedDrive({
           <TriangleAlert className="bp-icon" aria-hidden />
           <div className="bp-section">
             <span>
-              Stop syncing on this device? Drafts stay on{" "}
-              {hostOf(personal.origin)} and on your other devices. Changes not
-              yet sent from here wait until you reconnect. New drafts will be
-              saved to this device.
+              Disconnect this device? Drafts stay on {hostOf(personal.origin)}{" "}
+              and on your other devices. Changes not yet sent from here wait
+              until you reconnect. New drafts will be saved to this device.
             </span>
             <div className="bp-row">
               <button
@@ -472,7 +468,7 @@ function ConnectedDrive({
                 disabled={busy}
                 onClick={() => setConfirming(false)}
               >
-                Keep syncing
+                Stay connected
               </button>
             </div>
           </div>
@@ -481,7 +477,7 @@ function ConnectedDrive({
         <div className="bp-between">
           <span className="bp-row">
             <Cloud className="bp-icon" aria-hidden />
-            Private sync on
+            Connected
           </span>
           <button
             type="button"
@@ -512,7 +508,7 @@ const CONNECTION_LABEL: Record<
     label: "Offline: changes wait on this device",
     tone: "amber",
   },
-  error: { label: "Sync problem", tone: "amber" },
+  error: { label: "Changes wait on this device", tone: "amber" },
 };
 
 function PersonalSyncBadge({ driveId }: { driveId: string }) {
@@ -523,7 +519,7 @@ function PersonalSyncBadge({ driveId }: { driveId: string }) {
   if (!remote) {
     return (
       <span className="bp-badge" data-tone="amber">
-        Not syncing on this device
+        Not connected on this device
       </span>
     );
   }
@@ -581,7 +577,7 @@ function ConnectForm({ model }: { model: SettingsModel }) {
       });
       setStep({ kind: "done", result: result.kind });
     } catch (error) {
-      setProblem(messageOf(error));
+      setProblem(plainError(error));
       setStep({ kind: "trust", drive });
     }
   }
@@ -591,8 +587,8 @@ function ConnectForm({ model }: { model: SettingsModel }) {
       <p className="bp-callout" data-tone="green" role="status">
         <CircleCheck className="bp-icon" aria-hidden />
         {step.result === "synced"
-          ? "Connected. New drafts are saved to your personal Switchboard."
-          : "Connected. The drive is still arriving; drafts appear here once the first sync finishes."}
+          ? "Connected. New drafts are saved to your personal drive."
+          : "Connected. The drive is still loading; its drafts appear here in a moment."}
       </p>
     );
   }
@@ -601,22 +597,28 @@ function ConnectForm({ model }: { model: SettingsModel }) {
     return (
       <form className="bp-section" onSubmit={checkAddress} noValidate>
         <p className="bp-muted">
-          Use a Switchboard you run, with a drive only you can access. Billing
+          Use a drive that you run yourself and only you can access. Billing
           never finds it for you: enter the same address on each device.
         </p>
+        <details className="bp-details">
+          <summary>Technical details</summary>
+          <p className="bp-muted">
+            The drive has to be on a Powerhouse Switchboard that you run.
+          </p>
+        </details>
         <p className="bp-muted">
           Billing checks the address, the drive and that it can read the drive
           back. It checks that you can write to it when you create your first
           draft there.
         </p>
         <p className="bp-muted">
-          Never use a host an organization runs. Billing refuses the Switchboard
-          of every organization you opened Billing from on this device, but it
+          Never use a host an organization runs. Billing refuses the host of
+          every organization you opened Billing from on this device, but it
           cannot recognize an organization&apos;s host it has never seen here,
           or the same host under another name or IP address.
         </p>
         <div className="bp-field">
-          <label htmlFor={`${id}-url`}>Drive URL</label>
+          <label htmlFor={`${id}-url`}>Address of the drive</label>
           <input
             id={`${id}-url`}
             className="bp-input"
@@ -640,14 +642,14 @@ function ConnectForm({ model }: { model: SettingsModel }) {
             </span>
           ) : (
             <span id={`${id}-url-hint`} className="bp-muted">
-              The full HTTPS address ending in /d/ and the drive's id or slug.
+              The full address, from https:// to /d/ and the drive's name.
             </span>
           )}
         </div>
         <details className="bp-details">
-          <summary>I have the drive id from another device</summary>
+          <summary>I have the drive&rsquo;s ID from another device</summary>
           <div className="bp-field">
-            <label htmlFor={`${id}-expected`}>Expected drive id</label>
+            <label htmlFor={`${id}-expected`}>Expected drive ID</label>
             <input
               id={`${id}-expected`}
               className="bp-input"
@@ -686,9 +688,10 @@ function ConnectForm({ model }: { model: SettingsModel }) {
         </strong>
         <ul>
           <li>
-            Your Renown sign-in token is sent to {host} to check access and on
-            every sync. Whoever controls that host could use it to act as you on
-            other Powerhouse services until it expires.
+            Proof of your Renown sign-in is sent to {host} to check access and
+            each time your drafts are saved or loaded there. Whoever controls
+            that host could use it to act as you on other Powerhouse services
+            until it expires.
           </li>
           <li>
             Your private drafts and their full history are stored on {host}.
@@ -696,10 +699,10 @@ function ConnectForm({ model }: { model: SettingsModel }) {
             else is a member of.
           </li>
           <li>
-            Billing checks that the drive and its sync address are on {host},
-            refuses redirects, and refuses the Switchboard of every organization
-            you opened Billing from on this device. It cannot recognize an
-            organization&rsquo;s host it has never seen here.
+            Billing checks that the drive and where it is saved are on {host},
+            never follows it to another address, and refuses the host of every
+            organization you opened Billing from on this device. It cannot
+            recognize an organization&rsquo;s host it has never seen here.
           </li>
         </ul>
         <label className="bp-check">
@@ -718,9 +721,7 @@ function ConnectForm({ model }: { model: SettingsModel }) {
         </p>
       )}
       <p className="bp-muted" aria-live="polite">
-        {checking
-          ? `Checking ${host} and starting sync…`
-          : `Drive: ${drive.url}`}
+        {checking ? `Checking ${host} and connecting…` : `Drive: ${drive.url}`}
       </p>
       <div className="bp-row">
         <button

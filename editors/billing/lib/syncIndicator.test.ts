@@ -37,12 +37,12 @@ describe("top-bar sync state", () => {
       billingError: { code: "UNAVAILABLE" },
       billingCachedAt: "2026-12-16T10:00:00.000Z",
     });
-    expect(offline).toMatchObject({ label: "Offline", tone: "warn" });
-    expect(offline.detail).toContain("Showing data from");
+    expect(offline).toMatchObject({ label: "Not up to date", tone: "warn" });
+    expect(offline.detail).toContain("Showing what was loaded at");
     expect(
       deriveSyncIndicator({ ...base, billingError: { code: "UNAVAILABLE" } })
         .detail,
-    ).toBe("Billing could not be reached.");
+    ).toBe("We couldn't load your invoices.");
   });
 
   it("shows a closed private workspace", () => {
@@ -68,13 +68,13 @@ describe("top-bar sync state", () => {
     }) =>
       deriveSyncIndicator({
         ...base,
-        sourceLabel: "Personal Switchboard · alice.example",
+        sourceLabel: "Personal drive · alice.example",
         personalDriveId: "p",
         personalConnection: connection,
       });
     expect(personal({ state: "connected" })).toEqual({
       label: "Up to date",
-      detail: "Personal Switchboard · alice.example",
+      detail: "Personal drive · alice.example",
       tone: "ok",
     });
     expect(personal({ state: "connecting" }).tone).toBe("busy");
@@ -84,15 +84,15 @@ describe("top-bar sync state", () => {
       tone: "warn",
     });
     expect(personal({ state: "error" })).toMatchObject({
-      label: "Sync error",
+      label: "Changes waiting",
       tone: "error",
     });
     expect(personal({ state: "error", requiresAuth: true })).toMatchObject({
-      label: "Sign in to sync",
+      label: "Sign in again",
       tone: "warn",
     });
     expect(personal(undefined)).toMatchObject({
-      label: "Sync stopped",
+      label: "Not connected",
       tone: "warn",
     });
   });

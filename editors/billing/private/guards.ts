@@ -16,6 +16,7 @@
  */
 import type { DocumentDispatch } from "@powerhousedao/reactor-browser";
 import type { Action } from "document-model";
+import { plainError } from "../lib/plain-error.js";
 
 /**
  * The actions a private draft accepts: its content, plus the document-level
@@ -113,9 +114,7 @@ export function createGuardedDraftQueue<TAction extends Action>(
   let waiting = 0;
 
   const unchecked = (error: unknown) =>
-    `Billing could not check this draft before saving: ${
-      error instanceof Error ? error.message : String(error)
-    }`;
+    plainError(error, "check this draft, so nothing was saved");
   const check = async (): Promise<string | null> => checkWrite();
 
   const guardedDispatch: DocumentDispatch<TAction> = (
@@ -223,7 +222,7 @@ export const readOnlyDispatch: DocumentDispatch<Action> = (
 export class EditorRequestBlockedError extends Error {
   constructor(url: string) {
     super(
-      `Billing blocked a request from the invoice editor to ${url}. PDF extraction, Request Finance and Safe proposals are not available for private drafts.`,
+      `Billing stopped the invoice editor from contacting ${url}. Reading PDFs, Request Finance and Safe proposals are not available for private drafts.`,
     );
     this.name = "EditorRequestBlockedError";
   }
@@ -232,7 +231,7 @@ export class EditorRequestBlockedError extends Error {
 export class DeviceDraftWriteBlockedError extends Error {
   constructor(url: string) {
     super(
-      `Billing stopped a private draft from being sent to ${url}. A draft kept on this device is never written to a server. Another app in this Connect redirected the change, so it was not saved.`,
+      `Billing stopped a private draft from being sent to ${url}. A draft kept on this device stays here until you submit it. Another app in this Connect redirected the change, so it was not saved.`,
     );
     this.name = "DeviceDraftWriteBlockedError";
   }

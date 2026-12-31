@@ -8,6 +8,7 @@ import type { Evidence } from "../../../billing/protocol.js";
 import type { TokenProvider } from "./billingClient.js";
 import type { AttachmentRefString, EvidenceUploadPlan } from "./evidence.js";
 import { isAttachmentRef } from "./evidence.js";
+import { plainError } from "./plain-error.js";
 
 const BILLING_SUBGRAPH_SUFFIX = "/graphql/billing-api";
 /** Only v1 refs, as billing-api accepts; group 1 is the sha256. */
@@ -401,7 +402,7 @@ export function createOrgAttachmentService(
       if (response.status === 413) {
         throw makeAttachmentError(
           "UploadTooLarge",
-          "This file is larger than the organization Switchboard allows.",
+          "This file is larger than your organization allows.",
         );
       }
 
@@ -419,9 +420,7 @@ export function createOrgAttachmentService(
         typeof json.reservationId !== "string" ||
         !json.reservationId
       ) {
-        throw new Error(
-          "Switchboard reservation response is missing a reservationId.",
-        );
+        throw new Error("The reservation came back without a reservationId");
       }
 
       const reservationId = json.reservationId;
@@ -585,7 +584,7 @@ export function createOrgAttachmentService(
             ) {
               throw makeAttachmentError(
                 "AttachmentTransferError",
-                "Switchboard returned a different file reference than the one uploaded.",
+                "Another file reference came back than the one uploaded",
                 { stage: "upload", status: res.status },
               );
             }
@@ -757,7 +756,7 @@ export function createOrgAttachmentService(
         // an origin other than the organization Switchboard.
         throw makeAttachmentError(
           "AttachmentTransferError",
-          "Attachment download target is not on the organization Switchboard",
+          "Attachment download target is on another host than the organization's",
           { stage: "download-target" },
         );
       }
@@ -863,22 +862,19 @@ function toUploadErrorMessage(error: unknown): string {
       message?: unknown;
     };
     if (err.name === "UploadTooLarge") {
-      return "This file exceeds the organization Switchboard size limit.";
+      return "This file is larger than your organization allows.";
     }
     if (err.name === "HashMismatch" || err.name === "SizeMismatch") {
       return "The file changed while uploading. Please try again.";
     }
     if (err.name === "AttachmentTransferError" && err.status === 401) {
-      return "Your Renown session was not accepted by the organization Switchboard. Sign in again.";
-    }
-    if (err.name === "RefMismatch") {
-      return "The organization Switchboard returned an unexpected file reference. Try again.";
+      return "Your sign-in wasn't accepted. Please sign in again.";
     }
     if (err.name === "AbortError") {
       return "Upload cancelled.";
     }
   }
-  return "Could not upload this file to the organization Switchboard. Check your connection and try again.";
+  return plainError(error, "upload this file");
 }
 
 /**
@@ -955,7 +951,7 @@ export async function uploadEvidencePlan(params: {
       if (!isAttachmentRef(ref) || result.ref !== ref) {
         throw makeAttachmentError(
           "RefMismatch",
-          "The organization Switchboard returned a different file reference than the one uploaded.",
+          "Another file reference came back than the one uploaded",
         );
       }
       uploadedRefsByItemId.set(task.itemId, ref);

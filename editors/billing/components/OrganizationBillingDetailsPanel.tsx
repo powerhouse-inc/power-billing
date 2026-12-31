@@ -28,6 +28,7 @@ import {
   normalizeCountryValue,
 } from "../../../billing/profileCountry.js";
 import { BillingCommandError } from "../lib/billingClient.js";
+import { plainError } from "../lib/plain-error.js";
 
 interface FormState {
   legalName: string;
@@ -290,12 +291,7 @@ function formatSaveError(error: unknown): {
     }
     return { banner: error.message || "Could not save billing details." };
   }
-  return {
-    banner:
-      error instanceof Error
-        ? error.message
-        : "Could not save billing details.",
-  };
+  return { banner: plainError(error, "save the billing details") };
 }
 
 export function OrganizationBillingDetailsPanel({

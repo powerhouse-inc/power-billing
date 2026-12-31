@@ -629,7 +629,7 @@ describe("loadPrivateWorkspace", () => {
         port: reactor.port,
         organizationDriveId: ORG_DRIVE,
       }),
-    ).rejects.toThrow(/No personal Switchboard/);
+    ).rejects.toThrow(/No personal drive/);
     expect(reactor.writes).toHaveLength(before);
   });
 
@@ -704,7 +704,7 @@ describe("loadPrivateWorkspace", () => {
     const { registry, account } = aliceSetup();
     await expect(
       setDraftDestination({ account, registry, destination: "personal" }),
-    ).rejects.toThrow(/Connect a personal Switchboard/);
+    ).rejects.toThrow(/Connect a personal drive/);
   });
 
   it("names the account on a refusal caused by this device's settings, so they can be reset, but not on an identity refusal", async () => {
@@ -1166,7 +1166,7 @@ describe("an open draft stops writing when it is no longer private (M-a, ADR 002
     expect(await check([org])).toBeNull(); // sync stopped: writes stay on the device
     expect(
       await check([org, mine, { driveId: PERSONAL.driveId, url: ORG_URL }]),
-    ).toMatch(/syncing with https:\/\/org\.example\/graphql instead of/);
+    ).toMatch(/connected to https:\/\/org\.example\/graphql instead of/);
     expect(await check([org, mine], device)).toMatch(
       /no longer your personal drive/,
     );

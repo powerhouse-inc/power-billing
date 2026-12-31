@@ -564,7 +564,7 @@ describe("buildWorkspaceCollections", () => {
           [deviceDraft.header.id]: "device",
           [personalDraft.header.id]: "personal",
         },
-        sourceLabel: "Personal Switchboard · alice.example",
+        sourceLabel: "Personal drive · alice.example",
       },
     );
 
@@ -572,9 +572,7 @@ describe("buildWorkspaceCollections", () => {
       collections.contributorEntries.map((e) => [e.invoiceNo, e.locationLabel]),
     );
     expect(byNo.get("INV-DEV-1")).toBe("This device");
-    expect(byNo.get("INV-CLOUD-1")).toBe(
-      "Personal Switchboard · alice.example",
-    );
+    expect(byNo.get("INV-CLOUD-1")).toBe("Personal drive · alice.example");
   });
 
   it("merges private drafts with own submissions for contributors and routes pages accurately", () => {

@@ -75,8 +75,9 @@ export type LocalReactor<TClient, TSync> =
   | { kind: "local"; client: TClient; sync: TSync }
   | { kind: "unavailable"; reason: string };
 
+/** Connect has to run its own reactor, in the page or in a worker. */
 export const NO_LOCAL_REACTOR_REASON =
-  "This Connect does not keep drives only on this device, so a private draft could be stored on a server. Private drafts need Connect's local storage (in-process or worker mode).";
+  "This Connect does not keep drafts only on this device, so a private draft could be stored somewhere else. Private drafts are not available here.";
 
 const MAX_RELATIONSHIP_PAGES = 10_000;
 
@@ -144,7 +145,7 @@ export function getVerifiedAuthoritativeParentCheck(
           count >= MAX_RELATIONSHIP_PAGES
         ) {
           throw new Error(
-            "Billing could not read the complete relationship index for this document.",
+            "Billing could not check every link to this draft. Please try again.",
           );
         }
         seenCursors.add(page.nextCursor);

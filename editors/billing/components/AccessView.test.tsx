@@ -447,7 +447,7 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
         new BillingCommandError({
           code: "UNAVAILABLE",
           message:
-            "The change history is too long to show here. Ask the operator for it.",
+            "The change history is too long to show here. Ask whoever looks after your workspace for it.",
         }),
       ),
     );
@@ -472,7 +472,7 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
       (el) => el.getAttribute("role") === "alert",
     );
     expect(alert?.textContent).toContain(
-      "The change history is too long to show here. Ask the operator for it.",
+      "The change history is too long to show here. Ask whoever looks after your workspace for it.",
     );
     expect(findButton(mounted, "Try again")).toBeNull();
   });

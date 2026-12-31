@@ -552,7 +552,7 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
         known: { driveIds: [], origins: [] },
         what: "Draft",
       });
-      expect(problem).toMatch(/sync status/);
+      expect(problem).toMatch(/looks connected to another place/);
     } finally {
       stop();
       await port.removeRemote({ driveId, graphqlEndpoint: ORG_URL });
@@ -659,7 +659,7 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
     const reason = documentInDriveReason("Your private draft", ["drive-1"]);
     expect(reason).not.toContain("Remove it from there in Connect");
     expect(reason).toMatch(/Do not delete the file or drive in Connect/i);
-    expect(reason).toMatch(/stop sync/i);
+    expect(reason).toMatch(/disconnect/i);
     expect(reason).toMatch(/backup/i);
     expect(reason).toMatch(/relationship/i);
   });

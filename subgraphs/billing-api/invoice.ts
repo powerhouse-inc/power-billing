@@ -21,7 +21,10 @@ export type { InvoiceState };
 type Party = SanitizedInvoice["issuer"];
 type Bank = NonNullable<NonNullable<Party["paymentRouting"]>["bank"]>;
 
-/** The model's refusal, short enough to show. */
+/** The parts of a model's reason that say nothing to a person. */
+const MODEL_WORDS = /transition|\binput\b|\bID\b|[a-z][A-Z]|[A-Z]{5}/;
+
+/** The model's refusal, with its reason where that is written for people. */
 export function refusal(error: unknown): string {
   const message =
     typeof error === "string"
@@ -30,9 +33,10 @@ export function refusal(error: unknown): string {
         ? error.message
         : "";
   // Model messages are short and generic ("Invalid transition from X to Y").
-  return message && message.length <= 200
-    ? `The invoice model refused the change: ${message}`
-    : "The invoice model refused the change.";
+  if (message && message.length <= 200 && !MODEL_WORDS.test(message))
+    return `The invoice does not allow this: ${message.replace(/\.$/, "")}.`;
+  console.error("The invoice model refused a change:", message);
+  return "This invoice cannot be changed that way. Reload to see where it stands.";
 }
 
 function apply(

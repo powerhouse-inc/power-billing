@@ -76,6 +76,7 @@ import {
 import { usePrivateWorkspace } from "./private/index.js";
 import type { BillingEntry, BillingPage, DraftBillingEntry } from "./types.js";
 import { isFinalRejection, shortAddress } from "./vocabulary.js";
+import { isPlain, plainError } from "./lib/plain-error.js";
 
 type OpenItem =
   | {
@@ -312,7 +313,7 @@ function AuthenticatedBillingApp({
           submissionId: openSubmissionId,
           detail: null,
           loading: false,
-          error: "Submission details were not returned by the server.",
+          error: "We couldn't load this invoice. Please try again.",
           errorCode: "UNAVAILABLE",
         });
       }
@@ -519,11 +520,7 @@ function AuthenticatedBillingApp({
         });
         focusContentHeading();
       } catch (err) {
-        setDraftActionError(
-          err instanceof Error
-            ? err.message
-            : "Could not create a private draft invoice.",
-        );
+        setDraftActionError(plainError(err, "create your private draft"));
       } finally {
         setCreatingDraft(false);
       }
@@ -708,7 +705,7 @@ function AuthenticatedBillingApp({
         throw new BillingCommandError({
           code: "UNAVAILABLE",
           message:
-            "The change history cannot be shown right now. Try again later, or ask the operator.",
+            "The change history cannot be shown right now. Try again later, or ask whoever looks after your workspace.",
         });
       }
       return result.data.directoryHistory;
@@ -761,7 +758,10 @@ function AuthenticatedBillingApp({
             revision: payload.revision,
           });
         } catch (error) {
-          linkProblem = ` Billing could not link your private draft to this submission: ${error instanceof Error ? error.message : "unknown error"}`;
+          console.error("Couldn't link the draft to its submission:", error);
+          linkProblem = " We couldn't link your private draft to it.";
+          if (error instanceof Error && isPlain(error.message))
+            linkProblem += ` ${error.message}`;
         }
         setDetailState({
           submissionId: submission.id,
@@ -922,7 +922,7 @@ function AuthenticatedBillingApp({
           {billingError.code === "UNAVAILABLE" &&
           billingWs.workspace &&
           billingWs.lastRefreshedAt
-            ? ` Showing cached data from ${new Date(billingWs.lastRefreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
+            ? ` Showing what was loaded at ${new Date(billingWs.lastRefreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
             : ""}
         </span>
         <div className="bl-row">
@@ -1053,7 +1053,7 @@ function AuthenticatedBillingApp({
           </span>
           <h3>Loading Billing workspace…</h3>
           <p className="bl-note">
-            Verifying your Renown session and organization permissions.
+            Checking your sign-in and what you can open.
           </p>
         </div>
       );
@@ -1352,6 +1352,10 @@ export default function Editor(props: EditorProps) {
   // The browser installs this app under its own name and icon, not as Connect.
   useEffect(() => startDriveAppInstall(BILLING_INSTALL), []);
   const auth = useRenownAuthAsync();
+  const signInProblem = useMemo(
+    () => (auth.error ? plainError(auth.error, "sign you in") : null),
+    [auth.error],
+  );
   const driveId = props.document?.header.id ?? "";
 
   let content;
@@ -1383,8 +1387,8 @@ export default function Editor(props: EditorProps) {
           </span>
           <h2>Checking Renown sign-in…</h2>
           <p className="bl-note">
-            Billing requires an authenticated Renown identity before loading
-            private drafts or organization invoices.
+            Your private drafts and your organization&apos;s invoices open once
+            you are signed in.
           </p>
         </div>
       </div>
@@ -1397,18 +1401,18 @@ export default function Editor(props: EditorProps) {
             <BillingIcon size={40} />
             <div>
               <h2>Sign in to Billing</h2>
-              <p className="bl-note">Renown identity required</p>
+              <p className="bl-note">You need a Renown account</p>
             </div>
           </div>
           <p>
             Sign in with your Renown wallet to view your private drafts and
-            organization invoices. Private storage and organization roles are
-            scoped to your signed-in account.
+            organization invoices. What you see depends on the account you sign
+            in with.
           </p>
-          {auth.error ? (
+          {signInProblem ? (
             <div className="bl-callout" role="alert" data-tone="red">
               <AlertCircle aria-hidden="true" />
-              {auth.error.message}
+              {signInProblem}
             </div>
           ) : null}
           <Button

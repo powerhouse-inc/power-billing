@@ -244,7 +244,7 @@ export const MIGRATION_FAILED_REASON =
   "Billing could not move this browser's saved private-draft settings and submission links into your private space. Nothing was lost; reload to try again, or reset this device's private space in Settings to drop them from this browser.";
 
 export const OWNERSHIP_CONFLICT_REASON =
-  "Your private index names a draft or profile that was not created by this account on this device. Billing stopped to keep accounts separate. Reset this device's private space in Settings to start a new index; no document is deleted.";
+  "Your private space lists a draft or profile that was not created by this account on this device. Billing stopped to keep accounts separate. Reset this device's private space in Settings to start a new one; nothing is deleted.";
 
 function liveOriginsOf(
   remotes: readonly RemoteRegistration[],
@@ -320,10 +320,10 @@ export async function loadPrivateWorkspace(
           recovery: error.recovery,
         };
       }
-      const detail = error instanceof Error ? ` (${error.message})` : "";
+      console.error("Couldn't move the old private settings:", error);
       return {
         kind: "refused",
-        reason: `${MIGRATION_FAILED_REASON}${detail}`,
+        reason: MIGRATION_FAILED_REASON,
         account,
         recovery: "reset",
       };
@@ -663,7 +663,7 @@ function personalMismatchReason(
   personal: PersonalDriveRecord,
   registeredUrl: string | null,
 ): string {
-  return `Your personal drive is syncing with ${registeredUrl ?? "an unknown host"} instead of ${personal.origin}. Billing stopped; disconnect it in Settings and connect again.`;
+  return `Your personal drive is connected to ${registeredUrl ?? "an unknown host"} instead of ${personal.origin}. Billing stopped; disconnect it in Settings and connect again.`;
 }
 
 /**
@@ -681,10 +681,10 @@ function personalDriveProblem({
 }): string | null {
   const endpoint = httpsOriginOf(personal.graphqlEndpoint);
   if (endpoint === null || endpoint !== comparableOrigin(personal.origin)) {
-    return `Your personal Switchboard settings do not sync with ${personal.origin} over https. Billing stopped; disconnect it in Settings and connect again.`;
+    return `Your personal drive is not connected to ${personal.origin} over a secure connection. Billing stopped; disconnect it in Settings and connect again.`;
   }
   if (organizationOrigins.includes(endpoint)) {
-    return `Your personal Switchboard settings point at ${endpoint}, which serves your organization's billing drive. Billing stopped to keep your drafts private; disconnect it in Settings.`;
+    return `Your personal drive settings point at ${endpoint}, which serves your organization's billing drive. Billing stopped to keep your drafts private; disconnect it in Settings.`;
   }
   return null;
 }
@@ -1058,7 +1058,7 @@ export async function deletePrivateDraft(input: {
   ) {
     if (assessed.personalSync !== "on") {
       throw new Error(
-        `Your personal Switchboard (${record.personal.origin}) is not syncing on this device, so the draft would stay there. Reconnect it in Settings, then delete the draft.`,
+        `Your personal drive (${record.personal.origin}) is not connected on this device, so the draft would stay there. Reconnect it in Settings, then delete the draft.`,
       );
     }
     target = { location: "personal", driveId: record.personal.driveId };
@@ -1196,7 +1196,7 @@ async function personalDestination(
     !(await port.driveExists(record.personal.driveId))
   ) {
     throw new Error(
-      `Your personal Switchboard (${record.personal.origin}) is not syncing on this device. Reconnect it in Settings, or choose This device for new drafts.`,
+      `Your personal drive (${record.personal.origin}) is not connected on this device. Reconnect it in Settings, or choose This device for new drafts.`,
     );
   }
   return record.personal.driveId;
@@ -1273,9 +1273,7 @@ export async function connectPersonalDrive(
   // Nothing may yield between checking the live channels and adding sync.
   const remotes = input.port.listRemotes();
   if (remotes === null) {
-    throw new Error(
-      "This Connect has no local reactor to sync a personal drive with.",
-    );
+    throw new Error("A personal drive is not available in this Connect.");
   }
   const organizationOrigins = organizationOriginsOf({
     remotes,
@@ -1285,7 +1283,7 @@ export async function connectPersonalDrive(
   const endpoint = httpsOriginOf(verified.graphqlEndpoint);
   if (endpoint === null || endpoint !== comparableOrigin(verified.origin)) {
     throw new Error(
-      `${verified.origin} asked Billing to sync somewhere else. Billing only syncs with the host you confirmed, over https.`,
+      `${verified.origin} asked Billing to connect somewhere else. Billing only connects to the host you confirmed, over a secure connection.`,
     );
   }
   if (organizationOrigins.includes(endpoint)) {
@@ -1300,7 +1298,7 @@ export async function connectPersonalDrive(
   });
   if (registration.kind === "mismatch") {
     throw new Error(
-      `This device already syncs that drive with ${registration.registeredUrl ?? "another host"}. Billing will not change or reuse it.`,
+      `This device already connects that drive to ${registration.registeredUrl ?? "another host"}. Billing will not change or reuse that.`,
     );
   }
   // Record confirmed personal drive id device-wide before syncing, so another
@@ -1339,7 +1337,7 @@ export async function disconnectPersonalDrive(input: {
   if (read.kind === "refused") throw new Error(read.reason);
   const personal = read.kind === "ok" ? read.record.personal : null;
   if (!personal || read.kind !== "ok") {
-    throw new Error("No personal Switchboard is connected on this device.");
+    throw new Error("No personal drive is connected on this device.");
   }
   if (
     personal.driveId !== input.organizationDriveId &&
@@ -1410,9 +1408,7 @@ export async function setDraftDestination(input: {
   const loaded = await readRecord(input.registry, input.account);
   if (loaded.kind === "refused") throw new Error(loaded.reason);
   if (input.destination === "personal" && !loaded.record.personal) {
-    throw new Error(
-      "Connect a personal Switchboard before sending new drafts there.",
-    );
+    throw new Error("Connect a personal drive before saving new drafts there.");
   }
   await input.registry.choose(input.account, input.destination);
 }

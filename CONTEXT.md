@@ -91,7 +91,7 @@ A dedicated key held only by the billing service that signs the creation and ret
 _Avoid_: K, signer key, billing signing key, billing signer key, service key
 
 **Personal Switchboard**:
-An optional Switchboard controlled by a contributor that stores a private drive and synchronizes private drafts across their devices; it gives no authority in the organization.
+An optional Switchboard controlled by a contributor that stores a private drive and synchronizes private drafts across their devices; it gives no authority in the organization. The interface calls it "personal drive", because people read no technical words there.
 _Avoid_: Private server, private host
 
 **Submission registry**:

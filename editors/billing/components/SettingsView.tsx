@@ -286,16 +286,16 @@ export function SettingsView({
                 </dd>
               </div>
               <div>
-                <dt>Organization Billing API</dt>
+                <dt>Connected to</dt>
                 <dd className="bl-mono">
-                  {endpointUrl || "No Switchboard connected"}
+                  {endpointUrl ? new URL(endpointUrl).host : "Not connected"}
                 </dd>
               </div>
             </dl>
             <div className="bl-callout" data-tone="slate">
               <ShieldCheck aria-hidden="true" />
-              Credentials are sent only to the Switchboard serving this opened
-              drive. Roles are enforced on the server for every request.
+              Your sign-in is sent only to the address this drive comes from.
+              What your roles allow is checked there every time.
             </div>
           </section>
 

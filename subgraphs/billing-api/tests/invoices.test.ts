@@ -896,7 +896,7 @@ describe("a late decision is always recorded as itself", () => {
       const waiting = await t.command(RITA, rejectBy(t));
       expect(code(waiting)).toBe("UNAVAILABLE");
       expect(!waiting.ok && waiting.error.message).toMatch(
-        /may still be applied.*ask the operator/,
+        /may still be applied.*ask whoever looks after your workspace/,
       );
       expect(!waiting.ok && waiting.error.message).not.toMatch(/shortly/);
     }

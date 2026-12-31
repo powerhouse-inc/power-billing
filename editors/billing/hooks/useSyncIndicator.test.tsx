@@ -16,7 +16,7 @@ import { useSyncIndicator } from "./useSyncIndicator.js";
 
 function Probe({ personalDriveId }: { personalDriveId: string | null }) {
   const sync = useSyncIndicator({
-    sourceLabel: "Personal Switchboard · alice.example",
+    sourceLabel: "Personal drive · alice.example",
     privateError: null,
     personalDriveId,
     billingError: null,

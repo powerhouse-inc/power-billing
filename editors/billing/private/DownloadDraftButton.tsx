@@ -1,6 +1,7 @@
 import { useDownloadDocument } from "@powerhousedao/reactor-browser";
 import { Download, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useRef, useState } from "react";
+import { plainError } from "../lib/plain-error.js";
 
 const downloadIcon = <Download className="bp-icon" aria-hidden />;
 const spinnerIcon = (
@@ -49,10 +50,7 @@ export function DownloadDraftButton({ id, onError }: DownloadDraftButtonProps) {
     try {
       await downloadDocument();
     } catch (err) {
-      const message =
-        err instanceof Error && err.message
-          ? err.message
-          : "Could not download this draft as a .phd file.";
+      const message = plainError(err, "download this draft");
       setError(message);
       onError?.(message);
     } finally {

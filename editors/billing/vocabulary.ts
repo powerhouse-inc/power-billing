@@ -217,17 +217,17 @@ export function formatDraftStayNotice(locationLabel: string): string {
   if (!trimmed || trimmed.toLowerCase() === "this device") {
     return "Private draft · Stays on this device until you submit it.";
   }
-  if (trimmed === "Personal Switchboard") {
-    return "Private draft · Stays on your personal Switchboard until you submit it.";
+  if (trimmed === "Personal drive") {
+    return "Private draft · Stays on your personal drive until you submit it.";
   }
-  if (trimmed.startsWith("Personal Switchboard")) {
+  if (trimmed.startsWith("Personal drive")) {
     const suffix = trimmed
-      .slice("Personal Switchboard".length)
+      .slice("Personal drive".length)
       .replace(/^\s*·\s*/, "")
       .trim();
     return suffix
-      ? `Private draft · Stays on your personal Switchboard (${suffix}) until you submit it.`
-      : "Private draft · Stays on your personal Switchboard until you submit it.";
+      ? `Private draft · Stays on your personal drive (${suffix}) until you submit it.`
+      : "Private draft · Stays on your personal drive until you submit it.";
   }
   return `Private draft · Stays on ${trimmed} until you submit it.`;
 }

@@ -495,9 +495,9 @@ export function formatDraftLocation(
 ): string {
   if (location === "device") return "This device";
   if (location === "personal") {
-    return sourceLabel.startsWith("Personal Switchboard")
+    return sourceLabel.startsWith("Personal drive")
       ? sourceLabel
-      : "Personal Switchboard";
+      : "Personal drive";
   }
   return sourceLabel;
 }

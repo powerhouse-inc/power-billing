@@ -537,8 +537,7 @@ describe("deleting a private draft from the lists (ticket 41)", () => {
       doc: createInvoiceDocument({ global: { invoiceNo } }),
       address: ALICE,
       displayName: "Alice",
-      sourceLabel:
-        location === "device" ? "This device" : "Personal Switchboard",
+      sourceLabel: location === "device" ? "This device" : "Personal drive",
       linkedSubmissionId: linked?.id ?? null,
       location,
       mine: linked ? [linked] : [],
@@ -666,7 +665,7 @@ describe("deleting a private draft from the lists (ticket 41)", () => {
     // The submitted draft sits in the "Submitted" group, still deletable.
     act(() => findByLabel(mounted, "Delete draft ALI-SENT-1")?.click());
     const text = dialogOf(mounted)?.textContent ?? "";
-    expect(text).toContain("removed from your personal Switchboard");
+    expect(text).toContain("removed from your personal drive");
     expect(text).toContain("Billing cannot delete them there");
     expect(text).toContain(
       "The invoice you submitted from it stays with your organization.",

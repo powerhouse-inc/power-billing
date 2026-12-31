@@ -560,7 +560,7 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     );
 
     const text = mounted.container.textContent;
-    expect(text).toContain("Synced to your personal Switchboard");
+    expect(text).toContain("Kept on your personal drive");
     expect(text).toContain("Download .phd");
     expect(text).not.toContain("not moved automatically");
     expect(

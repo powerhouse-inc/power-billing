@@ -436,7 +436,7 @@ export function storageDeviceAnchors(storage: AnchorStorage): DeviceAnchors {
     add(account, anchor) {
       if (hasConflictingIndex(account, anchor.documentId)) {
         throw new Error(
-          "This private index is already anchored to another account on this device.",
+          "These private drafts already belong to another account on this device.",
         );
       }
       if (read(account).some((entry) => entry.documentId === anchor.documentId))

@@ -211,13 +211,13 @@ describe("policiesAndHistory helpers", () => {
     [
       "a too-long UNAVAILABLE",
       "UNAVAILABLE",
-      "The change history is too long to show here. Ask the operator for it.",
+      "The change history is too long to show here. Ask whoever looks after your workspace for it.",
       { isTooLong: true, canRetry: false },
     ],
     [
       "a transient UNAVAILABLE",
       "UNAVAILABLE",
-      "The change history cannot be shown right now. Try again later, or ask the operator.",
+      "The change history cannot be shown right now. Try again later, or ask whoever looks after your workspace.",
       { isTooLong: false, canRetry: true },
     ],
   ] as const)(

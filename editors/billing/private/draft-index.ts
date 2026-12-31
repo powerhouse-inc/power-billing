@@ -16,6 +16,7 @@ import type { Operation } from "document-model";
 import { useSyncExternalStore } from "react";
 import type { AttachmentService } from "./attachments.js";
 import type { DraftLocation } from "./workspace.js";
+import { plainError } from "../lib/plain-error.js";
 
 export interface DraftEntry {
   location: DraftLocation;
@@ -154,10 +155,7 @@ async function writeProblemOf(
     problem = await index.writeProblem(id, entry);
   } catch (error) {
     // A check that cannot run refuses the write (fail closed).
-    problem =
-      error instanceof Error
-        ? `Billing could not check this draft before saving: ${error.message}`
-        : "Billing could not check this draft before saving.";
+    problem = plainError(error, "check this draft, so nothing was saved");
   }
   // Session revoked or replaced by another account while the check ran.
   if (boundOwner !== null && currentOwner !== boundOwner) {

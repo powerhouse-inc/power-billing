@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 import type { DraftBillingEntry } from "../types.js";
 import { Button, Dialog } from "./Primitives.js";
+import { plainError } from "../lib/plain-error.js";
 
 /** What deleting removes, in plain words, by where the draft is kept. */
 export function deleteDraftMessage(
@@ -12,7 +13,7 @@ export function deleteDraftMessage(
     case "device":
       return `${name} and its files will be removed from this device. This cannot be undone.`;
     case "personal":
-      return `${name} will be removed from your personal Switchboard. This cannot be undone. Files attached to it stay stored on that Switchboard; Billing cannot delete them there.`;
+      return `${name} will be removed from your personal drive. This cannot be undone. Files attached to it stay stored with that drive; Billing cannot delete them there.`;
     default:
       return `${name} and its files will be removed from where it is kept. This cannot be undone.`;
   }
@@ -53,11 +54,7 @@ export function DeleteDraftDialog({
     } catch (err) {
       running.current = false;
       setBusy(false);
-      setError(
-        err instanceof Error && err.message
-          ? err.message
-          : "Billing could not delete this draft. Try again.",
-      );
+      setError(plainError(err, "delete this draft"));
     }
   };
 

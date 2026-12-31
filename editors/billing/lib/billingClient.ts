@@ -17,6 +17,7 @@ import {
   subscribeBillingChanges,
   type BillingSubscriptionHandlers,
 } from "./billingSubscription.js";
+import { plainError } from "./plain-error.js";
 
 export { deriveBillingSubscriptionsEndpoint };
 export type { BillingSubscriptionHandlers };
@@ -143,6 +144,19 @@ function toBillingSubgraphUrl(parsed: URL): string {
   return `${parsed.origin}${pathname}${BILLING_SUBGRAPH_SUFFIX}`;
 }
 
+/** The cause goes to the console; a person can only ask for help with it. */
+function refuseAndLog(cause: string): EndpointResolution {
+  console.error(`Billing can't use this drive's address: ${cause}`);
+  return {
+    ok: false,
+    error: {
+      code: "UNAVAILABLE",
+      message:
+        "Billing can't connect to this drive safely. Ask whoever looks after your workspace.",
+    },
+  };
+}
+
 /**
  * Derive the trusted `billing-api` GraphQL endpoint strictly from the
  * Switchboard serving the opened drive (or an explicit loopback-only local dev override).
@@ -163,25 +177,15 @@ export function deriveBillingEndpoint(
     : null;
 
   if (hasLocated && !parsedLocated) {
-    return {
-      ok: false,
-      error: {
-        code: "UNAVAILABLE",
-        message:
-          "The Switchboard URL for this drive is not a trusted HTTPS or local endpoint.",
-      },
-    };
+    return refuseAndLog(
+      "The Switchboard URL for this drive is not a trusted HTTPS or local endpoint.",
+    );
   }
 
   if (hasSynced && !parsedSynced) {
-    return {
-      ok: false,
-      error: {
-        code: "UNAVAILABLE",
-        message:
-          "The synced Switchboard channel URL for this drive is not a trusted HTTPS or local endpoint.",
-      },
-    };
+    return refuseAndLog(
+      "The synced Switchboard channel URL for this drive is not a trusted HTTPS or local endpoint.",
+    );
   }
 
   if (
@@ -189,14 +193,9 @@ export function deriveBillingEndpoint(
     parsedSynced &&
     parsedLocated.origin !== parsedSynced.origin
   ) {
-    return {
-      ok: false,
-      error: {
-        code: "UNAVAILABLE",
-        message:
-          "The located Switchboard origin does not match the opened drive's synced Switchboard.",
-      },
-    };
+    return refuseAndLog(
+      "The located Switchboard origin does not match the opened drive's synced Switchboard.",
+    );
   }
 
   if (parsedLocated) {
@@ -224,14 +223,9 @@ export function deriveBillingEndpoint(
       true,
     );
     if (!pageUrl || !overrideUrl) {
-      return {
-        ok: false,
-        error: {
-          code: "UNAVAILABLE",
-          message:
-            "A local development Billing API override is only permitted when both Connect and the target Switchboard run on localhost.",
-        },
-      };
+      return refuseAndLog(
+        "A local development Billing API override is only permitted when both Connect and the target Switchboard run on localhost.",
+      );
     }
     return {
       ok: true,
@@ -245,10 +239,17 @@ export function deriveBillingEndpoint(
     error: {
       code: "UNAVAILABLE",
       message:
-        "Billing needs the organization drive. Open a drive served by your organization Switchboard.",
+        "Billing can't find your organization here. Open your organization's Billing drive, or try again.",
     },
   };
 }
+
+/** What a person was doing, for "We couldn't …" */
+const DOING: Partial<Record<Command["type"], string>> = {
+  submit: "submit this invoice",
+  getSubmission: "load this invoice",
+  directoryHistory: "load the change history",
+};
 
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -287,6 +288,7 @@ export class BillingApiClient {
     return this.request<Workspace>(
       billingWorkspaceRequest(driveId),
       "billingWorkspace",
+      "load your invoices",
       signal,
     );
   }
@@ -298,7 +300,12 @@ export class BillingApiClient {
     signal?: AbortSignal,
   ): Promise<BillingResult<CommandOutput>> {
     const { field, ...body } = billingCommandRequest(driveId, command);
-    return this.request<CommandOutput>(body, field, signal);
+    return this.request<CommandOutput>(
+      body,
+      field,
+      DOING[command.type] ?? "complete your request",
+      signal,
+    );
   }
 
   /**
@@ -320,6 +327,7 @@ export class BillingApiClient {
   private async request<TResult>(
     requestBody: BillingRequestBody,
     field: string,
+    what: string,
     externalSignal?: AbortSignal,
   ): Promise<BillingResult<TResult>> {
     let token: string | undefined;
@@ -330,7 +338,7 @@ export class BillingApiClient {
         ok: false,
         error: {
           code: "UNAUTHENTICATED",
-          message: "Unable to verify your Renown session. Sign in again.",
+          message: "We couldn't check your sign-in. Please sign in again.",
         },
       };
     }
@@ -383,8 +391,7 @@ export class BillingApiClient {
           ok: false,
           error: {
             code: "UNAUTHENTICATED",
-            message:
-              "Your Renown session was not accepted by this Switchboard. Sign in again.",
+            message: "Your sign-in wasn't accepted. Please sign in again.",
           },
         };
       }
@@ -399,7 +406,7 @@ export class BillingApiClient {
           ok: false,
           error: {
             code: "UNAVAILABLE",
-            message: `The Billing API returned HTTP ${response.status}. Try again shortly.`,
+            message: plainError({ status: response.status }, what),
           },
         };
       }
@@ -407,19 +414,27 @@ export class BillingApiClient {
       let body: unknown;
       try {
         body = await response.json();
-      } catch {
+      } catch (error) {
         return {
           ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            message: "The Billing API returned an unreadable response.",
-          },
+          error: { code: "UNAVAILABLE", message: plainError(error, what) },
         };
       }
 
       // The first GraphQL error by its extensions.code (a BillingErrorCode;
       // anything else is UNAVAILABLE), or the typed object under `field`.
-      return readBillingResponse<TResult>(body, field);
+      const result = readBillingResponse<TResult>(body, field);
+      // An unexpected failure comes with its raw text; a refusal is written
+      // for people.
+      return result.ok || result.error.code !== "UNAVAILABLE"
+        ? result
+        : {
+            ok: false,
+            error: {
+              ...result.error,
+              message: plainError(result.error.message, what),
+            },
+          };
     } catch (err) {
       if (externalSignal?.aborted) {
         return {
@@ -435,9 +450,15 @@ export class BillingApiClient {
         ok: false,
         error: {
           code: "UNAVAILABLE",
-          message: isAbort
-            ? "The Billing API timed out. Check your connection and try again."
-            : "Could not reach the Billing API for this drive.",
+          message: plainError(
+            isAbort
+              ? {
+                  name: "TimeoutError",
+                  message: `No answer after ${this.timeoutMs} ms`,
+                }
+              : err,
+            what,
+          ),
         },
       };
     } finally {

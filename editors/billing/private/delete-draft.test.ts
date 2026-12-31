@@ -386,7 +386,9 @@ describe("deleting a draft in the personal Switchboard drive (ticket 41)", () =>
 
   it("refuses while the personal drive is not syncing, so it cannot stay on the Switchboard", async () => {
     const s = personal(false);
-    await expect(s.remove(s.draft)).rejects.toThrow(/not syncing/);
+    await expect(s.remove(s.draft)).rejects.toThrow(
+      /not connected on this device/,
+    );
     expect(s.reactor.invoices.has(s.draft)).toBe(true);
   });
 

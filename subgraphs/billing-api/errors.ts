@@ -21,7 +21,8 @@ import { parseWorkspaceError } from "../../document-models/billing-workspace/v1/
 import type { ActionOutcome } from "./documents.js";
 
 /** What a caller reads when the reducer's own text is not one of its errors. */
-export const WORKSPACE_REFUSED = "The billing workspace refused this change.";
+export const WORKSPACE_REFUSED =
+  "This change is not possible right now. Reload and try again.";
 
 /**
  * Parses a Billing Workspace reducer error message with the model's own
@@ -57,13 +58,13 @@ export function assertActionsApplied(
       if (parsed) fail(parsed.code, parsed.message, parsed.field);
       fail(
         "UNAVAILABLE",
-        "The billing service could not complete the request.",
+        "We couldn't complete your request. Please try again.",
       );
     }
-    fail("UNAVAILABLE", "The billing service could not complete the request.");
+    fail("UNAVAILABLE", "We couldn't complete your request. Please try again.");
   }
   if (outcomes.length !== expectedCount) {
-    fail("UNAVAILABLE", "The billing service could not complete the request.");
+    fail("UNAVAILABLE", "We couldn't complete your request. Please try again.");
   }
 }
 
@@ -136,7 +137,7 @@ export function invalid(field: string, message: string): never {
 export function notFound(): never {
   throw new BillingFailure(
     "NOT_FOUND",
-    "No submission with this id is available to you.",
+    "This invoice is not available to you.",
   );
 }
 
@@ -154,7 +155,7 @@ export async function asGraphQL<T>(
     if (error instanceof BillingFailure) throw error.toGraphQLError();
     onUnexpected?.(error);
     throw withoutStack(
-      new GraphQLError("The billing service could not complete the request.", {
+      new GraphQLError("We couldn't complete your request. Please try again.", {
         extensions: { code: "UNAVAILABLE" satisfies BillingErrorCode },
       }),
     );

@@ -910,7 +910,7 @@ describe("Billing Drive App Editor", () => {
     routeStore.reset({ page: "settings" });
     const tree = mountEditor();
     const text = tree.container.textContent;
-    expect(text).toContain("Showing cached data from");
+    expect(text).toContain("Showing what was loaded at");
     expect(text).toContain("Retry");
     const sync = tree.container.findOne((el) => el.className === "ba-sync");
     expect(sync?.getAttribute("data-tone")).toBe("warn");

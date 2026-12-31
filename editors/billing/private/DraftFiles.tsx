@@ -95,7 +95,7 @@ export function DraftFiles({
   }
 
   const where =
-    location === "device" ? "on this device" : "on your personal Switchboard";
+    location === "device" ? "on this device" : "on your personal drive";
 
   return (
     <section className="bp-draft-files" aria-labelledby={`files-${draftId}`}>
