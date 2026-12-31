@@ -43,7 +43,8 @@ export function isPlain(text: string): boolean {
 /** What a person can do about it, or null for a failure we know nothing about */
 function advice(error: unknown): string | null {
   const text = textOf(error);
-  const { name, response, ...failure } = (error ?? {}) as Failure;
+  const failure = (error ?? {}) as Failure;
+  const { name, response } = failure;
   const status = failure.status ?? response?.status;
   const { code } =
     failure.extensions ?? response?.errors?.[0]?.extensions ?? {};

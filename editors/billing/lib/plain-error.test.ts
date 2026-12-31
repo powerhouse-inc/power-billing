@@ -74,6 +74,17 @@ describe("what a person reads when something fails", () => {
     expect(logged).not.toHaveBeenCalled();
   });
 
+  it("finds a code that an error works out by itself", () => {
+    class Refused extends Error {
+      get extensions() {
+        return { code: "UNAUTHENTICATED" };
+      }
+    }
+    expect(plainError(new Refused("x"), "send this")).toBe(
+      "We couldn't send this. Please sign in again.",
+    );
+  });
+
   it("shows the sentence of our own server, not the request behind it", () => {
     expect(
       plainError(
