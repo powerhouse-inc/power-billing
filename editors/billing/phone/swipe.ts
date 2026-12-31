@@ -122,12 +122,15 @@ export function useSwipe(on: boolean, to: Side, onSwipe: () => void) {
     if (!area) return;
     const finger = followFinger();
     let isOurs = false;
+    /** It has swiped, and isn't lifted yet. */
+    let isDone = false;
     const left = new AbortController();
     const { signal } = left;
     area.addEventListener(
       "touchstart",
       ({ touches, timeStamp }) => {
         isOurs = false;
+        isDone = false;
         finger.stop();
         const [touch] = Array.from(touches);
         if (!now.current.on || touches.length !== 1 || !touch) return;
@@ -138,6 +141,8 @@ export function useSwipe(on: boolean, to: Side, onSwipe: () => void) {
     area.addEventListener(
       "touchmove",
       (event) => {
+        // What is left of its way would be a scroll as well.
+        if (isDone && event.cancelable) event.preventDefault();
         const [touch] = Array.from(event.touches);
         if (!touch) return;
         const way = finger.move(touch.clientX, touch.clientY, event.timeStamp);
@@ -158,6 +163,7 @@ export function useSwipe(on: boolean, to: Side, onSwipe: () => void) {
         // follows it only for a halt.
         if (event.cancelable) event.preventDefault();
         if (!way.done) return;
+        isDone = true;
         finger.stop();
         if (way.to === to) now.current.onSwipe();
       },
