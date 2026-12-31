@@ -4,15 +4,23 @@
  * of apps with it, from below; a swipe back, a tap beside it and "back" take
  * both away again. Nothing behind them moves.
  *
- * The app draws the sidebar while `stage` isn't null:
+ * The app draws the sidebar while `stage` isn't null, in a place of its own
+ * that is always there:
  *
  *   <div ref={page} inert={behind}>…</div>
- *   {stage && (
- *     <div ref={drawer} inert={stage === "leaving"} data-app-sidebar={stage}>
- *       <button data-app-dim aria-label="Close the menu" onClick={onClose} />
- *       <aside data-app-drawer>…</aside>
- *     </div>
- *   )}
+ *   <div data-app-place>
+ *     {stage && (
+ *       <div ref={drawer} inert={stage === "leaving"} data-app-sidebar={stage}>
+ *         <button data-app-dim aria-label="Close the menu" onClick={onClose} />
+ *         <aside data-app-drawer>…</aside>
+ *       </div>
+ *     )}
+ *   </div>
+ *
+ * Without that place the page would stop being the last child when the sidebar
+ * comes. Connect has a style for whatever stands in something that isn't the
+ * last child (its notices), and the browser would go over the styles of the
+ * whole page before the first movement.
  *
  * The same file in every app: a fix in one belongs in the others.
  */
@@ -52,6 +60,8 @@ export const usePhone = (): boolean =>
 
 /** As long as the sidebar takes to come and go, here and in the styles below. */
 const SLIDE_MS = 200;
+/** A slow phone takes this long until a slide begins, so it ends later too. */
+const FIRST_MS = 50;
 const EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
 
 export type Stage = "open" | "leaving" | null;
@@ -65,7 +75,7 @@ export function useStage(open: boolean): Stage {
   if (open && isAway) setAway(false);
   useEffect(() => {
     if (open) return;
-    const timer = setTimeout(() => setAway(true), SLIDE_MS);
+    const timer = setTimeout(() => setAway(true), SLIDE_MS + FIRST_MS);
     return () => clearTimeout(timer);
   }, [open]);
   if (open) return "open";
@@ -86,6 +96,7 @@ const STYLES = `
 @keyframes app-dim-in { from { opacity: 0; } }
 @keyframes app-dim-out { to { opacity: 0; } }
 
+[data-app-place] { display: contents; }
 [data-app-sidebar] { position: absolute; inset: 0; z-index: 42; }
 [data-app-dim] {
   position: absolute; inset: 0; margin: 0; padding: 0; border: 0; border-radius: 0;
@@ -155,11 +166,16 @@ const STYLES = `
 }
 `;
 
+/**
+ * They stand behind <body>, for the same reason as the sidebar's own place:
+ * after each step in the history Connect puts something behind <body> for a
+ * moment, to read a colour, and <body> must not stop being the last child then.
+ */
 function useStyles(): void {
   useLayoutEffect(() => {
     const style = document.createElement("style");
     style.textContent = STYLES;
-    document.head.append(style);
+    document.documentElement.append(style);
     return () => style.remove();
   }, []);
 }
@@ -175,20 +191,50 @@ function useMark(name: string, value: string | null): void {
 }
 
 /**
- * What lies behind gets inert once the sidebar has come, and is free again when
- * it has gone. That has the browser go over the styles of all of it, which
- * during the slide would hold it up.
+ * What would hold up the slide, and so waits: it runs by itself once it has
+ * begun.
+ *
+ * `behind`: what lies behind gets inert, which has the browser go over the
+ * styles of all of it. From when the sidebar has come until it is on its way
+ * out, so that a finger counts there again at once.
+ *
+ * `standing`: "back" gets its entry in the history, which has Connect draw its
+ * page anew. From when the sidebar has come until it has gone, else 0; another
+ * number each time it is opened, also when it was still on its way out.
  */
-function useBehind(stage: Stage): boolean {
-  const [isBehind, setBehind] = useState(false);
-  if (stage === null && isBehind) setBehind(false);
+function useStanding(stage: Stage): { behind: boolean; standing: number } {
+  const [now, setNow] = useState({
+    stage,
+    turn: 1,
+    stands: false,
+    behind: false,
+  });
+  if (now.stage !== stage)
+    setNow({
+      stage,
+      turn: stage === "open" ? now.turn + 1 : now.turn,
+      stands: now.stands && stage !== null,
+      behind: now.behind && stage !== null,
+    });
   useEffect(() => {
-    if (stage !== "open") return;
-    const timer = setTimeout(() => setBehind(true), SLIDE_MS);
+    if (stage === null) return;
+    const isOpen = stage === "open";
+    const timer = setTimeout(
+      () =>
+        setNow((last) => ({
+          ...last,
+          stands: last.stands || isOpen,
+          behind: isOpen,
+        })),
+      isOpen ? SLIDE_MS : FIRST_MS,
+    );
     return () => clearTimeout(timer);
   }, [stage]);
-  return isBehind;
+  return { behind: now.behind, standing: now.stands ? now.turn : 0 };
 }
+
+/** What the bar covered last. It mostly does again, so the sidebar starts with it. */
+const room = { "--app-bar": "0px", "--app-bar-side": "0px" };
 
 /**
  * How much of the page Connect's bar covers, below or on the left, for the
@@ -203,14 +249,22 @@ function useBarRoom(on: boolean): void {
     const { style } =
       document.querySelector<HTMLElement>("[data-app-sidebar]") ??
       document.documentElement;
+    // Written only where it changes: each time the whole sidebar listens.
+    const write = () => {
+      for (const [name, value] of Object.entries(room))
+        if (style.getPropertyValue(name) !== value)
+          style.setProperty(name, value);
+    };
     const measure = () => {
       const covers = getComputedStyle(bar).position === "fixed";
       const isBelow = bar.offsetWidth > bar.offsetHeight;
-      const room = (counts: boolean, pixels: number) =>
-        `${covers && counts ? pixels : 0}px`;
-      style.setProperty("--app-bar", room(isBelow, bar.offsetHeight));
-      style.setProperty("--app-bar-side", room(!isBelow, bar.offsetWidth));
+      const pixels = (counts: boolean, size: number) =>
+        `${covers && counts ? size : 0}px`;
+      room["--app-bar"] = pixels(isBelow, bar.offsetHeight);
+      room["--app-bar-side"] = pixels(!isBelow, bar.offsetWidth);
+      write();
     };
+    write();
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -247,9 +301,9 @@ export function usePhoneSidebar({
   useMark("data-app-full", on ? "" : null);
   useMark("data-app-nav", on ? stage : null);
   useBarRoom(on && stage !== null);
-  useBack(on && open && !hasOwnBack, onClose);
   const page = useSwipe(on && !open, "right", onOpen);
   const drawer = useSwipe(on && open, "left", onClose);
-  const behind = useBehind(on ? stage : null);
+  const { behind, standing } = useStanding(on ? stage : null);
+  useBack(standing > 0 && !hasOwnBack, onClose, standing);
   return { stage: on ? stage : null, page, drawer, behind };
 }
