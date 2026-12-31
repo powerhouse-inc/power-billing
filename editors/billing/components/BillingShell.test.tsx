@@ -242,4 +242,29 @@ describe("BillingShell", () => {
     second.unmount();
     store.save(null);
   });
+
+  it("opens its sidebar over the page on a phone, and picking a page closes it", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("639px") || query.includes("760px"),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    const onNavigate = vi.fn();
+    const mounted = mount(<BillingShell {...shellProps({ onNavigate })} />);
+    const stage = () =>
+      mounted.container
+        .findOne((el) => el.getAttribute("data-app-sidebar") !== null)
+        ?.getAttribute("data-app-sidebar");
+    expect(stage()).toBeUndefined();
+    expect(findByLabel(mounted, "Drafts")).toBeNull();
+
+    act(() => findByLabel(mounted, "Open menu")?.click());
+    expect(stage()).toBe("open");
+
+    act(() => findByLabel(mounted, "Drafts")?.click());
+    expect(onNavigate).toHaveBeenCalledWith("Drafts");
+    expect(stage()).toBe("leaving");
+    mounted.unmount();
+    vi.unstubAllGlobals();
+  });
 });

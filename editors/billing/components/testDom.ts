@@ -115,6 +115,10 @@ export class FakeNode {
     return this.insertBefore(child, null);
   }
 
+  append(...children: FakeNode[]) {
+    for (const child of children) this.appendChild(child);
+  }
+
   insertBefore<T extends FakeNode>(child: T, reference: FakeNode | null): T {
     if (child.nodeType === 11) {
       for (const grand of [...child.childNodes]) {
@@ -550,6 +554,8 @@ function installFakeDom(): FakeDocument {
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
     dispatchEvent: () => true,
+    // Set by a test that wants a certain screen.
+    matchMedia: (globalThis as { matchMedia?: unknown }).matchMedia,
     getSelection: () => ({
       anchorNode: null,
       anchorOffset: 0,

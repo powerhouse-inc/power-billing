@@ -478,6 +478,7 @@
   flex: 1;
   min-height: 0;
   height: 100%;
+  position: relative;
   isolation: isolate;
   overflow: hidden;
   background: var(--bl-surface);
@@ -1951,17 +1952,30 @@
   border: 0;
 }
 
+/* On a phone the sidebar lies over the page (phone/phone-sidebar.ts). */
 .billing .ba-drawer {
   display: flex;
-  height: min(68dvh, 640px);
+  width: min(80vw, 280px);
+  background: var(--bl-surface);
+  outline: none;
 }
 
 .billing .ba-drawer .ba-side {
   flex: 1;
   width: 100%;
-  padding-top: 8px;
-  border: 0;
-  background: transparent;
+  overscroll-behavior: contain;
+}
+
+.billing .ba-drawer .ba-side .bl-nav {
+  min-height: 44px;
+}
+
+/* The page goes down to the edge of a phone's screen. On its side, Connect's
+   page keeps that edge free itself. */
+@media (width < 40rem) {
+  .billing .ba-body {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
 }
 
 /* ==========================================================================
@@ -2671,10 +2685,7 @@
   }
 }
 
-@media (max-width: 760px) {
-  .billing .ba-drawer .ba-side .bl-nav {
-    min-height: 44px;
-  }
+@media (max-width: 760px), (pointer: coarse) and (max-height: 480px) {
   .billing .ba-agent .ba-chat__head button {
     min-width: 40px;
     min-height: 44px;

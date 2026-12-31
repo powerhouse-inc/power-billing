@@ -29,7 +29,8 @@ import { BillingAssistant, Mark } from "./BillingAssistant.js";
 import { chatView, type ChatView } from "../agent/openrouter.js";
 import type { AgentContext } from "../agent/tools.js";
 import type { AgentRoles } from "./BillingAssistant.js";
-import { Dialog } from "./Primitives.js";
+import { usePhone, usePhoneSidebar } from "../phone/phone-sidebar.js";
+import { PhoneMenu } from "./PhoneMenu.js";
 import { SearchDialog } from "./SearchDialog.js";
 import type { SearchAction } from "./SearchDialog.js";
 
@@ -117,7 +118,9 @@ export function BillingShell({
   children?: ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState(false);
-  const [mobile, setMobile] = useState(() =>
+  // A phone on its side is wider, and has no room for a sidebar beside the page.
+  const isPhone = usePhone();
+  const [isSmall, setSmall] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(max-width: 760px)").matches
       : false,
@@ -127,7 +130,23 @@ export function BillingShell({
       ? window.matchMedia("(max-width: 1100px)").matches
       : false,
   );
+  const mobile = isPhone || isSmall;
   const [drawerOpen, setDrawerOpen] = useState(false);
+  if (drawerOpen && !mobile) setDrawerOpen(false);
+  const {
+    stage,
+    page: phonePage,
+    drawer,
+  } = usePhoneSidebar({
+    on: mobile,
+    open: drawerOpen,
+    onOpen: () => {
+      // The keyboard would cover the sidebar, and come back after it.
+      (document.activeElement as HTMLElement | null)?.blur();
+      setDrawerOpen(true);
+    },
+    onClose: () => setDrawerOpen(false),
+  });
   const [searchOpen, setSearchOpen] = useState(false);
   const [chat, setChat] = useState<"closed" | "dock" | "full">("closed");
   // The person's own choice of view, remembered in this browser (chatView).
@@ -182,9 +201,8 @@ export function BillingShell({
     const smallMq = window.matchMedia("(max-width: 760px)");
     const compactMq = window.matchMedia("(max-width: 1100px)");
     const measure = () => {
-      setMobile(smallMq.matches);
+      setSmall(smallMq.matches);
       setNarrow(compactMq.matches);
-      setDrawerOpen(false);
     };
     smallMq.addEventListener("change", measure);
     compactMq.addEventListener("change", measure);
@@ -204,13 +222,15 @@ export function BillingShell({
         e.preventDefault();
         if (mobile) setDrawerOpen((v) => !v);
         else setCollapsed((v) => !v);
+      } else if (e.key === "Escape" && drawerOpen) {
+        setDrawerOpen(false);
       } else if (e.key === "Escape" && effectiveChat !== "closed") {
         closeChat();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [effectiveChat, mobile, locked]);
+  }, [effectiveChat, mobile, locked, drawerOpen]);
 
   const allNavPages = navSections.flatMap((s) => s.items);
   const searchActions: SearchAction[] = [
@@ -318,15 +338,7 @@ export function BillingShell({
         </aside>
       ) : null}
 
-      {mobile && drawerOpen ? (
-        <Dialog title="Billing" close={() => setDrawerOpen(false)}>
-          <div className="ba-drawer">
-            <div className="ba-side">{sidebarContent}</div>
-          </div>
-        </Dialog>
-      ) : null}
-
-      <div className="ba-body">
+      <div className="ba-body" ref={phonePage} inert={drawerOpen}>
         <header className="ba-bar">
           <div className="ba-crumb bl-row">
             {mobile ? (
@@ -473,6 +485,21 @@ export function BillingShell({
           ) : null}
         </div>
       </div>
+
+      {stage ? (
+        <PhoneMenu
+          ref={drawer}
+          stage={stage}
+          onClose={() => setDrawerOpen(false)}
+        >
+          <div className="ba-side">
+            <div className="ba-brand">
+              <strong>Billing</strong>
+            </div>
+            {sidebarContent}
+          </div>
+        </PhoneMenu>
+      ) : null}
 
       {effectiveSearchOpen ? (
         <SearchDialog
