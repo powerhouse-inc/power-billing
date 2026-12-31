@@ -137,6 +137,7 @@ export function BillingShell({
     stage,
     page: phonePage,
     drawer,
+    behind,
   } = usePhoneSidebar({
     on: mobile,
     open: drawerOpen,
@@ -338,7 +339,13 @@ export function BillingShell({
         </aside>
       ) : null}
 
-      <div className="ba-body" ref={phonePage} inert={drawerOpen}>
+      <div
+        className="ba-body"
+        ref={phonePage}
+        // Only once the drawer has come: it holds up the slide. Free again from
+        // the moment it leaves, as what was picked takes the focus.
+        inert={behind && drawerOpen}
+      >
         <header className="ba-bar">
           <div className="ba-crumb bl-row">
             {mobile ? (
@@ -486,20 +493,22 @@ export function BillingShell({
         </div>
       </div>
 
-      {stage ? (
-        <PhoneMenu
-          ref={drawer}
-          stage={stage}
-          onClose={() => setDrawerOpen(false)}
-        >
-          <div className="ba-side">
-            <div className="ba-brand">
-              <strong>Billing</strong>
+      <div data-app-place="">
+        {stage ? (
+          <PhoneMenu
+            ref={drawer}
+            stage={stage}
+            onClose={() => setDrawerOpen(false)}
+          >
+            <div className="ba-side">
+              <div className="ba-brand">
+                <strong>Billing</strong>
+              </div>
+              {sidebarContent}
             </div>
-            {sidebarContent}
-          </div>
-        </PhoneMenu>
-      ) : null}
+          </PhoneMenu>
+        ) : null}
+      </div>
 
       {effectiveSearchOpen ? (
         <SearchDialog
