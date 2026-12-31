@@ -23,6 +23,18 @@ describe("what a person reads when something fails", () => {
       new Error("Forbidden: insufficient permissions to read this document"),
       "You don't have access to it.",
     ],
+    [
+      new Error('Document with id "8BLuK0QPuBAjbg0N" not found'),
+      "Check your connection and try again.",
+    ],
+    [
+      {
+        message:
+          'Forbidden: {"response":{"status":200},"request":{"query":"401"}}',
+        response: { errors: [{ extensions: { code: "FORBIDDEN" } }] },
+      },
+      "You don't have access to it.",
+    ],
     [new Error("Document not found"), "It may have been deleted or moved."],
     [{ status: 413 }, "It's too large."],
     [
@@ -55,9 +67,21 @@ describe("what a person reads when something fails", () => {
     "A chat has at most 500 webhooks. Delete one first.",
     "Paste the whole address, with https:// in front.",
     "Only people who manage the server can do this.",
+    "Open it at https://switchboard.example.com/d/billing instead.",
+    "We cannot read this file. Choose another one.",
   ])("keeps %s, which was written for people, and logs nothing", (text) => {
     expect(plainError(new Error(text))).toBe(text);
     expect(logged).not.toHaveBeenCalled();
+  });
+
+  it("shows the sentence of our own server, not the request behind it", () => {
+    expect(
+      plainError(
+        new Error(
+          'This name is taken.: {"response":{"status":200},"request":{}}',
+        ),
+      ),
+    ).toBe("This name is taken.");
   });
 
   it("puts the cause where a developer finds it", () => {

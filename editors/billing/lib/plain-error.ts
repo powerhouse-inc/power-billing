@@ -6,7 +6,7 @@
 
 /** Words that mean nothing to somebody who only wants to get on with their work */
 const TECHNICAL =
-  /switchboard|reactor|graph ?ql|\bhttps?\b(?!:\/\/)|sub-?graph|web ?socket|back-?end|data ?base|\bsql\b|\bapi\b|\bjson\b|payload|failed to fetch|fetch failed|network ?error|load failed|(status|code|failed|answered|returned|error)\W{0,3}[1-5]\d\d\b|internal server|server (error|answered|responded|returned|did|does|is down|stopped)|\bprocessor|document model|\bjwt\b|bearer|unauthori[sz]ed|forbidden|cannot (query|read|set|return|find)|is not (a function|defined|iterable)|undefined|\bnull\b|violates|unexpected (token|end)|timed? ?out|aborted|[a-f0-9]{8}-[a-f0-9]{4}|[{}<>]/i;
+  /switchboard|reactor|graph ?ql|\bhttps?\b(?!:\/)|sub-?graph|web ?socket|back-?end|data ?base|\bsql\b|\bapi\b|\bjson\b|payload|failed to fetch|fetch failed|network ?error|load failed|(status|code|failed|answered|returned|error)\W{0,3}[1-5]\d\d\b|internal server|server (error|answered|responded|returned|did|does|is down|stopped)|\bprocessor|document model|\bjwt\b|bearer|unauthori[sz]ed|forbidden|cannot (query field|(read|set) propert|return null|find module)|is not (a function|defined|iterable)|undefined|\bnull\b|violates|unexpected (token|end)|timed? ?out|aborted|[a-f0-9]{8}-[a-f0-9]{4}|[{}<>]/i;
 /** ECONNREFUSED, SOME_SETTING and TypeError */
 const CODES = /\bE[A-Z]{5,}\b|\b[A-Z]{2,}_[A-Z]|\w(Error|Exception)\b/;
 
@@ -15,22 +15,26 @@ type Failure = {
   name?: unknown;
   status?: unknown;
   extensions?: { code?: unknown };
+  response?: {
+    status?: unknown;
+    errors?: { extensions?: { code?: unknown } }[];
+  };
 };
 
-const textOf = (error: unknown): string =>
-  typeof error === "string"
-    ? error
-    : typeof (error as Failure | null)?.message === "string"
-      ? ((error as Failure).message as string)
-      : "";
+/** What the error says, without the whole request that a client puts behind it */
+function textOf(error: unknown): string {
+  const text =
+    typeof error === "string" ? error : (error as Failure | null)?.message;
+  return typeof text === "string" ? text.split(': {"response":')[0]! : "";
+}
 
 /** Whether somebody wrote this text for people: whole sentences in their words */
 export function isPlain(text: string): boolean {
-  // A name that somebody gave may be any word
-  const ours = text.replace(/“[^”]*”|"[^"]*"/g, "“”");
+  // A name that somebody gave, or an address, may hold any word
+  const ours = text.replace(/“[^”]*”|"[^"]*"|https?:\/\/\S+/g, "“”");
   return (
     /\S\s+\S.*[.!?…][”")]?$/su.test(text.trim()) &&
-    text.length <= 400 &&
+    text.length <= 600 &&
     !TECHNICAL.test(ours) &&
     !CODES.test(ours)
   );
@@ -39,8 +43,10 @@ export function isPlain(text: string): boolean {
 /** What a person can do about it, or null for a failure we know nothing about */
 function advice(error: unknown): string | null {
   const text = textOf(error);
-  const { status, name, extensions } = (error ?? {}) as Failure;
-  const code = typeof extensions?.code === "string" ? extensions.code : "";
+  const { name, response, ...failure } = (error ?? {}) as Failure;
+  const status = failure.status ?? response?.status;
+  const { code } =
+    failure.extensions ?? response?.errors?.[0]?.extensions ?? {};
   const is = (number: number) =>
     status === number || new RegExp(`\\b${number}\\b`).test(text);
   if (globalThis.navigator?.onLine === false)
@@ -52,6 +58,10 @@ function advice(error: unknown): string | null {
     /forbidden|insufficient perm/i.test(text)
   )
     return "You don't have access to it.";
+  // Connect says so of a document that it can't ask for: no word on whether it
+  // was deleted
+  if (/\bdocument with id\b.*not found/i.test(text))
+    return "Check your connection and try again.";
   if (is(404) || code === "NOT_FOUND" || /\bnot found\b/i.test(text))
     return "It may have been deleted or moved.";
   if (is(413)) return "It's too large.";
