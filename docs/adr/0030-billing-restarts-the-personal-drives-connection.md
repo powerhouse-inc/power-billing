@@ -20,7 +20,7 @@ It is different when the host doesn't answer while the page loads. Connect (6.3.
 ## Consequences
 
 - This reads one more part of Connect that isn't documented (`records` of the sync manager). Without it, as in Connect's worker mode, everything is as before. It can go once Connect tries again by itself.
-- The organization's drives have the same fault in Connect. Billing reads the organization's invoices directly and isn't affected.
+- The organization's drives have the same fault in Connect. Billing reads the organization's invoices directly and can find their address without that connection (`useBillingWorkspace.ts`); this wasn't tried with the organization's server away.
 
 ## Tests
 
