@@ -609,7 +609,7 @@ function useSettingsModel({
         const remotes = port.listRemotes();
         if (remotes === null) {
           throw new Error(
-            "Billing cannot see which drives this device is connected to, so it cannot check a personal drive safely.",
+            "We can't check a personal drive safely on this device, so it wasn't connected.",
           );
         }
         const verified = await discoverPersonalDrive({

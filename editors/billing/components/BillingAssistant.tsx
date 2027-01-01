@@ -84,7 +84,7 @@ export function answerBillingQuestion(
 
   if (entries.length === 0) {
     return respond(
-      "There are no invoices in your current workspace yet. Once drafts or authorized submissions appear, I can summarize totals by currency, find invoices, or check payment stages.",
+      "You have no invoices here yet. Once you do, I can add up totals, find an invoice or check its payment.",
     );
   }
 
@@ -218,7 +218,7 @@ export function answerBillingQuestion(
 
   if (!group && !matchedParty && !matchedCurrency) {
     return respond(
-      "I can summarize a status, look up an invoice number, or list invoices by name or currency. Try one of the suggestions or enter an invoice number.",
+      "I can sum up a status, or find invoices by number, name or currency. Try a suggestion or enter an invoice number.",
     );
   }
 
@@ -326,7 +326,7 @@ function Welcome({
         It reads what you can see in Billing
         {privateOn ? " and your private space" : ""}.{" "}
         {auto
-          ? "Auto-approve is on, so it changes records and takes the steps you ask for without asking you first."
+          ? "Auto-approve is on, so it changes records without asking you first."
           : "Anything that changes a record asks you first."}
       </p>
       <ul className="ba-chat__promises">
@@ -734,8 +734,7 @@ export function BillingAssistant({
                   ) : (
                     <>
                       <Shield />
-                      Anything that changes a record asks you first, the steps
-                      that are yours included.
+                      Anything that changes a record asks you first.
                     </>
                   )}
                 </p>

@@ -314,7 +314,7 @@ describe("separateApproverAndPayer (ADR 0002)", () => {
       error: {
         code: "SELF_ACTION",
         message:
-          "Payment must be made by someone other than the approver. You accepted this invoice, so another payment operator has to do this.",
+          "You accepted this invoice, so another payment operator has to handle its payment.",
       },
     });
     // Refused before anything is written.
@@ -427,7 +427,7 @@ describe("separateApproverAndPayer (ADR 0002)", () => {
         error: {
           code: "SELF_ACTION",
           message:
-            "Payment must be made by someone other than the approver. You accepted this invoice, so another payment operator has to do this.",
+            "You accepted this invoice, so another payment operator has to handle its payment.",
         },
       });
       expect(t.documents.operationLog(id)).toHaveLength(logged);
@@ -519,8 +519,7 @@ describe("adminRoleChangesNeedAnotherAdmin (ADR 0003)", () => {
       ok: false,
       error: {
         code: "SELF_ADMIN_CHANGE",
-        message:
-          "Only another administrator can change your roles. Ask another administrator to do it.",
+        message: "Only another administrator can change your roles.",
       },
     });
     ok(await saveTeam(t, mine, BOB));

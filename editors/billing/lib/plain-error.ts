@@ -51,7 +51,7 @@ function advice(error: unknown): string | null {
   const is = (number: number) =>
     status === number || new RegExp(`\\b${number}\\b`).test(text);
   if (globalThis.navigator?.onLine === false)
-    return "You're offline. Check your connection and try again.";
+    return "You're offline: try again once you're connected.";
   if (is(401) || code === "UNAUTHENTICATED") return "Please sign in again.";
   if (
     is(403) ||
@@ -66,7 +66,7 @@ function advice(error: unknown): string | null {
   if (is(404) || code === "NOT_FOUND" || /\bnot found\b/i.test(text))
     return "It may have been deleted or moved.";
   if (is(413)) return "It's too large.";
-  if (is(429)) return "That was a lot at once. Wait a moment and try again.";
+  if (is(429)) return "That was a lot at once: wait a moment and try again.";
   // It stops for a moment at each update, which is nobody's connection
   if ([502, 503, 504].some(is)) return "Please try again in a moment.";
   if (

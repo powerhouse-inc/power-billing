@@ -145,8 +145,8 @@ function EvidencePreviewPane({
       ) : (
         <div className="bl-evidence-preview-fallback">
           <p className="bl-note">
-            Inline preview is not available for this file type. Download the
-            file to open it on your device.
+            This file can't be shown here. Download it to open it on your
+            device.
           </p>
           <Button disabled={downloading} onClick={onDownload}>
             <Download aria-hidden="true" />
@@ -228,8 +228,7 @@ export function EvidenceSection({ detail }: { detail: SubmissionDetail }) {
 
       {missingDocumentId ? (
         <p className="bl-note">
-          File download and preview are not available until this submission is
-          linked to its organization invoice document.
+          You can open the files once this invoice is published.
         </p>
       ) : null}
 

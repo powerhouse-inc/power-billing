@@ -136,7 +136,7 @@ describe("DraftPageShell (closed private space title & returner name)", () => {
     expect(text).toContain("returned by Rita Reviewer");
     expect(text).toContain(RETURN_REASON);
     // Not the "already submitted" notice of a live submission.
-    expect(text).not.toContain("This draft was submitted on");
+    expect(text).not.toContain("You submitted this draft on");
 
     findButton(mounted, "View returned invoice")?.click();
     expect(onOpenSubmission).toHaveBeenCalledWith("sub-ret-1");

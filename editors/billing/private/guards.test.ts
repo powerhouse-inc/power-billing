@@ -169,7 +169,7 @@ describe("installEditorNetworkGuard", () => {
         });
       await chat("read draft-xyz");
       await expect(chat("mutation draft-xyz")).rejects.toThrow(
-        "Billing stopped",
+        "so we stopped it",
       );
       expect(sent).toEqual([url]);
     } finally {
@@ -193,7 +193,7 @@ describe("installEditorNetworkGuard", () => {
 
     // Another app rerouted the editor's dispatch to a Switchboard.
     await expect(post(write, "draft-xyz")).rejects.toThrow(
-      'Billing stopped a private draft from being sent to "https://org-switchboard.example/graphql/r"',
+      'Another app would have sent this draft to "https://org-switchboard.example/graphql/r"',
     );
     await post(read, "draft-xyz"); // the id only: how that app learns the draft is not the server's
     await post(write, "another-document");
@@ -216,9 +216,7 @@ describe("installEditorNetworkGuard", () => {
     const releaseHistory = holdDraftHistory();
     await expect(
       target.fetch(`https://api.ensdata.net/${address}`),
-    ).rejects.toThrow(
-      'Billing stopped the history view from looking up a signer at "https://api.ensdata.net',
-    );
+    ).rejects.toThrow(`We didn't ask "https://api.ensdata.net`);
     await target.fetch("https://alice.example/graphql");
     expect(sent).toEqual([
       `https://api.ensdata.net/${address}`,
@@ -250,9 +248,7 @@ describe("installEditorNetworkGuard", () => {
       "https://www.renown.id/api/profile",
       "https://renown.example/base/api/profile/",
     ]) {
-      await expect(ask(url)).rejects.toThrow(
-        `Billing stopped the history view from looking up a signer at "${url}"`,
-      );
+      await expect(ask(url)).rejects.toThrow(`We didn't ask "${url}"`);
     }
     // Signing in goes on: only the profile is refused.
     await ask("https://www.renown.id/api/auth/credential");

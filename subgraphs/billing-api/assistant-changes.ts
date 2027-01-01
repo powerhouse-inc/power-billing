@@ -92,9 +92,9 @@ const RETURN: Kind = {
   after: "Returned",
   textIs: "Reason",
   then: (contributor) =>
-    `${contributor} finds the reason in Billing and can send a corrected version. Billing sends no message about it. You can't take this back.`,
+    `${contributor} sees the reason in Billing, which sends no message, and can send a corrected version. You can't take this back.`,
   done: (number) =>
-    `Invoice ${number} was returned for correction. Its contributor sees that in Billing, which sends no message about it: tell them.`,
+    `Invoice ${number} was returned for correction. Billing sends its contributor no message, so tell them.`,
   mutation: `mutation Return($driveId: String!, $input: BillingApiRejectInput!) {
     billingReject(driveId: $driveId, input: $input) { submission { id } }
   }`,
@@ -115,14 +115,14 @@ const REPORT: Kind = {
   text: "What is wrong and since when, in the person's own words. No bank details or payment references",
   needs: "reportPaymentIssue",
   refused:
-    "You can't report a problem with this payment. As its contributor you can once it was sent, as a payment operator once it is scheduled, and not while another decision is on its way.",
+    "You can't report this payment now. Its contributor can once it was sent, and a payment operator once it is scheduled, if no other decision is on its way.",
   title: (number) => `Report a problem with the payment of invoice ${number}`,
   after: "Payment problem",
   textIs: "What is wrong",
   then: () =>
     "A payment operator has to settle it before the invoice goes on. No money moves by this.",
   done: (number) =>
-    `The problem with the payment of invoice ${number} was reported. A payment operator has to settle it in Billing, which sends no message about it: tell one.`,
+    `The payment problem of invoice ${number} was reported. Billing sends no message, so tell a payment operator: they have to settle it.`,
   mutation: `mutation Report($driveId: String!, $input: BillingApiReportPaymentIssueInput!) {
     billingReportPaymentIssue(driveId: $driveId, input: $input) { submission { id } }
   }`,

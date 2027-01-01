@@ -29,12 +29,8 @@ function ServerHint({ url }: { url: string }) {
         "Turn on Enable CORS in LM Studio’s server settings."
       ) : (
         <>
-          The server has to accept calls from this page,{" "}
-          <code>{new URL(window.location.href).origin}</code>, in its CORS
-          settings. A desktop app can reach a server that a web page cannot: the
-          browser asks the server for this permission first. For a server on
-          this computer without such a setting, run Billing’s pass-through in
-          front of it and try again:{" "}
+          Allow <code>{new URL(window.location.href).origin}</code> in its CORS
+          settings, or run Billing’s pass-through in front of it:{" "}
           <code>
             node scripts/local-model-proxy.mjs --target {passThroughTarget(url)}{" "}
             --origin {new URL(window.location.href).origin}
@@ -168,8 +164,8 @@ export function ServerCard({
         />
       </label>
       <p className="bl-note">
-        Try asks this server for its models. The key goes only to this server
-        and is kept in this browser when you connect.
+        The key goes only to this server. It is kept in this browser once you
+        connect.
       </p>
       {error && (
         <div role="alert" className="bl-field-error">
@@ -235,9 +231,8 @@ export function ServerCard({
           )}
           {through && (
             <p className="ba-key__note">
-              {hostLabel(through)} does not accept calls from web pages, so
-              Billing reaches it through the pass-through running on this
-              computer, {hostLabel(url)}.
+              {hostLabel(through)} takes no calls from web pages, so Billing
+              goes through the pass-through on this computer, {hostLabel(url)}.
             </p>
           )}
           <p className="ba-key__note">{disclosure(url)}</p>

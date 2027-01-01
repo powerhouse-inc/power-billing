@@ -443,7 +443,7 @@ describe("Billing Drive App Editor", () => {
     const html = renderToStaticMarkup(editorElement());
 
     expect(html).toContain("Former member");
-    expect(html).toContain("You are a former member of this organization");
+    expect(html).toContain("You are a former member, so");
     expect(html).toContain("INV-FORMER-1");
     for (const hidden of [
       "INV-FOREIGN-99",

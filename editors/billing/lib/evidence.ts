@@ -317,7 +317,7 @@ export interface LockedSubmission {
 }
 
 export const EVIDENCE_LOCKED_MESSAGE =
-  "These files were already sent with this submission and can't be changed here. To share different files, edit the draft to create a new revision, then submit again.";
+  "These files were already sent with this submission. To share others, change the draft and submit it again.";
 
 /** Key for remembering a locked submission per `(draft, revision)`. */
 export function lockedSubmissionId(draftId: string, revision: number): string {

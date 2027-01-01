@@ -2,7 +2,7 @@ import { TriangleAlert } from "lucide-react";
 
 /** Shared-computer warning (A12): shown in Settings and on every device draft. */
 export const SHARED_COMPUTER_NOTE =
-  "On a shared computer, anyone using this browser profile can open drafts saved on this device, and signing out does not remove them. Use your own browser profile or device account.";
+  "Anyone using this browser can open your drafts on this device, even after you sign out. On a shared computer, use your own browser profile.";
 
 const warningIcon = <TriangleAlert className="bp-icon" aria-hidden />;
 
@@ -24,19 +24,14 @@ export function DeviceOnlyWarning({
       <span>
         {scope === "draft" ? (
           <>
-            <strong>This draft lives only on this device.</strong> Clearing
-            browser storage removes it, and drafts are not moved automatically
-            to a personal drive. Submitted invoices stay safe in the
-            organization&rsquo;s ledger. Use Download .phd to keep a backup you
-            can import again. {SHARED_COMPUTER_NOTE}
+            <strong>This draft is only on this device:</strong> clearing browser
+            data deletes it, so keep a .phd copy. Anyone using this browser can
+            open it, even after you sign out.
           </>
         ) : (
           <>
-            <strong>Drafts in this browser live only on this device.</strong>{" "}
-            Clearing browser storage removes them, and existing drafts are not
-            moved automatically to a personal drive. Submitted invoices stay
-            safe in your organization&rsquo;s ledger. Download any draft as a
-            .phd file to keep a backup you can import again.
+            <strong>Drafts on this device are kept nowhere else:</strong>{" "}
+            clearing browser data deletes them, so keep a .phd copy.
           </>
         )}
       </span>

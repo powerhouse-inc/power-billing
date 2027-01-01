@@ -206,7 +206,9 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
     expect(dialog(mounted)?.textContent).toContain(
       "Ask another administrator to turn this off",
     );
-    expect(dialog(mounted)?.textContent).toContain("safeguard");
+    expect(dialog(mounted)?.textContent).toContain(
+      "stays on until another administrator confirms",
+    );
     expect(document.activeElement).toBe(findButton(mounted, "Cancel"));
 
     const confirmBtn = findButton(mounted, "Ask another administrator");
@@ -284,7 +286,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
 
     const text = mounted.container.textContent;
     expect(text).toContain(
-      `Your request to turn off "${SEPARATION}" is waiting for another administrator. Withdraw it first to change this policy.`,
+      `Your request to turn off "${SEPARATION}" is still waiting. Withdraw it first to change this policy.`,
     );
     expect(text).not.toContain("Another policy-off request is waiting.");
 
@@ -406,7 +408,9 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
     const text = mounted.container.textContent;
     expect(text).toContain("Read-only");
     expect(text).toContain(`Alice Admin asked to turn off "${SEPARATION}"`);
-    expect(text).toContain("Waiting for another administrator to confirm");
+    expect(text).toContain(
+      "Nothing changes until another administrator confirms",
+    );
     expect(text).toContain("Turn-off requested");
     expect(switches(mounted)).toHaveLength(0);
     for (const label of ["Confirm", "Decline", "Withdraw"]) {
@@ -431,7 +435,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
       mounted.container.findOne(
         (el) =>
           el.className.includes("bl-note") &&
-          el.textContent.includes("accepted an invoice cannot schedule"),
+          el.textContent.includes("accepted an invoice can't handle"),
       ),
     ).not.toBeNull();
 

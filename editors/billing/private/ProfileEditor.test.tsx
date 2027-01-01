@@ -135,8 +135,8 @@ describe("ProfileEditor (My profile)", () => {
     mounted = mountReact(<ProfileEditor profile={null} onSave={onSave} />);
     const root = mounted.container;
     expect(root.textContent).toContain("My profile");
-    expect(root.textContent).toContain("Prefills new drafts");
-    expect(root.textContent).toContain("stays in your private workspace");
+    expect(root.textContent).toContain("Fills in your new drafts");
+    expect(root.textContent).toContain("only on an invoice you submit");
 
     fill(root, "name", "  Alice Consulting  ");
     fill(root, "taxId", "NL123");

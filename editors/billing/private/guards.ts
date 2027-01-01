@@ -58,7 +58,7 @@ export class DraftActionBlockedError extends Error {
   readonly blockedTypes: readonly string[];
   constructor(blockedTypes: readonly string[]) {
     super(
-      `A private draft stays a draft. Use Submit for payment to send a copy to finance. (Blocked: ${blockedTypes.join(", ")})`,
+      `A private draft stays a draft. Use Submit for payment to send a copy to finance.`,
     );
     this.name = "DraftActionBlockedError";
     this.blockedTypes = blockedTypes;
@@ -222,7 +222,7 @@ export const readOnlyDispatch: DocumentDispatch<Action> = (
 export class EditorRequestBlockedError extends Error {
   constructor(url: string) {
     super(
-      `Billing stopped the invoice editor from contacting "${url}". Reading PDFs, Request Finance and Safe proposals are not available for private drafts.`,
+      `Reading PDFs, Request Finance and Safe aren't available for private drafts. Nothing was sent to "${url}".`,
     );
     this.name = "EditorRequestBlockedError";
   }
@@ -231,7 +231,7 @@ export class EditorRequestBlockedError extends Error {
 export class DeviceDraftWriteBlockedError extends Error {
   constructor(url: string) {
     super(
-      `Billing stopped a private draft from being sent to "${url}". A draft kept on this device stays here until you submit it. Another app in this Connect redirected the change, so it was not saved.`,
+      `Another app would have sent this draft to "${url}", so we stopped it. Your last change was not saved.`,
     );
     this.name = "DeviceDraftWriteBlockedError";
   }
@@ -266,7 +266,7 @@ export function holdDeviceDraft(draftId: string): () => void {
 export class HistoryLookupBlockedError extends Error {
   constructor(url: string) {
     super(
-      `Billing stopped the history view from looking up a signer at "${url}". The history of a private draft is read on this device only.`,
+      `We didn't ask "${url}" who made a change. A private draft's history is read on this device only.`,
     );
     this.name = "HistoryLookupBlockedError";
   }

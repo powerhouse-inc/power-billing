@@ -103,7 +103,7 @@ export async function discoverPersonalDrive(
     )
   ) {
     return fail(
-      `"${drive.origin}" serves your organization's billing drive. Its operators can read every drive on it, so private drafts need a host you control.`,
+      `"${drive.origin}" also serves your organization, so whoever runs it could read your drafts. Use a host that you run yourself.`,
     );
   }
   const token = await input.tokenProvider();

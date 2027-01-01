@@ -718,9 +718,8 @@ export function ProfileEditor({
         My profile
       </h3>
       <p className="bp-muted">
-        Prefills new drafts. It stays in your private workspace and reaches your
-        organization only as your business and payment details on an invoice you
-        submit.
+        Fills in your new drafts. Your organization sees these details only on
+        an invoice you submit.
       </p>
       <Form
         className="bp-profile-form"

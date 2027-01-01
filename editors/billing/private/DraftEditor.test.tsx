@@ -475,8 +475,7 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
 
     const text = mounted.container.textContent;
     expect(text).toContain("only on this device");
-    expect(text).toContain("not moved automatically");
-    expect(text).toContain("ledger");
+    expect(text).toContain("keep a .phd copy");
     expect(
       mounted.container.findOne((el) => el.tagName === "STYLE"),
     ).toBeNull();
@@ -620,7 +619,7 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     const text = mounted.container.textContent;
     expect(text).toContain("Kept on your personal drive");
     expect(text).toContain("Download .phd");
-    expect(text).not.toContain("not moved automatically");
+    expect(text).not.toContain("keep a .phd copy");
     expect(
       mounted.container.findOne((el) =>
         el.className.includes("bp-draft-warning"),

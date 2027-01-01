@@ -258,7 +258,7 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
     const alert = mounted.container.findOne(
       (el) => el.getAttribute("role") === "alert",
     );
-    expect(alert?.textContent).toContain("reloaded");
+    expect(alert?.textContent).toContain("Check the newest ones");
   });
 
   it("hides Policies and Changes tabs when workspace.can omits setPolicies and directoryHistory", () => {
@@ -334,7 +334,7 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
     expect(ownCheckboxes).toHaveLength(4);
     expect(ownCheckboxes.every((cb) => cb.disabled)).toBe(true);
     expect(mounted.container.textContent).toContain(
-      "Only another administrator can change your roles. Ask another administrator to do it.",
+      "Only another administrator can change your roles.",
     );
 
     // Close and open Bob's dialog — his roles remain editable
@@ -547,7 +547,7 @@ describe("BootstrapView: the app drive must be empty (23b M1)", () => {
 
   it("asks for an empty drive, and shows the server's refusal of a drive that holds documents", async () => {
     const refusal =
-      "This drive holds documents, and every Billing member could read them. Move the documents out of this drive, then start setup again.";
+      "This drive holds documents that every Billing member could read. Move them out, then start setup again.";
     const onBootstrap = vi.fn(() =>
       Promise.reject(
         new BillingCommandError({ code: "INVALID_STATE", message: refusal }),

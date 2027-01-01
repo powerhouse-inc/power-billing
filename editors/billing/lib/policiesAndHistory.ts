@@ -23,13 +23,12 @@ export const POLICY_LIST: readonly PolicyMeta[] = [
     key: "separateApproverAndPayer",
     label: "Payment must be made by someone other than the approver",
     description:
-      "When on, the member who accepted an invoice cannot schedule, record, report a problem with, pay again, or close its payment.",
+      "When on, whoever accepted an invoice can't handle its payment.",
   },
   {
     key: "adminRoleChangesNeedAnotherAdmin",
     label: "Only another admin can change your roles",
-    description:
-      "When on, an administrator cannot change their own roles; another administrator must make the change.",
+    description: "When on, administrators can't change their own roles.",
   },
   {
     key: "ownInvoiceNeedsAnotherReviewer",
@@ -41,7 +40,7 @@ export const POLICY_LIST: readonly PolicyMeta[] = [
     key: "ownInvoiceNeedsAnotherPayer",
     label: "Only another payment operator can pay your invoice",
     description:
-      "When off, an administrator who is also a payment operator can schedule, record and resolve payment of their own invoice.",
+      "When off, an administrator who is also a payment operator can pay their own invoice.",
   },
 ] as const;
 
@@ -158,7 +157,7 @@ export function formatPolicyCommandError(err: unknown): string {
     const raw = err.message.trim();
     switch (err.code) {
       case "STALE_REVISION":
-        return "Settings or access changed since you loaded them. The latest settings have been reloaded — review and try again.";
+        return "Someone changed the settings or access in the meantime. Check the newest ones and try again.";
       case "NOT_FOUND":
         return (
           raw ||

@@ -337,14 +337,14 @@ const ACCESS_NOT_REMOVED =
 
 /** A revocation after the write failed: the change stands, the access removal is pending. */
 const ACCESS_REMOVAL_PENDING =
-  "The change was saved, but removing access did not finish. Billing will retry automatically. Reload before changing more.";
+  "Your change is saved, but removing access is not finished; Billing keeps trying. Reload before you change more.";
 
 /** Refusals of the policies and their command, shown as they are (07i). */
 export const POLICY_MESSAGES = {
   separateApproverAndPayer:
-    "Payment must be made by someone other than the approver. You accepted this invoice, so another payment operator has to do this.",
+    "You accepted this invoice, so another payment operator has to handle its payment.",
   adminRoleChangesNeedAnotherAdmin:
-    "Only another administrator can change your roles. Ask another administrator to do it.",
+    "Only another administrator can change your roles.",
   notAdmin: "Only an administrator can change these settings.",
   stale:
     "Settings or access changed since you loaded them. Reload and try again.",
@@ -487,9 +487,9 @@ const INDEX_NOT_READY = "Billing is still getting ready. Try again shortly.";
  * the drive is empty. INVALID_STATE (no new protocol code).
  */
 const DRIVE_NOT_EMPTY_SETUP =
-  "This drive holds documents, and every Billing member could read them. Move the documents out of this drive, then start setup again.";
+  "This drive holds documents that every Billing member could read. Move them out, then start setup again.";
 const DRIVE_NOT_EMPTY_ADD =
-  "This drive holds documents, and every member could read them, so Billing cannot add anyone. Ask whoever looks after your workspace to move the documents out of this drive, then try again.";
+  "Nobody can be added: this drive holds documents that every member could read. Ask whoever looks after your workspace to move them out.";
 const DRIVE_UNCHECKED =
   "Billing cannot check this drive right now. Try again shortly.";
 /** 23b L4: a command does not wait behind the reader sweep. */
@@ -506,7 +506,7 @@ const isIndexNotReady = (error: unknown) =>
  * failed (WORKSPACE_UNSAFE); BILLING-OPERATOR.md says what to do.
  */
 const WORKSPACE_UNSAFE =
-  "Billing stopped here because a safety check failed. This will not fix itself. Ask whoever looks after your workspace.";
+  "Billing stopped because a safety check failed. This won't fix itself: ask whoever looks after your workspace.";
 
 /** What the sweep found due and repaired in one workspace (ADR 0018). */
 export type WorkspaceRepairs = {
@@ -2343,7 +2343,7 @@ export function createBillingApi(
     if (held && (held.action !== action || held.actor !== caller.address)) {
       fail(
         "UNAVAILABLE",
-        "Another member's earlier decision on this invoice may still be applied, so nobody else can decide on it yet. Billing clears it once that change is shown to have failed; if it stays, ask whoever looks after your workspace.",
+        "Another member's earlier decision may still be applied, so nobody else can decide yet. If this stays, ask whoever looks after your workspace.",
       );
     }
 

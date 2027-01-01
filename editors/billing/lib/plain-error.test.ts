@@ -39,7 +39,7 @@ describe("what a person reads when something fails", () => {
     [{ status: 413 }, "It's too large."],
     [
       { status: 429, message: "Too Many Requests" },
-      "That was a lot at once. Wait a moment and try again.",
+      "That was a lot at once: wait a moment and try again.",
     ],
     [
       new Error('Cannot query field "botRuns" on type "Query".'),
@@ -104,7 +104,7 @@ describe("what a person reads when something fails", () => {
   it("says so when the device is offline", () => {
     vi.stubGlobal("navigator", { onLine: false });
     expect(plainError(new TypeError("Failed to fetch"))).toBe(
-      "We couldn't complete your request. You're offline. Check your connection and try again.",
+      "We couldn't complete your request. You're offline: try again once you're connected.",
     );
   });
 

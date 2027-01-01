@@ -91,10 +91,9 @@ export function ClosePaymentPanel({
     <section className="bl-panel bl-stack" aria-label="Close payment">
       <h3>Close payment</h3>
       <p className="bl-note">
-        Closing ends payment tracking for {detail.invoiceNo} (
-        {formatMoney(detail.total, detail.currency)}). Closing does not prove
-        receipt, and a payment operator can use Pay again later to return it to
-        Accepted.
+        Closing does not prove that {detail.invoiceNo} (
+        {formatMoney(detail.total, detail.currency)}) was received. Pay again
+        can return it to Accepted later.
       </p>
 
       <fieldset className="bl-radio-group">

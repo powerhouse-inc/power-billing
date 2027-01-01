@@ -77,7 +77,7 @@ export type LocalReactor<TClient, TSync> =
 
 /** Connect has to run its own reactor, in the page or in a worker. */
 export const NO_LOCAL_REACTOR_REASON =
-  "This Connect does not keep drafts only on this device, so a private draft could be stored somewhere else. Private drafts are not available here.";
+  "Private drafts aren't available here. This Connect can't keep them on this device only.";
 
 const MAX_RELATIONSHIP_PAGES = 10_000;
 

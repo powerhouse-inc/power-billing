@@ -405,7 +405,7 @@ describe("SubmissionDetailView (payment problems, corrections, former member)", 
         }),
       );
       const text = mounted.container.textContent;
-      const notice = "Payment must be made by someone other than the approver";
+      const notice = "another payment operator has to handle its payment";
       if (shown) expect(text).toContain(notice);
       else expect(text).not.toContain(notice);
     },

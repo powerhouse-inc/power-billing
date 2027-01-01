@@ -215,7 +215,7 @@ export function DraftPageShell({
                 {returnerLabel ? ` (returned by ${returnerLabel})` : ""}:
               </strong>{" "}
               {replacingSubmission.rejection?.reason ||
-                "Update this draft keeping the same invoice number, then resubmit with a one-line change note."}
+                "Keep the invoice number, correct the draft and submit it again."}
             </span>
             <Button
               kind="quiet"
@@ -233,9 +233,9 @@ export function DraftPageShell({
           <Send aria-hidden="true" />
           <div className="bl-between bl-flex-1">
             <span>
-              This draft was submitted on{" "}
-              {formatDisplayDate(linkedSubmission.submittedAt)}. Further edits
-              to this private draft do not change the published invoice.
+              You submitted this draft on{" "}
+              {formatDisplayDate(linkedSubmission.submittedAt)}. Changes here
+              don't reach the published invoice.
             </span>
             <Button
               kind="quiet"
@@ -251,10 +251,8 @@ export function DraftPageShell({
       {!canSubmitToOrg ? (
         <div className="bl-callout" data-tone="slate">
           <LockKeyhole aria-hidden="true" />
-          Private drafting is available now. Submission to {
-            organizationName
-          }{" "}
-          requires an active Contributor role in this organization.
+          You can write private drafts now. To submit them to {organizationName}
+          , you need the Contributor role there.
         </div>
       ) : null}
 
