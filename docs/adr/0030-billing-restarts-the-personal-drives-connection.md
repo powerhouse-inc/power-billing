@@ -20,8 +20,8 @@ It is different when the host doesn't answer while the page loads. Connect (6.3.
 ## Consequences
 
 - This reads one more part of Connect that isn't documented (`records` of the sync manager). Without it, as in Connect's worker mode, everything is as before. It can go once Connect tries again by itself.
-- The organization's drives have the same fault in Connect. Billing reads the organization's invoices directly and can find their address without that connection (`useBillingWorkspace.ts`); this wasn't tried with the organization's server away.
+- The organization's drives have the same fault in Connect. Billing reads the organization's invoices directly and only needs the address, so `useBillingWorkspace.ts` takes it from the same record. It says that the invoices couldn't be loaded and asks again every minute, and when the person comes back to the page. Before, it looked like a drive that was never connected: no invoices, and no word about it. Starting that connection again stays Connect's part.
 
 ## Tests
 
-`use-personal-connection.test.tsx`, `connect-port.test.ts` (a dropped connection is listed, started again and removed), `workspace.test.ts` (a new draft waits for the drive).
+`use-personal-connection.test.tsx`, `connect-port.test.ts` (a dropped connection is listed, started again and removed), `workspace.test.ts` (a new draft waits for the drive), `useBillingWorkspace.test.ts` (the organization is found without its connection).

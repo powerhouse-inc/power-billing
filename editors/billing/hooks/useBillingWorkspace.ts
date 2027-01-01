@@ -9,6 +9,7 @@ import {
 import {
   ambientRenownTokenProvider,
   useSwitchboards,
+  useSync,
   useSyncList,
 } from "@powerhousedao/reactor-browser";
 import type {
@@ -24,6 +25,7 @@ import {
   deriveBillingEndpoint,
   shouldClearWorkspaceOnError,
 } from "../lib/billingClient.js";
+import { downRemotes } from "../private/local-reactor.js";
 
 export interface UseBillingWorkspaceResult {
   workspace: Workspace | null;
@@ -53,6 +55,43 @@ function findSyncedChannelUrlForDrive(
     }
   }
   return null;
+}
+
+const LOOK_EVERY_MS = 2_000;
+
+/**
+ * The address of this drive when Connect dropped its connection, which it does
+ * for as long as the page is open when the host didn't answer as the page
+ * started (ADR 0030). Without it, the organization's drive looks like one that
+ * was never connected: no invoices, and not a word about it.
+ */
+function useDroppedChannelUrl(
+  driveId: string,
+  syncedChannelUrl: string | null,
+): string | null {
+  const sync = useSync();
+  const [dropped, setDropped] = useState({ driveId: "", url: "" });
+  const url =
+    !syncedChannelUrl && dropped.driveId === driveId && dropped.url
+      ? dropped.url
+      : null;
+  const isSettled = Boolean(syncedChannelUrl ?? url);
+
+  useEffect(() => {
+    if (!sync || isSettled) return;
+    const look = () => {
+      const record = downRemotes(sync).find(
+        ({ collectionId }) => collectionId.driveId === driveId,
+      );
+      const found = record?.channelConfig.parameters.url;
+      if (typeof found === "string") setDropped({ driveId, url: found.trim() });
+    };
+    look();
+    const timer = setInterval(look, LOOK_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [sync, driveId, isSettled]);
+
+  return url;
 }
 
 interface ScopedWorkspaceState {
@@ -96,6 +135,7 @@ export function useBillingWorkspace({
     () => findSyncedChannelUrlForDrive(remotes, driveId),
     [remotes, driveId],
   );
+  const droppedChannelUrl = useDroppedChannelUrl(driveId, syncedChannelUrl);
 
   // Locate the Switchboard serving this drive via Connect's SwitchboardDirectory
   useEffect(() => {
@@ -133,11 +173,11 @@ export function useBillingWorkspace({
       typeof window !== "undefined" ? window.location.origin : null;
     return deriveBillingEndpoint({
       locatedSwitchboardUrl: locatedUrl,
-      syncedDriveChannelUrl: syncedChannelUrl,
+      syncedDriveChannelUrl: syncedChannelUrl ?? droppedChannelUrl,
       localDevOverride: billingLocalApiOverride,
       pageOrigin,
     });
-  }, [locatedUrl, syncedChannelUrl]);
+  }, [locatedUrl, syncedChannelUrl, droppedChannelUrl]);
 
   const client = useMemo(() => {
     if (!endpointResolution.ok) return null;
@@ -450,6 +490,7 @@ export function useBillingWorkspace({
     !locateState.failed &&
     !locatedUrl &&
     !billingLocalApiOverride &&
+    !droppedChannelUrl &&
     !remotes.some((remote) => remote.meta.collectionId.driveId === driveId);
   const derivedError: BillingError | null = !address
     ? {

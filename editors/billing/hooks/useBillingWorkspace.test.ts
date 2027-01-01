@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
       ) => Promise<BillingResult<CommandOutput>>
     >(),
   locate: vi.fn(),
+  /** What Connect keeps of connections, whether they are up or down */
+  records: new Map<string, unknown>(),
   subscribeChanges:
     vi.fn<
       (
@@ -43,9 +45,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@powerhousedao/reactor-browser", () => {
   const switchboards = { locate: mocks.locate };
   const remotes: unknown[] = [];
+  const sync = { list: () => [], records: mocks.records };
   return {
     ambientRenownTokenProvider: vi.fn(() => Promise.resolve("token")),
     useSwitchboards: () => switchboards,
+    useSync: () => sync,
     useSyncList: () => remotes,
   };
 });
@@ -184,6 +188,7 @@ describe("useBillingWorkspace auto refresh", () => {
     mocks.fetchWorkspace.mockReset();
     mocks.executeCommand.mockReset();
     mocks.locate.mockReset();
+    mocks.records.clear();
     mocks.subscribeChanges.mockReset();
     mocks.subscribeChanges.mockReturnValue(() => undefined);
     mocks.fetchWorkspace.mockResolvedValue({
@@ -217,6 +222,36 @@ describe("useBillingWorkspace auto refresh", () => {
     );
     expect(mocks.fetchWorkspace).not.toHaveBeenCalled();
     expect(mocks.executeCommand).not.toHaveBeenCalled();
+  });
+
+  it("finds the organization although Connect dropped its connection, and says so while it is away", async () => {
+    mocks.locate.mockResolvedValue(undefined);
+    mocks.fetchWorkspace.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "UNAVAILABLE", message: "We couldn't load it." },
+    });
+    mounted = mountWorkspace(ALICE).mounted;
+    await flushMicrotasks();
+    expect(current.error).toBeNull();
+
+    // Connect gives up on the connection a moment after the page started.
+    mocks.records.set("org", {
+      name: "org",
+      collectionId: { driveId: DRIVE_ID },
+      channelConfig: {
+        parameters: { url: "https://switchboard.example/graphql/r" },
+      },
+    });
+    act(() => vi.advanceTimersByTime(2_000));
+    await flushMicrotasks();
+    expect(current.endpointSource).toBe("synced-drive");
+    expect(current.error?.message).toBe("We couldn't load it.");
+
+    setVisibility(document, "visible");
+    act(() => vi.advanceTimersByTime(60_000));
+    await flushMicrotasks();
+    expect(current.error).toBeNull();
+    expect(current.workspace).toEqual(makeWorkspace());
   });
 
   it("still reports a rejected remote URL and sends it no requests", async () => {
