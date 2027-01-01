@@ -606,8 +606,8 @@ function ConnectForm({ model }: { model: SettingsModel }) {
     return (
       <form className="bp-section" onSubmit={checkAddress} noValidate>
         <p className="bp-muted">
-          Use a drive that you run yourself and only you can open. Enter the
-          same address on each of your devices.
+          Use a drive that you run yourself and only you can open, never your
+          organization&apos;s. Enter the same address on each of your devices.
         </p>
         <details className="bp-details">
           <summary>Technical details</summary>
@@ -616,10 +616,6 @@ function ConnectForm({ model }: { model: SettingsModel }) {
           </p>
         </details>
 
-        <p className="bp-muted">
-          Never use an organization&apos;s host: whoever runs it could read your
-          drafts. Billing can&apos;t always recognize one.
-        </p>
         <div className="bp-field">
           <label htmlFor={`${id}-url`}>Address of the drive</label>
           <input
@@ -689,20 +685,10 @@ function ConnectForm({ model }: { model: SettingsModel }) {
           <TriangleAlert className="bp-icon" aria-hidden />
           Before Billing contacts {host}
         </strong>
-        <ul>
-          <li>
-            {host} gets proof of your Renown sign-in. Until it expires, whoever
-            runs {host} could act as you on other Powerhouse services.
-          </li>
-          <li>
-            Your drafts and their full history are stored there. Anyone else who
-            can open that drive can read them.
-          </li>
-          <li>
-            Make sure no organization runs {host}. Billing can&rsquo;t always
-            recognize that.
-          </li>
-        </ul>
+        <p>
+          Whoever runs {host} can read your drafts, and could act as you on
+          other Powerhouse services until your sign-in expires.
+        </p>
         <label className="bp-check">
           <input
             type="checkbox"

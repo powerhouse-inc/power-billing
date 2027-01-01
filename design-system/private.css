@@ -100,6 +100,11 @@
   gap: 8px;
 }
 
+/* Two buttons beside each other are wider than a phone */
+.bp-row:has(> .bp-button) {
+  flex-wrap: wrap;
+}
+
 .bp-between {
   display: flex;
   align-items: center;
@@ -644,11 +649,8 @@ body.bp-draft-open
   color: var(--bp-text);
 }
 
-.bp-trust ul {
+.bp-trust p {
   margin: 0;
-  padding-left: 18px;
-  display: grid;
-  gap: 4px;
 }
 
 .bp-check,

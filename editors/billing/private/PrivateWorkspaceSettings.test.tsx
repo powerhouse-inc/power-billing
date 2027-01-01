@@ -281,7 +281,7 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
     ).not.toBeNull();
   });
 
-  it("says which organization hosts the personal Switchboard check knows, and which it cannot (M2)", () => {
+  it("says never to use the organization's drive as the personal one (M2)", () => {
     const view: PrivateWorkspaceView = {
       kind: "ready",
       links: [],
@@ -303,8 +303,7 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
     mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
 
     const text = mounted.container.textContent;
-    expect(text).toContain("Never use an organization's host");
-    expect(text).toContain("can't always recognize one");
+    expect(text).toContain("never your organization's");
   });
 
   it("shows the device-only warning alongside leftover device drafts after switching to a personal Switchboard (L3)", async () => {
