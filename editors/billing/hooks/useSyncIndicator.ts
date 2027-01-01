@@ -13,7 +13,10 @@ import type {
 type Input = Omit<
   Parameters<typeof deriveSyncIndicator>[0],
   "personalConnection"
->;
+> & {
+  /** Whether the personal drive's host can't be reached since the page opened. */
+  personalDriveDown: boolean;
+};
 
 /**
  * The top-bar sync state. The personal Switchboard drive's connection comes
@@ -23,7 +26,8 @@ type Input = Omit<
 export function useSyncIndicator(input: Input): SyncIndicator {
   const remotes = useSyncList();
   const states = useConnectionStates();
-  const { personalDriveId } = input;
+  const { personalDriveDown, ...rest } = input;
+  const { personalDriveId } = rest;
   const remoteName = useMemo(() => {
     if (!personalDriveId) return undefined;
     const collection = DriveCollectionId.forDrive(personalDriveId);
@@ -36,6 +40,8 @@ export function useSyncIndicator(input: Input): SyncIndicator {
         state: snapshot?.state ?? "connecting",
         requiresAuth: snapshot?.state === "error" && snapshot.requiresAuth,
       }
-    : undefined;
-  return deriveSyncIndicator({ ...input, personalConnection });
+    : personalDriveDown
+      ? { state: "disconnected" }
+      : undefined;
+  return deriveSyncIndicator({ ...rest, personalConnection });
 }

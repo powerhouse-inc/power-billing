@@ -125,6 +125,8 @@ export function memoryReactor() {
       );
       return Promise.resolve();
     },
+    isRemoteDown: () => false,
+    restartRemote: () => Promise.resolve(),
     listInvoices: (driveId) =>
       Promise.resolve(inDrive(invoices, driveId).map(([, { doc }]) => doc)),
     readInvoices: (ids) =>

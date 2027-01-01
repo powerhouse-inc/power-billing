@@ -34,6 +34,7 @@ import {
 } from "./draft-files.js";
 import { publishDraftIndex, revokeDraftIndex } from "./draft-index.js";
 import type { DraftEntry } from "./draft-index.js";
+import { usePersonalConnection } from "./use-personal-connection.js";
 import { browserLegacyStorage } from "./legacy-storage.js";
 import {
   discoverPersonalDrive,
@@ -89,6 +90,8 @@ export interface PrivateWorkspace {
   sourceLabel: string;
   /** The connected personal Switchboard drive, or null (top-bar sync state). */
   personalDriveId: string | null;
+  /** Whether the personal drive's host can't be reached since the page opened. */
+  personalDriveDown: boolean;
   /** The saved private profile used to prefill new drafts, or null. */
   profile: ContributorProfileState | null;
   /** Saves the private profile in the private workspace. */
@@ -397,6 +400,11 @@ export function usePrivateWorkspace({
     };
   }, [view, driveId, port, registry, sync, sessionOwner]);
 
+  const personalDriveDown = usePersonalConnection(
+    port,
+    view?.kind === "ready" ? view.record.personal : null,
+  );
+
   const create = useCallback(
     async (options?: CreatePrivateDraftOptions) => {
       if (!view) throw new Error("Your private workspace is still loading.");
@@ -471,6 +479,7 @@ export function usePrivateWorkspace({
     port,
     registry,
     refresh,
+    personalDriveDown,
   });
 
   return useMemo(() => {
@@ -511,6 +520,7 @@ export function usePrivateWorkspace({
       },
       sourceLabel: ready ? destinationLabel(ready) : LOADING_LABEL,
       personalDriveId: ready?.record.personal?.driveId ?? null,
+      personalDriveDown,
       profile: ready?.profile?.state ?? null,
       saveProfile: model.saveProfile,
       settings: <PrivateWorkspaceSettings model={model} />,
@@ -527,6 +537,7 @@ export function usePrivateWorkspace({
     port,
     refresh,
     identityKey,
+    personalDriveDown,
   ]);
 }
 
@@ -559,6 +570,7 @@ function useSettingsModel({
   port,
   registry,
   refresh,
+  personalDriveDown,
 }: {
   view: PrivateWorkspaceView | null;
   address: string;
@@ -568,6 +580,7 @@ function useSettingsModel({
   port: PrivateStoragePort;
   registry: WorkspaceRegistry;
   refresh: () => void;
+  personalDriveDown: boolean;
 }): SettingsModel {
   return useMemo((): SettingsModel => {
     const account =
@@ -583,6 +596,7 @@ function useSettingsModel({
     };
     return {
       view,
+      personalDriveDown,
       connect: async ({ drive, trustedOrigin, expectedDriveId }) => {
         const { account: key, registry: reg } = assertCurrent({
           needsOpen: true,
@@ -687,6 +701,7 @@ function useSettingsModel({
     port,
     registry,
     refresh,
+    personalDriveDown,
   ]);
 }
 

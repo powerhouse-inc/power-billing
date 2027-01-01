@@ -30,14 +30,18 @@ import {
 } from "@powerhousedao/reactor-browser";
 import { hiddenParentReason, syncingLooseDocumentReason } from "./isolation.js";
 import {
+  downRemotes,
+  forgetDownRemote,
   getVerifiedAuthoritativeParentCheck,
   getVerifiedLocalSync,
+  restartDownRemote,
   verifyLocalReactor,
 } from "./local-reactor.js";
 import type {
   AuthoritativeParentCheck,
   ConnectSyncManager,
   LocalReactor,
+  RemoteRecord,
 } from "./local-reactor.js";
 import { attachmentHashesIn } from "./draft-files.js";
 import type { RemoteRegistration } from "./personal-endpoint.js";
@@ -91,6 +95,8 @@ export interface ConnectPort extends Pick<
   | "hasSyncStatus"
   | "addRemote"
   | "removeRemote"
+  | "isRemoteDown"
+  | "restartRemote"
   | "listInvoices"
   | "listProfiles"
   | "readInvoiceFileHashes"
@@ -127,6 +133,16 @@ export function resolveLocalReactor(
 
 function channelUrl(parameters: Record<string, unknown>): string | null {
   return typeof parameters.url === "string" ? parameters.url : null;
+}
+
+function isRemote(
+  { collectionId, channelConfig }: Omit<RemoteRecord, "name">,
+  remote: { driveId: string; graphqlEndpoint: string },
+): boolean {
+  return (
+    collectionId.driveId === remote.driveId &&
+    channelUrl(channelConfig.parameters) === remote.graphqlEndpoint
+  );
 }
 
 export function createConnectStoragePort(
@@ -328,10 +344,29 @@ export function createConnectStoragePort(
     listRemotes(): RemoteRegistration[] | null {
       const local = localReactor();
       if (local.kind === "unavailable") return null;
-      return local.sync.list().map((remote) => ({
-        driveId: remote.meta.collectionId.driveId,
-        url: channelUrl(remote.meta.channelConfig.parameters),
+      // One that is down is still this drive's connection, and starts again.
+      return [
+        ...local.sync.list().map((remote) => remote.meta),
+        ...downRemotes(local.sync),
+      ].map((remote) => ({
+        driveId: remote.collectionId.driveId,
+        url: channelUrl(remote.channelConfig.parameters),
       }));
+    },
+
+    isRemoteDown(remote) {
+      const local = localReactor();
+      return (
+        local.kind === "local" &&
+        downRemotes(local.sync).some((down) => isRemote(down, remote))
+      );
+    },
+
+    async restartRemote(remote) {
+      const { sync } = requireLocalReactor();
+      for (const down of downRemotes(sync)) {
+        if (isRemote(down, remote)) await restartDownRemote(sync, down.name);
+      }
     },
 
     async driveExists(driveId) {
@@ -370,16 +405,11 @@ export function createConnectStoragePort(
 
     async removeRemote({ driveId, graphqlEndpoint }) {
       const { sync } = requireLocalReactor();
-      const names = sync
-        .list()
-        .filter(
-          (remote) =>
-            remote.meta.collectionId.driveId === driveId &&
-            channelUrl(remote.meta.channelConfig.parameters) ===
-              graphqlEndpoint,
-        )
-        .map((remote) => remote.meta.name);
-      for (const name of names) await sync.remove(name);
+      const remote = { driveId, graphqlEndpoint };
+      const up = sync.list().filter(({ meta }) => isRemote(meta, remote));
+      const down = downRemotes(sync).filter((meta) => isRemote(meta, remote));
+      for (const { meta } of up) await sync.remove(meta.name);
+      for (const { name } of down) await forgetDownRemote(sync, name);
     },
 
     async listInvoices(driveId) {

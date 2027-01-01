@@ -94,6 +94,16 @@ export interface PrivateStoragePort {
     driveId: string;
     graphqlEndpoint: string;
   }): Promise<void>;
+  /** Whether Connect dropped this connection until the next load of the page. */
+  isRemoteDown(input: { driveId: string; graphqlEndpoint: string }): boolean;
+  /**
+   * Starts such a connection again: what was changed meanwhile is sent.
+   * Rejects while its host still doesn't answer; safe to repeat.
+   */
+  restartRemote(input: {
+    driveId: string;
+    graphqlEndpoint: string;
+  }): Promise<void>;
   /** The invoices in one drive (the personal drive). */
   listInvoices(driveId: string): Promise<InvoiceDocument[]>;
   /** Exactly the invoices among these ids; ids of anything else are skipped. */

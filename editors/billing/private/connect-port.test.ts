@@ -175,6 +175,14 @@ function makeFakeReactor(tag = "1") {
   };
 }
 
+const remote = (name: string, driveId: string, url: unknown) => ({
+  meta: {
+    name,
+    collectionId: { driveId },
+    channelConfig: { parameters: { url } },
+  },
+});
+
 describe("createConnectStoragePort (production wiring against window.ph)", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -472,13 +480,6 @@ describe("createConnectStoragePort personal drive (injected deps)", () => {
 
   it("removes only the drive's sync channel with the given endpoint", async () => {
     const fake = makeFakeReactor("1");
-    const remote = (name: string, driveId: string, url: unknown) => ({
-      meta: {
-        name,
-        collectionId: { driveId },
-        channelConfig: { parameters: { url } },
-      },
-    });
     fake.remotes.push(
       remote("billing", "p1", "https://alice.example/graphql"),
       remote("other-channel", "p1", "https://other.example/graphql"),
@@ -491,6 +492,48 @@ describe("createConnectStoragePort personal drive (injected deps)", () => {
     });
     expect(fake.syncRemove).toHaveBeenCalledTimes(1);
     expect(fake.syncRemove).toHaveBeenCalledWith("billing");
+  });
+
+  it("knows, starts again and removes a connection that Connect dropped because its host was away", async () => {
+    const fake = makeFakeReactor("1");
+    const mine = {
+      driveId: "p1",
+      graphqlEndpoint: "https://alice.example/graphql",
+    };
+    const other = remote("other", "p2", "https://org.example/graphql");
+    const down = remote("down", mine.driveId, mine.graphqlEndpoint);
+    fake.remotes.push(other);
+    const resetChannel = vi.fn((_name: string) => {
+      fake.remotes.push(down);
+      return Promise.resolve();
+    });
+    const removed = vi.fn((_name: string) => Promise.resolve());
+    const records = new Map(
+      [other, down].map(({ meta }) => [meta.name, meta] as const),
+    );
+    Object.assign(fake.sync, {
+      records,
+      resetChannel,
+      remoteStorage: { remove: removed },
+      forgetRemote: (name: string) => Promise.resolve(records.delete(name)),
+    });
+    const port = portFor(fake);
+
+    expect(port.listRemotes()).toEqual([
+      { driveId: "p2", url: "https://org.example/graphql" },
+      { driveId: mine.driveId, url: mine.graphqlEndpoint },
+    ]);
+    expect(port.isRemoteDown(mine)).toBe(true);
+    await port.restartRemote(mine);
+    expect(resetChannel.mock.calls).toEqual([["down"]]);
+    expect(port.isRemoteDown(mine)).toBe(false);
+
+    // Disconnected while it is down: it must not come back with the next load.
+    fake.remotes.pop();
+    await port.removeRemote(mine);
+    expect(removed.mock.calls).toEqual([["down"]]);
+    expect(fake.syncRemove).not.toHaveBeenCalled();
+    expect(port.listRemotes()).toHaveLength(1);
   });
 
   it("reads old device-only documents by id, and one with its whole history", async () => {

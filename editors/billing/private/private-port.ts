@@ -145,6 +145,8 @@ export function createPrivatePort(
     driveArrives: connect.driveArrives,
     addRemote: connect.addRemote,
     removeRemote: connect.removeRemote,
+    isRemoteDown: connect.isRemoteDown,
+    restartRemote: connect.restartRemote,
     listInvoices: connect.listInvoices,
     listProfiles: connect.listProfiles,
 

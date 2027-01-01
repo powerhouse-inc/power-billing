@@ -69,6 +69,7 @@ function makeInvoiceDraft(id: string, invoiceNo: string): InvoiceDocument {
 function makeModel(view: PrivateWorkspaceView | null): SettingsModel {
   return {
     view,
+    personalDriveDown: false,
     connect: vi.fn(() => Promise.resolve({ kind: "synced" as const })),
     disconnect: vi.fn(() => Promise.resolve()),
     choose: vi.fn(),

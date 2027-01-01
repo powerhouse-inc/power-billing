@@ -882,6 +882,7 @@ function AuthenticatedBillingApp({
     sourceLabel: privateWs.sourceLabel,
     privateError: privateWs.error,
     personalDriveId: privateWs.personalDriveId ?? null,
+    personalDriveDown: privateWs.personalDriveDown,
     billingError: billingWs.error,
     billingCachedAt: billingWs.workspace ? billingWs.lastRefreshedAt : null,
     usesOrganizationData: viewModel?.hasFinanceAccess ?? false,

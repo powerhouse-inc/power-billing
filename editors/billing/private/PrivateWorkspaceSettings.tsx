@@ -36,6 +36,8 @@ import { plainError } from "../lib/plain-error.js";
 
 export interface SettingsModel {
   view: PrivateWorkspaceView | null;
+  /** Whether the personal drive's host can't be reached since the page opened. */
+  personalDriveDown: boolean;
   connect: (input: {
     drive: ParsedDriveUrl;
     trustedOrigin: string | null;
@@ -432,7 +434,10 @@ function ConnectedDrive({
         </dd>
         <dt>Status</dt>
         <dd>
-          <PersonalSyncBadge driveId={personal.driveId} />
+          <PersonalSyncBadge
+            driveId={personal.driveId}
+            down={model.personalDriveDown}
+          />
         </dd>
       </dl>
       {confirming ? (
@@ -511,7 +516,13 @@ const CONNECTION_LABEL: Record<
   error: { label: "Changes wait on this device", tone: "amber" },
 };
 
-function PersonalSyncBadge({ driveId }: { driveId: string }) {
+function PersonalSyncBadge({
+  driveId,
+  down,
+}: {
+  driveId: string;
+  down: boolean;
+}) {
   const remote = useSyncList().find(
     (entry) => entry.meta.collectionId.driveId === driveId,
   );
@@ -519,7 +530,9 @@ function PersonalSyncBadge({ driveId }: { driveId: string }) {
   if (!remote) {
     return (
       <span className="bp-badge" data-tone="amber">
-        Not connected on this device
+        {down
+          ? CONNECTION_LABEL.disconnected.label
+          : "Not connected on this device"}
       </span>
     );
   }

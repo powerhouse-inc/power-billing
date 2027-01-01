@@ -14,11 +14,18 @@ vi.mock("@powerhousedao/reactor-browser", () => ({
 
 import { useSyncIndicator } from "./useSyncIndicator.js";
 
-function Probe({ personalDriveId }: { personalDriveId: string | null }) {
+function Probe({
+  personalDriveId,
+  personalDriveDown = false,
+}: {
+  personalDriveId: string | null;
+  personalDriveDown?: boolean;
+}) {
   const sync = useSyncIndicator({
     sourceLabel: "Personal drive · alice.example",
     privateError: null,
     personalDriveId,
+    personalDriveDown,
     billingError: null,
     billingCachedAt: null,
     usesOrganizationData: false,
@@ -36,6 +43,14 @@ function remote(name: string, driveId: string) {
 }
 
 describe("useSyncIndicator", () => {
+  it("says Offline, not Not connected, while the personal drive's host is away", () => {
+    mockRemotes.mockReturnValue([]);
+    mockStates.mockReturnValue(new Map());
+    expect(
+      renderToStaticMarkup(<Probe personalDriveId="p1" personalDriveDown />),
+    ).toContain("Offline|warn");
+  });
+
   it("reads the personal drive's remote connection state", () => {
     mockRemotes.mockReturnValue([remote("other", "x"), remote("mine", "p1")]);
     mockStates.mockReturnValue(

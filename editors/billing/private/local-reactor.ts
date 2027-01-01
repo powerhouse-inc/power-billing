@@ -104,6 +104,59 @@ export function getVerifiedLocalSync<TSync = ConnectSyncManager>(
   return module.reactorModule?.syncModule?.syncManager;
 }
 
+/** What Connect keeps of one drive's connection, whether it is up or down. */
+export interface RemoteRecord {
+  name: string;
+  collectionId: { driveId: string };
+  channelConfig: { parameters: Record<string, unknown> };
+}
+
+/** The parts of Connect's sync manager that only a connection that is down needs. */
+interface RemoteKeeper {
+  list: () => readonly { meta: { name: string } }[];
+  records?: ReadonlyMap<string, RemoteRecord>;
+  remoteStorage?: { remove: (name: string) => Promise<void> };
+  cursorStorage?: { remove: (name: string) => Promise<void> };
+  forgetRemote?: (name: string) => Promise<void>;
+  resetChannel?: (name: string) => Promise<void>;
+}
+
+/**
+ * The connections Connect has on record but dropped for as long as this page
+ * is open, because their host didn't answer when the page started.
+ *
+ * Undocumented Connect internal (6.3.21): `list()` names only the connections
+ * that are up, and nothing starts the others again but a reload, or
+ * `resetChannel`, which needs the name. Without `records` (Connect's worker
+ * mode) there are none to tell of.
+ */
+export function downRemotes(sync: ConnectSyncManager): RemoteRecord[] {
+  const keeper = sync as unknown as RemoteKeeper;
+  const up = new Set(keeper.list().map((remote) => remote.meta.name));
+  return [...(keeper.records?.values() ?? [])].filter(
+    (record) => !up.has(record.name),
+  );
+}
+
+/** Starts a connection that is down; rejects while its host doesn't answer. */
+export async function restartDownRemote(
+  sync: ConnectSyncManager,
+  name: string,
+): Promise<void> {
+  await (sync as unknown as RemoteKeeper).resetChannel?.(name);
+}
+
+/** Removes a connection that is down: Connect's own `remove` refuses those. */
+export async function forgetDownRemote(
+  sync: ConnectSyncManager,
+  name: string,
+): Promise<void> {
+  const keeper = sync as unknown as RemoteKeeper;
+  await keeper.remoteStorage?.remove(name);
+  await keeper.cursorStorage?.remove(name);
+  await keeper.forgetRemote?.(name);
+}
+
 /**
  * Authoritative unfiltered incoming-relationship and collection-membership
  * check bound to the exact verified local `reactorClientModule` for `client`.
