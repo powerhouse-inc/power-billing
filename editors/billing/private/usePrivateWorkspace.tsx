@@ -247,10 +247,12 @@ export function usePrivateWorkspace({
 
   // The documents and drives whose changes reload the space.
   const scope = useRef<PrivateScope>(NO_SCOPE);
+  const newIds = useRef(new Set<string>());
   useEffect(() => {
     scope.current =
       view?.kind === "ready"
         ? {
+            ...(view.record.personal ? { newIds: newIds.current } : {}),
             documentIds: new Set([
               ...view.drafts.map((draft) => draft.document.header.id),
               ...view.indexDocumentIds,

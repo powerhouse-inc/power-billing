@@ -33,8 +33,9 @@ function Probe({
   return <span>{`${sync.label}|${sync.tone}`}</span>;
 }
 
-function remote(name: string, driveId: string) {
+function remote(name: string, driveId: string, refused: unknown[] = []) {
   return {
+    channel: { deadLetter: { items: refused } },
     meta: {
       name,
       collectionId: { equals: (other: { id: string }) => other.id === driveId },
@@ -43,6 +44,22 @@ function remote(name: string, driveId: string) {
 }
 
 describe("useSyncIndicator", () => {
+  it("doesn't say Up to date when the personal drive turned a change away", () => {
+    mockStates.mockReturnValue(new Map([["mine", { state: "connected" }]]));
+    const refused = [{ error: { source: "outbox" } }];
+    mockRemotes.mockReturnValue([remote("mine", "p1", refused)]);
+    expect(renderToStaticMarkup(<Probe personalDriveId="p1" />)).toContain(
+      "Changes waiting|error",
+    );
+    // One that couldn't be taken in here says nothing about ours.
+    mockRemotes.mockReturnValue([
+      remote("mine", "p1", [{ error: { source: "inbox" } }]),
+    ]);
+    expect(renderToStaticMarkup(<Probe personalDriveId="p1" />)).toContain(
+      "Up to date|ok",
+    );
+  });
+
   it("says Offline, not Not connected, while the personal drive's host is away", () => {
     mockRemotes.mockReturnValue([]);
     mockStates.mockReturnValue(new Map());

@@ -57,6 +57,20 @@ describe("concernsPrivateSpace", () => {
     expect(concernsPrivateSpace(event, scope)).toBe(true);
   });
 
+  it("reloads for a draft that reaches this device after its personal drive named it", () => {
+    const withPersonal = { ...scope, newIds: new Set<string>() };
+    const edit = { type: "updated", documents: [doc("late")] };
+    expect(concernsPrivateSpace(edit, withPersonal)).toBe(false);
+    expect(
+      concernsPrivateSpace(
+        { type: "created", documents: [doc("late")] },
+        withPersonal,
+      ),
+    ).toBe(true);
+    // Its content comes as further changes, maybe before it is listed.
+    expect(concernsPrivateSpace(edit, withPersonal)).toBe(true);
+  });
+
   it("reloads for any unlink only while the space waits for one (ADR 0021)", () => {
     const unlink = {
       type: "child_removed",
@@ -89,7 +103,7 @@ describe("concernsPrivateSpace", () => {
     ],
     ["a relationship without a parent", { type: "child_added", documents: [] }],
     [
-      "a creation (its child_added follows)",
+      "a creation, without a personal drive",
       { type: "created", documents: [doc("draft-1")] },
     ],
   ])("does not reload for %s", (_name, event) => {

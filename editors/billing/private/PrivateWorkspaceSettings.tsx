@@ -27,6 +27,7 @@ import {
   SHARED_COMPUTER_NOTE,
 } from "./DeviceOnlyWarning.js";
 import { DownloadDraftButton } from "./DownloadDraftButton.js";
+import { hasRefusedChanges } from "./refused-changes.js";
 import { parsePersonalDriveUrl } from "./personal-endpoint.js";
 import type { ParsedDriveUrl } from "./personal-endpoint.js";
 import type { ContributorProfileValues } from "../../../billing/contributorProfile.js";
@@ -543,7 +544,11 @@ function PersonalSyncBadge({
       </span>
     );
   }
-  const shown = connection ? CONNECTION_LABEL[connection.state] : undefined;
+  const isRefused =
+    connection?.state === "connected" && hasRefusedChanges(remote);
+  const shown = isRefused
+    ? CONNECTION_LABEL.error
+    : connection && CONNECTION_LABEL[connection.state];
   return (
     <span className="bp-badge" data-tone={shown?.tone ?? "blue"}>
       {shown?.label ?? "Waiting for first contact"}

@@ -21,6 +21,12 @@ export interface PrivateScope {
    * document was added to a drive): any unlink may end it.
    */
   reopenOnUnlink?: boolean;
+  /**
+   * With a personal drive: the documents that came to this device since the
+   * page opened. The drive names its drafts first and they follow up to
+   * seconds later, each as a creation that no longer says where it belongs.
+   */
+  newIds?: Set<string>;
 }
 
 export function concernsPrivateSpace(
@@ -28,9 +34,13 @@ export function concernsPrivateSpace(
   scope: PrivateScope,
 ): boolean {
   switch (event.type) {
+    case "created":
+      for (const { header } of event.documents) scope.newIds?.add(header.id);
+      return scope.newIds !== undefined;
     case "updated":
-      return event.documents.some((document) =>
-        scope.documentIds.has(document.header.id),
+      return event.documents.some(
+        ({ header: { id } }) =>
+          scope.documentIds.has(id) || scope.newIds?.has(id) === true,
       );
     case "deleted":
       return (
@@ -55,7 +65,6 @@ export function concernsPrivateSpace(
           scope.documentIds.has(event.context.childId))
       );
     default:
-      // "created" is followed by "child_added" for the drive it lands in.
       return false;
   }
 }
