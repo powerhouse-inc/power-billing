@@ -23,7 +23,7 @@ export const POLICY_LIST: readonly PolicyMeta[] = [
     key: "separateApproverAndPayer",
     label: "Payment must be made by someone other than the approver",
     description:
-      "When on, whoever accepted an invoice can't take any step in its payment.",
+      "When on, whoever accepted an invoice can't handle its payment.",
   },
   {
     key: "adminRoleChangesNeedAnotherAdmin",

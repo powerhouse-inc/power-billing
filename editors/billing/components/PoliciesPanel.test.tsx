@@ -435,7 +435,7 @@ describe("PoliciesPanel and Settings two-administrator turn-off (ADR 0013)", () 
       mounted.container.findOne(
         (el) =>
           el.className.includes("bl-note") &&
-          el.textContent.includes("accepted an invoice can't take any step"),
+          el.textContent.includes("accepted an invoice can't handle"),
       ),
     ).not.toBeNull();
 
