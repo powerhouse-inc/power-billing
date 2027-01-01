@@ -129,10 +129,10 @@ describe("BillingShell", () => {
       expect(service).not.toBe(organizationService);
       await expect(
         (service as { reserve: (o: unknown) => Promise<unknown> }).reserve({}),
-      ).rejects.toThrow(/never upload to the organization/);
+      ).rejects.toThrow(/go to your organization only when you submit/);
     }
     await expect(seen.addon).rejects.toThrow(
-      /Billing stopped the invoice editor from contacting/,
+      /aren't available for private drafts. Nothing was sent to/,
     );
     mounted.unmount();
     expect(mockAttachments.service).toBe(organizationService);

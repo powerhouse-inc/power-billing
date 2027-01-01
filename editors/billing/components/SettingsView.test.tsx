@@ -43,14 +43,13 @@ describe("SettingsView", () => {
     const tree = mountSettings(workspace(["reviewer", "payments"]));
     const text = tree.container.textContent;
     expect(text).toContain("Assigned roles");
-    expect(text).not.toContain("Choose where new drafts are saved");
+    expect(text).not.toContain("Your profile, your drafts");
   });
 
   it("opens contributors on Private workspace, with ADR 0005 copy and one callout", () => {
     const tree = mountSettings(workspace(["contributor"]));
     const text = tree.container.textContent;
-    expect(text).toContain("Existing drafts stay where they were created");
-    expect(text).toContain(".phd");
+    expect(text).toContain("Your profile, your drafts");
     expect(text).not.toContain("move or copy");
     expect(text).not.toContain("explicitly approve");
   });

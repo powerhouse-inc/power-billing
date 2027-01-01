@@ -267,9 +267,7 @@ describe("deleting a device-only draft (ticket 41)", () => {
       ),
       JSON.stringify({ drafts: [draft], profiles: [] }),
     );
-    await expect(s.remove(draft)).rejects.toThrow(
-      /not created by this account/,
-    );
+    await expect(s.remove(draft)).rejects.toThrow(/this account didn't create/);
     expect(s.reactor.invoices.has(draft)).toBe(true);
   });
 

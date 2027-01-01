@@ -442,9 +442,7 @@ describe("loadPrivateWorkspace", () => {
       driveId: ORG_DRIVE,
       url: "https://alice.example/graphql",
     });
-    await expect(view.create()).rejects.toThrow(
-      /serves your organization's billing drive/,
-    );
+    await expect(view.create()).rejects.toThrow(/serves your organization/);
     expect(reactor.writes).toEqual([]);
   });
 
@@ -571,7 +569,7 @@ describe("loadPrivateWorkspace", () => {
         url: "https://org.example/d/personal-drive",
         graphqlEndpoint: ORG_URL,
       },
-      /serves your organization's billing drive/,
+      /serves your organization/,
     ],
     [
       "a drive syncing with another host than the confirmed one",
@@ -949,7 +947,7 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
       recovery: "none",
     });
     await expect(resetPrivateSpace({ account, registry })).rejects.toThrow(
-      /cannot keep a draft on this device/,
+      /can't keep them on this device only/,
     );
 
     offline = false;
@@ -1051,12 +1049,14 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
         remotes: reactor.port.listRemotes(),
         known: NO_KNOWN_ORGANIZATION_HOSTS,
       }),
-    ).toMatch(/reset earlier/);
+    ).toMatch(/drive you reset/);
     const closed = await load();
     expect(closed).toMatchObject({ kind: "refused", recovery: "connect" });
-    expect(closed.kind === "refused" && closed.reason).toMatch(/reset earlier/);
+    expect(closed.kind === "refused" && closed.reason).toMatch(
+      /drive you reset/,
+    );
     await expect(resetPrivateSpace({ account, registry })).rejects.toThrow(
-      /reset earlier/,
+      /drive you reset/,
     );
   });
 
@@ -1115,11 +1115,9 @@ describe("an open draft stops writing when it is no longer private (M-a, ADR 002
         known: NO_KNOWN_ORGANIZATION_HOSTS,
       });
     expect(await check([org])).toBeNull();
-    expect(await check(null)).toMatch(/cannot keep a draft on this device/);
+    expect(await check(null)).toMatch(/can't keep them on this device only/);
     reactor.addParent(draft, ORG_DRIVE);
-    expect(await check([org])).toMatch(
-      /added to another drive or document, so/,
-    );
+    expect(await check([org])).toMatch(/added elsewhere in Connect, so/);
     reactor.removeParent(draft, ORG_DRIVE);
     expect(await check([org])).toBeNull();
     // A device draft that is in a drive is not one Billing made.
@@ -1190,9 +1188,9 @@ describe("an open draft stops writing when it is no longer private (M-a, ADR 002
         { driveId: ORG_DRIVE, url: "https://ALICE.example.:443/graphql" },
         mine,
       ]),
-    ).toMatch(/serves your organization's billing drive/);
+    ).toMatch(/serves your organization/);
     reactor.addParent(draft, LEDGER);
-    expect(await check([org, mine])).toMatch(/another drive or document, so/);
+    expect(await check([org, mine])).toMatch(/added elsewhere in Connect, so/);
   });
 
   it("closes the open space when a retired drive or the personal drive gains a remote it must not have", async () => {
@@ -1212,11 +1210,11 @@ describe("an open draft stops writing when it is no longer private (M-a, ADR 002
       });
     expect(problem()).toBeNull();
     reactor.remotes.push({ driveId: old.driveId, url: ORG_URL });
-    expect(problem()).toMatch(/reset earlier/);
+    expect(problem()).toMatch(/drive you reset/);
     reactor.dropRemotes(old.driveId);
     expect(problem()).toBeNull();
     reactor.port.listRemotes = () => null;
-    expect(problem()).toMatch(/cannot keep a draft on this device/);
+    expect(problem()).toMatch(/can't keep them on this device only/);
   });
 });
 
@@ -1254,7 +1252,7 @@ describe("a private document that also sits in another drive (L-a)", () => {
     const view = await load();
     expect(view).toMatchObject({ kind: "refused", recovery: "connect" });
     expect(view.kind === "refused" && view.reason).toMatch(
-      /another drive or document, so/,
+      /added elsewhere in Connect, so/,
     );
   });
 });
@@ -1310,7 +1308,7 @@ describe("a personal Switchboard is never a host of any organization this device
         verified: onOrgA,
         now: new Date(),
       }),
-    ).rejects.toThrow(/serves your organization's billing drive/);
+    ).rejects.toThrow(/serves your organization/);
     expect(reactor.remotes).toEqual([{ driveId: ORG_DRIVE, url: ORG_URL }]);
   });
 
@@ -1334,7 +1332,7 @@ describe("a personal Switchboard is never a host of any organization this device
     const view = await load();
     expect(view).toMatchObject({ kind: "refused", recovery: "settings" });
     expect(view.kind === "refused" && view.reason).toMatch(
-      /serves your organization's billing drive/,
+      /serves your organization/,
     );
     expect(
       await draftWriteProblem({
@@ -1352,7 +1350,7 @@ describe("a personal Switchboard is never a host of any organization this device
         remotes: reactor.port.listRemotes(),
         known: reactor.anchors.organizationHosts(),
       }),
-    ).toMatch(/serves your organization's billing drive/);
+    ).toMatch(/serves your organization/);
   });
 
   it("never remembers one of the account's own private drives as an organization drive", async () => {
@@ -1487,7 +1485,7 @@ describe("a personal Switchboard is never a host of any organization this device
     expect(view).toMatchObject({
       kind: "refused",
       recovery: "none",
-      reason: expect.stringMatching(/keeps nothing for this site/i) as unknown,
+      reason: expect.stringMatching(/keeps no data for this site/i) as unknown,
     });
     expect(view.kind === "refused" && view.reason).not.toMatch(
       /holds private drafts/,
@@ -1846,7 +1844,7 @@ describe("private profile (ADR 0016)", () => {
         values: PROFILE,
         now: LATER,
       }),
-    ).rejects.toThrow(/added to another drive or document, so/);
+    ).rejects.toThrow(/added elsewhere in Connect, so/);
     expect(reactor.writes).toHaveLength(before);
   });
 
@@ -1883,7 +1881,7 @@ describe("private profile (ADR 0016)", () => {
         values: PROFILE,
         now: LATER,
       }),
-    ).rejects.toThrow(/organization's billing drive/);
+    ).rejects.toThrow(/serves your organization/);
     expect(reactor.writes).toHaveLength(before);
   });
 });

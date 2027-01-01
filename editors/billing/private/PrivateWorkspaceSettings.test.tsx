@@ -139,9 +139,8 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
     mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
 
     const text = mounted.container.textContent;
-    expect(text).toContain("only on this device");
-    expect(text).toContain("not moved automatically");
-    expect(text).toContain("ledger");
+    expect(text).toContain("kept nowhere else");
+    expect(text).toContain("keep a .phd copy");
     expect(text).toContain("INV-001");
     expect(text).toContain("INV-002");
     expect(
@@ -270,9 +269,8 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
     mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
 
     const text = mounted.container.textContent;
-    expect(text).toContain("only on this device");
-    expect(text).toContain("not moved automatically");
-    expect(text).toContain("ledger");
+    expect(text).toContain("kept nowhere else");
+    expect(text).toContain("keep a .phd copy");
     expect(
       mounted.container.findOne(
         (el) =>
@@ -304,10 +302,8 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
     mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
 
     const text = mounted.container.textContent;
-    expect(text).toContain(
-      "refuses the host of every organization you opened Billing from on this device",
-    );
-    expect(text).toContain("cannot recognize an organization's host");
+    expect(text).toContain("Never use an organization's host");
+    expect(text).toContain("can't always recognize one");
   });
 
   it("shows the device-only warning alongside leftover device drafts after switching to a personal Switchboard (L3)", async () => {
@@ -348,9 +344,8 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
     const text = mounted.container.textContent;
     expect(text).toContain("INV-DEV");
     expect(text).not.toContain("INV-SB");
-    expect(text).toContain("only on this device");
-    expect(text).toContain("not moved automatically");
-    expect(text).toContain("ledger");
+    expect(text).toContain("kept nowhere else");
+    expect(text).toContain("keep a .phd copy");
     expect(
       mounted.container.findOne(
         (el) =>
@@ -399,7 +394,7 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
     mounted = mountReact(<PrivateWorkspaceSettings model={makeModel(view)} />);
 
     const text = mounted.container.textContent;
-    expect(text).not.toContain("not moved automatically");
+    expect(text).not.toContain("kept nowhere else");
     expect(text).not.toContain("Drafts on this device");
     expect(
       mounted.container.findOne(
@@ -451,9 +446,9 @@ describe("PrivateWorkspaceSettings when private drafts are closed", () => {
     mounted = mountReact(<PrivateWorkspaceSettings model={model} />);
     expect(buttons(mounted)).toEqual(["Reset this device's settings"]);
     const text = mounted.container.textContent;
-    expect(text).toContain("Older drafts stay on this device");
+    expect(text).toContain("your drafts aren't deleted");
     expect(text).not.toMatch(/private drive|drafts drive/i);
-    expect(text).toContain("no longer lists them or their submission links");
+    expect(text).toContain("no longer listed");
     await act(async () => {
       mounted?.container.findOne((el) => el.tagName === "BUTTON")?.click();
       await Promise.resolve();
@@ -482,7 +477,7 @@ describe("PrivateWorkspaceSettings when private drafts are closed", () => {
         ?.hasAttribute("disabled"),
     ).toBe(true);
     expect(mounted.container.textContent).toContain(
-      "Only a change in Connect ends this",
+      "You can't reset while your private drafts could still be copied",
     );
   });
 
@@ -557,13 +552,11 @@ describe("PrivateWorkspaceSettings Reset and copy (ticket 22)", () => {
     expect(mounted.container.textContent).toContain("That did not work.");
   });
 
-  it("says write access is checked on the first draft, and has one privacy callout (B3, D9)", () => {
+  it("has one privacy callout (D9)", () => {
     mounted = mountReact(
       <PrivateWorkspaceSettings model={makeModel(readyView)} />,
     );
-    expect(mounted.container.textContent).toContain(
-      "when you create your first draft there",
-    );
+
     expect(
       mounted.container.findAll(
         (el) =>
@@ -576,7 +569,7 @@ describe("PrivateWorkspaceSettings Reset and copy (ticket 22)", () => {
   it("warns about shared computers on a new device draft (A12)", () => {
     mounted = mountReact(<DeviceOnlyWarning scope="draft" />);
     expect(mounted.container.textContent).toContain(
-      "On a shared computer, anyone using this browser profile",
+      "Anyone using this browser can open it, even after you sign out.",
     );
   });
 });

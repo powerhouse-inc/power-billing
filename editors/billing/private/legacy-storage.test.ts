@@ -254,7 +254,7 @@ describe("migrateLegacyStorage", () => {
     const { reactor, storage, migrate } = setup(initial);
     reactor.port.listRemotes = () => null;
     await expect(migrate()).rejects.toThrow(
-      /cannot keep a draft on this device/,
+      /can't keep them on this device only/,
     );
     expect(Object.fromEntries(storage.items)).toEqual(initial);
   });

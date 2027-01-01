@@ -1327,9 +1327,7 @@ describe("Billing grants app-drive READ only on a drive that holds no documents 
     t.putInDrive();
     const refused = await t.command(OPERATOR, BOOTSTRAP);
     expect(code(refused)).toBe("INVALID_STATE");
-    expect(message(refused)).toMatch(
-      /holds documents.*Move the documents out of this drive/,
-    );
+    expect(message(refused)).toMatch(/holds documents.*Move them out/);
     expect(await t.documents.candidates(DRIVE)).toMatchObject({
       candidates: [],
     });
@@ -1354,7 +1352,7 @@ describe("Billing grants app-drive READ only on a drive that holds no documents 
     const refused = await t.save([...ROLES_APART, newMember]);
     expect(code(refused)).toBe("INVALID_STATE");
     expect(message(refused)).toMatch(
-      /holds documents.*Ask whoever looks after your workspace to move the documents out of this drive/,
+      /holds documents.*Ask whoever looks after your workspace to move them out/,
     );
     expect(ok(await t.workspace(ADMIN)).directory!.revision).toBe(revision);
     expect(t.documents.canHostRead(DRIVE, NEW_MEMBER)).toBe(false);

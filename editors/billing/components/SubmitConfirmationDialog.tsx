@@ -1158,8 +1158,8 @@ function SubmitConfirmationDialogBody({
         <div className="bl-callout" data-tone="blue">
           <Send aria-hidden="true" />
           <div>
-            {organizationName} gets only this invoice and the files you check,
-            not your notes or history. Uploaded files can't be deleted later,
+            When you submit, {organizationName} gets this invoice and the
+            checked files, but not your notes. The files can't be deleted later,
             even if the invoice isn't accepted.
           </div>
         </div>

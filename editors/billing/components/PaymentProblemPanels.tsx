@@ -91,7 +91,7 @@ export function ClosePaymentPanel({
     <section className="bl-panel bl-stack" aria-label="Close payment">
       <h3>Close payment</h3>
       <p className="bl-note">
-        Closing does not prove that {detail.invoiceNo} ({" "}
+        Closing does not prove that {detail.invoiceNo} (
         {formatMoney(detail.total, detail.currency)}) was received. Pay again
         can return it to Accepted later.
       </p>

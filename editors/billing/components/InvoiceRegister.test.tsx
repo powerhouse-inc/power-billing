@@ -336,7 +336,7 @@ describe("InvoiceRegister (Review, Decided by you, Payments Closed, Former membe
     );
 
     const text = mounted.container.textContent;
-    expect(text).toContain("You are a former member of this organization");
+    expect(text).toContain("You are a former member, so");
     expect(text).toContain("Issuer");
     expect(text).toContain("Alice Consulting");
     expect(text).not.toContain("Submitted invoice");
@@ -666,7 +666,7 @@ describe("deleting a private draft from the lists (ticket 41)", () => {
     act(() => findByLabel(mounted, "Delete draft ALI-SENT-1")?.click());
     const text = dialogOf(mounted)?.textContent ?? "";
     expect(text).toContain("removed from your personal drive");
-    expect(text).toContain("Billing cannot delete them there");
+    expect(text).toContain("Billing can't delete them");
     expect(text).toContain(
       "The invoice you submitted from it stays with your organization.",
     );

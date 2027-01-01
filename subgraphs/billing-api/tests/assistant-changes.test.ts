@@ -226,7 +226,7 @@ describe("what a bot may propose to change in Billing", () => {
     const alice = bot(t, ALICE);
     const plan = await alice.plan("reportPaymentProblem", problem);
     const { text } = await alice.run("reportPaymentProblem", plan.todo);
-    expect(text).toMatch(/payment operator has to settle it.* no message/);
+    expect(text).toMatch(/no message, so tell a payment operator/);
     const after = await statusOf(t, id);
     expect(after.status).toBe("PAYMENTISSUE");
     expect(after.payments).toMatchObject([{ issue: problem.text }]);

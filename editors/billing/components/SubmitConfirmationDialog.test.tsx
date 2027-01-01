@@ -271,10 +271,8 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
 
     // Dialog stays open in waiting/retrying state
     expect(onConfirm).toHaveBeenCalledTimes(1);
-    expect(mounted.container.textContent).toContain(
-      "Finishing file verification",
-    );
-    expect(mounted.container.textContent).toContain("no duplicate invoice");
+    expect(mounted.container.textContent).toContain("Checking your files");
+    expect(mounted.container.textContent).toContain("no second invoice");
 
     // Advance timer for automatic retry
     await act(async () => {
@@ -388,11 +386,8 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
     );
 
     const text = mounted.container.textContent;
-    expect(text).toContain("only when you select Submit for payment");
-    expect(text).toContain(
-      "If Powerhouse refuses the submission, files already uploaded stay stored with Powerhouse",
-    );
-    expect(text).toContain("Billing cannot delete them");
+    expect(text).toContain("When you submit, Powerhouse gets this invoice");
+    expect(text).toContain("The files can't be deleted later");
 
     const fileInput = mounted.container.findOne(
       (el) =>

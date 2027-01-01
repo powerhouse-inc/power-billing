@@ -235,7 +235,7 @@ export function DraftPageShell({
             <span>
               You submitted this draft on{" "}
               {formatDisplayDate(linkedSubmission.submittedAt)}. Changes here
-              don't change the published invoice.
+              don't reach the published invoice.
             </span>
             <Button
               kind="quiet"

@@ -429,9 +429,7 @@ describe("private space on a real reactor", () => {
       expect(await load()).toMatchObject({
         kind: "refused",
         recovery: "connect",
-        reason: expect.stringMatching(
-          /added to another drive or document/,
-        ) as unknown,
+        reason: expect.stringMatching(/added elsewhere in Connect/) as unknown,
       });
       expect(await kept.read([id])).toEqual([]);
       await (
@@ -451,7 +449,7 @@ describe("private space on a real reactor", () => {
       await local().client.write.addRelationship(other, id, "child")
     ).readable;
     await expect(port.executeInvoice(id, edit, personal)).rejects.toThrow(
-      /linked to a drive or another place/,
+      /linked to a place we can't see/,
     );
   }, 15_000);
 
@@ -551,7 +549,7 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
       expect(view.kind === "refused" && view.reason).not.toContain(driveId);
       await expect(
         reg.recordDraft(account, "should-not-record"),
-      ).rejects.toThrow(/Do not delete the file or drive/);
+      ).rejects.toThrow(/Don't delete it/);
       expect(await kept.read([indexId])).toEqual([]);
     } finally {
       await port.removeRemote({ driveId, graphqlEndpoint: ORG_URL });
@@ -617,7 +615,7 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
     hidden = driveHandle.documentId;
     expect(await customPort.listParents(indexId)).toEqual([]);
     await expect(reg.recordDraft(account, "blocked")).rejects.toThrow(
-      /linked to a drive or another place/,
+      /linked to a place we can't see/,
     );
     expect(
       (await customPort.readPrivateIndex(indexId))?.state.draftIds ?? [],
@@ -656,7 +654,7 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
         known: { driveIds: [], origins: [] },
         what: "Draft",
       });
-      expect(problem).toMatch(/looks connected to another place/);
+      expect(problem).toMatch(/seems linked to another place/);
     } finally {
       stop();
       await port.removeRemote({ driveId, graphqlEndpoint: ORG_URL });
@@ -710,19 +708,17 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
         organizationDriveId,
         values: { name: "Alice overwrite attempt" },
       }),
-    ).rejects.toThrow(/not created by this account/);
+    ).rejects.toThrow(/this account didn't create/);
     expect((await port.readProfiles([bobProfileId]))[0]?.state.name).toBe(
       "Bob only",
     );
   }, 15_000);
 
-  it("warns against deleting the file or drive in Connect so users do not lose data (M8)", () => {
+  it("warns against deleting the draft in Connect so users do not lose data (M8)", () => {
     const reason = documentInDriveReason("Your private draft");
     expect(reason).not.toContain("Remove it from there in Connect");
-    expect(reason).toMatch(/Do not delete the file or drive in Connect/i);
-    expect(reason).toMatch(/disconnect/i);
-    expect(reason).toMatch(/backup/i);
-    expect(reason).toMatch(/remove only the link/i);
+    expect(reason).toContain("Don't delete it there");
+    expect(reason).toMatch(/remove the link/);
   });
 });
 

@@ -359,7 +359,7 @@ export function SubmissionDetailView({
           <Archive aria-hidden="true" />
           <div>
             <strong>
-              Payment closed{closureLabel ? ` (${closureLabel})` : ""},{" "}
+              Payment closed{closureLabel ? ` (${closureLabel})` : ""},
             </strong>{" "}
             which does not prove receipt.
             {hasProblem("payAgain")

@@ -216,9 +216,7 @@ describe("installEditorNetworkGuard", () => {
     const releaseHistory = holdDraftHistory();
     await expect(
       target.fetch(`https://api.ensdata.net/${address}`),
-    ).rejects.toThrow(
-      'Billing stopped the history view from looking up a signer at "https://api.ensdata.net',
-    );
+    ).rejects.toThrow(`We didn't ask "https://api.ensdata.net`);
     await target.fetch("https://alice.example/graphql");
     expect(sent).toEqual([
       `https://api.ensdata.net/${address}`,
@@ -250,9 +248,7 @@ describe("installEditorNetworkGuard", () => {
       "https://www.renown.id/api/profile",
       "https://renown.example/base/api/profile/",
     ]) {
-      await expect(ask(url)).rejects.toThrow(
-        `Billing stopped the history view from looking up a signer at "${url}"`,
-      );
+      await expect(ask(url)).rejects.toThrow(`We didn't ask "${url}"`);
     }
     // Signing in goes on: only the profile is refused.
     await ask("https://www.renown.id/api/auth/credential");

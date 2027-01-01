@@ -354,7 +354,7 @@ describe("EvidenceSection (submission detail download & preview)", () => {
       expect(btn.disabled).toBe(true);
     }
     expect(mounted.container.textContent).toContain(
-      "not available until this submission is linked",
+      "once this invoice is published",
     );
   });
 });
