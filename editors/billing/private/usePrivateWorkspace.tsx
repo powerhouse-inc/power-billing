@@ -20,7 +20,6 @@ import {
 import type { ReactNode } from "react";
 import {
   createConnectStoragePort,
-  INVOICE_DOCUMENT_TYPE,
   resolveLocalReactor,
 } from "./connect-port.js";
 import { browserDeviceAnchors } from "./device-anchor.js";
@@ -48,6 +47,7 @@ import { PrivateWorkspaceSettings } from "./PrivateWorkspaceSettings.js";
 import type { SettingsModel } from "./PrivateWorkspaceSettings.js";
 import { PRIVATE_INDEX_DOCUMENT_TYPE } from "./private-index-model.js";
 import { PROFILE_DOCUMENT_TYPE } from "./contributor-profile-model.js";
+import { INVOICE_DOCUMENT_TYPE } from "./invoice-document-type.js";
 import type { ContributorProfileState } from "./contributor-profile-model.js";
 import type { ContributorProfileValues } from "../../../billing/contributorProfile.js";
 import { concernsPrivateSpace, debounce } from "./refresh-filter.js";

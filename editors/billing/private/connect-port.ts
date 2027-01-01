@@ -49,10 +49,9 @@ import type {
   ContributorProfileAction,
   ContributorProfileEntry,
 } from "./contributor-profile-model.js";
+import { INVOICE_DOCUMENT_TYPE } from "./invoice-document-type.js";
 import { PrivateSpaceRefusal } from "./registry.js";
 import type { PrivateStoragePort } from "./workspace.js";
-
-export const INVOICE_DOCUMENT_TYPE = "powerhouse/invoice";
 
 export type ConnectClient = NonNullable<
   ReturnType<typeof getFullReactorClient>

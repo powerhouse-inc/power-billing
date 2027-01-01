@@ -6,6 +6,8 @@
  * the browser.
  */
 import { z } from "zod";
+import { PROFILE_DOCUMENT_TYPE } from "./contributor-profile-model.js";
+import { INVOICE_DOCUMENT_TYPE } from "./invoice-document-type.js";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -147,11 +149,12 @@ export async function discoverPersonalDrive(
   const info = parsed.data;
   const problem = driveInfoProblem({ input, info });
   if (problem) return fail(problem);
-  if (await isReadOnly(info, { fetchFn: input.fetchFn, token })) {
-    return fail(
-      `You can open this drive but not change it. Ask whoever runs "${drive.origin}" to let you.`,
-    );
-  }
+  const unfit = await whyUnfit(info, {
+    host: drive.origin,
+    fetchFn: input.fetchFn,
+    token,
+  });
+  if (unfit) return fail(unfit);
   return {
     ok: true,
     value: {
@@ -165,14 +168,19 @@ export async function discoverPersonalDrive(
 }
 
 /**
- * Whether the host says this account may not add drafts to the drive. Without
- * this, Connect calls the drive up to date while the host takes none of them.
- * A host that doesn't answer the question is taken at its word later.
+ * Why the host would take none of the drafts, or null. Without this, Connect
+ * calls the drive up to date while the drafts stay on the device. A host that
+ * doesn't answer the question counts as fit.
  */
-async function isReadOnly(
+async function whyUnfit(
   info: z.infer<typeof DriveInfoSchema>,
-  { fetchFn, token }: { fetchFn: typeof fetch; token: string | undefined },
-): Promise<boolean> {
+  {
+    host,
+    fetchFn,
+    token,
+  }: { host: string; fetchFn: typeof fetch; token: string | undefined },
+): Promise<string | null> {
+  let answer: unknown;
   try {
     // The drive's own endpoint only syncs; questions go to the one above it.
     const response = await fetchFn(
@@ -187,23 +195,57 @@ async function isReadOnly(
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
-          query:
-            'query ($drive: String!) { canExecuteOperation(documentIdOrSlug: $drive, operationType: "ADD_FILE") }',
+          query: FITNESS_QUERY,
           variables: { drive: info.id },
         }),
       },
     );
-    const answer = MayWriteSchema.safeParse(await readJson(response));
-    return answer.success && !answer.data.data.canExecuteOperation;
+    answer = await readJson(response);
   } catch (error) {
-    console.error("Couldn't ask whether the drive can be changed:", error);
-    return false;
+    console.error("Couldn't ask whether the drive takes drafts:", error);
+    return null;
   }
+  const parsed = FitnessSchema.safeParse(answer);
+  if (!parsed.success) return null;
+  const { mayWrite, invoice, billing } = parsed.data.data;
+  if (!mayWrite) {
+    return `You can open this drive but not change it. Ask whoever runs "${host}" to let you.`;
+  }
+  const missing = [
+    lacks(invoice, INVOICE_DOCUMENT_TYPE) && "Invoice",
+    lacks(billing, PROFILE_DOCUMENT_TYPE) && "Billing",
+  ].filter((name) => name !== false);
+  if (missing.length === 0) return null;
+  return `This drive can't keep invoices yet. Install ${missing.join(" and ")} on "${host}", then try again.`;
 }
 
-const MayWriteSchema = z.object({
-  data: z.object({ canExecuteOperation: z.boolean() }),
+const FITNESS_QUERY = `query ($drive: String!) {
+  mayWrite: canExecuteOperation(documentIdOrSlug: $drive, operationType: "ADD_FILE")
+  invoice: documentModels(namespace: "powerhouse") { hasNextPage items { id } }
+  billing: documentModels(namespace: "billing") { hasNextPage items { id } }
+}`;
+
+const DocumentTypesSchema = z.object({
+  hasNextPage: z.boolean(),
+  items: z.array(z.object({ id: z.string() })),
 });
+
+const FitnessSchema = z.object({
+  data: z.object({
+    mayWrite: z.boolean(),
+    invoice: DocumentTypesSchema,
+    billing: DocumentTypesSchema,
+  }),
+});
+
+function lacks(
+  types: z.infer<typeof DocumentTypesSchema>,
+  documentType: string,
+): boolean {
+  return (
+    !types.hasNextPage && !types.items.some((type) => type.id === documentType)
+  );
+}
 
 function driveInfoProblem({
   input,

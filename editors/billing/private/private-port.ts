@@ -16,7 +16,7 @@
 import { utils as invoiceUtils } from "@powerhousedao/invoice/document-models/invoice";
 import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
 import type { Action, PHDocument } from "document-model";
-import { INVOICE_DOCUMENT_TYPE } from "./connect-port.js";
+import { INVOICE_DOCUMENT_TYPE } from "./invoice-document-type.js";
 import type { ConnectPort } from "./connect-port.js";
 import {
   ContributorProfile,

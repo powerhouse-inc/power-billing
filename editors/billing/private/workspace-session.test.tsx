@@ -32,7 +32,6 @@ vi.mock("./PrivateWorkspaceSettings.js", () => ({
 
 vi.mock("./connect-port.js", () => ({
   createConnectStoragePort: () => ({}),
-  INVOICE_DOCUMENT_TYPE: "powerhouse/invoice",
   resolveLocalReactor: () => ({
     kind: "local",
     sync,

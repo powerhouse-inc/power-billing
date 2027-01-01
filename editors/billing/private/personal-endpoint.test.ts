@@ -135,15 +135,44 @@ describe("discoverPersonalDrive", () => {
       });
   });
 
+  const types = (...ids: string[]) => ({
+    hasNextPage: false,
+    items: ids.map((id) => ({ id })),
+  });
+  const fit = {
+    mayWrite: true,
+    invoice: types("powerhouse/document-drive", "powerhouse/invoice"),
+    billing: types("billing/contributor-profile"),
+  };
+
   it.each([
-    ["refuses a drive one may only read", false, false],
-    ["takes a drive one may change", true, true],
-  ])("%s", async (_case, mayWrite, isOk) => {
+    ["takes a drive that takes drafts", fit, null],
+    [
+      "refuses a drive one may only read",
+      { ...fit, mayWrite: false },
+      /not change it/,
+    ],
+    [
+      "refuses a host without the Invoice app",
+      { ...fit, invoice: types("powerhouse/document-drive") },
+      /Install Invoice on/,
+    ],
+    [
+      "refuses a host without either app",
+      { ...fit, invoice: types(), billing: types() },
+      /Install Invoice and Billing on/,
+    ],
+    [
+      "takes a host whose list of apps goes on",
+      { ...fit, invoice: { hasNextPage: true, items: [] } },
+      null,
+    ],
+  ])("%s", async (_case, data, problem) => {
     const net = recorder(() =>
       Response.json({
         ...driveInfo,
         graphqlEndpoint: "https://alice.example/graphql/r",
-        data: { canExecuteOperation: mayWrite },
+        data,
       }),
     );
     const result = await discoverPersonalDrive({
@@ -154,8 +183,10 @@ describe("discoverPersonalDrive", () => {
       fetchFn: net.fetchFn,
       tokenProvider: net.tokenProvider,
     });
-    expect(result.ok).toBe(isOk);
     expect(net.calls[1].url).toBe("https://alice.example/graphql");
+    if (problem === null) expect(result.ok).toBe(true);
+    else expect(result).toMatchObject({ ok: false });
+    if (problem && !result.ok) expect(result.error).toMatch(problem);
   });
 
   it.each([
