@@ -153,7 +153,7 @@ describe("billing API: fail-closed policy, signer and index checks", () => {
       expect(message).not.toContain("catching up");
       expect(message).toContain("a safety check failed");
       expect(message).not.toContain("the ledger drive no longer exists");
-      expect(message).toContain("will not fix itself");
+      expect(message).toContain("won't fix itself");
     }
     expect(String(unexpected[0])).toContain("WORKSPACE_UNSAFE");
   });

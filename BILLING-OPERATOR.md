@@ -610,7 +610,7 @@ Drift flags, recently checked marks, repair backoffs, one-time operator error re
 
 ### Resolve a held decision (`HELD_DECISION`)
 
-When a `failed` decision's invoice job may still apply, the submission stays held. Only `failed.actor` can retry the same decision; other members get `UNAVAILABLE` (`"Another member's decision may still be applied, so nobody else can decide yet. If this stays, ask whoever looks after your workspace."`). Switchboard logs once per transition per process:
+When a `failed` decision's invoice job may still apply, the submission stays held. Only `failed.actor` can retry the same decision; other members get `UNAVAILABLE` (`"Another member's earlier decision may still be applied, so nobody else can decide yet. If this stays, ask whoever looks after your workspace."`). Switchboard logs once per transition per process:
 
 ```text
 [billing-api] Error: HELD_DECISION: submission <id> is held by failed decision <transitionId> (<ACTION> by <actor>, <n> min ago): its invoice job may still apply, so other members cannot decide on it. Billing clears it once the job is shown refused, failed or lost; otherwise see the runbook.
@@ -648,7 +648,7 @@ This means one of these things happened:
 - The published invoice drifted while an unsettled `failed` decision is still held on the submission record, so `SYNC_STATUS` refuses while `failed` is set.
 - The published invoice reached the held decision's status while the decision's own jobs are refused or lost (none of its `invoiceActionIds` shows applied). Reconcile does not settle it as that decision and `SYNC_STATUS` refuses.
 
-**What members see.** While a `failed` decision is held on a submission, `can` and `problemActions` offer nothing to any member other than `failed.actor`, who can only retry that same decision. Any other member who sends a command gets `UNAVAILABLE`: `"Another member's decision may still be applied, so nobody else can decide yet. If this stays, ask whoever looks after your workspace."` A command also gets `UNAVAILABLE`: `"A change to this invoice is not confirmed yet. Try again shortly."` when the invoice reached a held decision's status but its operation is not readable yet. Members resolve a held decision by waiting, having the original actor retry the same decision, or letting Billing clear it once its jobs are refused, FAILED, or lost in a restart (see [Resolve a held decision](#resolve-a-held-decision-held_decision)). Once reconcile refuses drift and logs `needs an operator`, commands on that submission answer `UNAVAILABLE`: `"This invoice needs repair before it can change. Ask whoever looks after your workspace."`
+**What members see.** While a `failed` decision is held on a submission, `can` and `problemActions` offer nothing to any member other than `failed.actor`, who can only retry that same decision. Any other member who sends a command gets `UNAVAILABLE`: `"Another member's earlier decision may still be applied, so nobody else can decide yet. If this stays, ask whoever looks after your workspace."` A command also gets `UNAVAILABLE`: `"A change to this invoice is not confirmed yet. Try again shortly."` when the invoice reached a held decision's status but its operation is not readable yet. Members resolve a held decision by waiting, having the original actor retry the same decision, or letting Billing clear it once its jobs are refused, FAILED, or lost in a restart (see [Resolve a held decision](#resolve-a-held-decision-held_decision)). Once reconcile refuses drift and logs `needs an operator`, commands on that submission answer `UNAVAILABLE`: `"This invoice needs repair before it can change. Ask whoever looks after your workspace."`
 
 To recover a stuck submission as a host operator listed in `ADMINS`:
 
@@ -708,7 +708,7 @@ To recover a stuck submission as a host operator listed in `ADMINS`:
 
 ### Workspace failed its safety check (`WORKSPACE_UNSAFE`)
 
-`billing-api` refuses an organization when the binding needs verification or the bound document fails its safety checks. Members see `UNAVAILABLE` ("Billing stopped because a safety check failed. Ask whoever looks after your workspace."), nobody can bootstrap the drive again, and Switchboard logs:
+`billing-api` refuses an organization when the binding needs verification or the bound document fails its safety checks. Members see `UNAVAILABLE` ("Billing stopped because a safety check failed. This won't fix itself: ask whoever looks after your workspace."), nobody can bootstrap the drive again, and Switchboard logs:
 
 ```text
 WORKSPACE_UNSAFE: workspace <workspaceId> of drive <appDriveId>: <detail>.

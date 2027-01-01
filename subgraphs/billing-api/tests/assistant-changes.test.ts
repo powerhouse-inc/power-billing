@@ -121,7 +121,7 @@ describe("what a bot may propose to change in Billing", () => {
 
     const { text } = await rex.run("returnInvoice", plan.todo);
     expect(text).toMatch(
-      /^Invoice A-1 was returned for correction\..* sends no message/,
+      /^Invoice A-1 was returned for correction\..* no message/,
     );
     const { rejection, history } = await statusOf(t, id);
     expect(rejection).toMatchObject({ reason: REASON.text, final: false });

@@ -506,7 +506,7 @@ const isIndexNotReady = (error: unknown) =>
  * failed (WORKSPACE_UNSAFE); BILLING-OPERATOR.md says what to do.
  */
 const WORKSPACE_UNSAFE =
-  "Billing stopped because a safety check failed. Ask whoever looks after your workspace.";
+  "Billing stopped because a safety check failed. This won't fix itself: ask whoever looks after your workspace.";
 
 /** What the sweep found due and repaired in one workspace (ADR 0018). */
 export type WorkspaceRepairs = {
@@ -2343,7 +2343,7 @@ export function createBillingApi(
     if (held && (held.action !== action || held.actor !== caller.address)) {
       fail(
         "UNAVAILABLE",
-        "Another member's decision may still be applied, so nobody else can decide yet. If this stays, ask whoever looks after your workspace.",
+        "Another member's earlier decision may still be applied, so nobody else can decide yet. If this stays, ask whoever looks after your workspace.",
       );
     }
 

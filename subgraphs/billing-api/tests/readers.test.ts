@@ -333,7 +333,7 @@ describe("directory changes and decisions revoke before they write, and never an
     const revision = ok(await t.workspace(ADMIN)).directory!.revision;
     const out = await t.save(withRoles(BOB, ["contributor", "reviewer"]));
     expect(code(out)).toBe("UNAVAILABLE");
-    expect(message(out)).toContain("was saved");
+    expect(message(out)).toContain("is saved");
     t.documents.afterPermissionRead = undefined;
     expect(ok(await t.workspace(ADMIN)).directory!.revision).toBe(revision + 1);
   });

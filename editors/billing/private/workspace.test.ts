@@ -287,12 +287,12 @@ describe("loadPrivateWorkspace", () => {
       recovery: "connect",
     });
     expect(view.kind === "refused" && view.reason).toMatch(
-      /is now connected to your organization's host \("https:\/\/org\.example"\)/,
+      /may have reached your organization \("https:\/\/org\.example"\)/,
     );
     expect(reactor.drives.has(old.driveId)).toBe(true);
     const writes = reactor.writes.length;
     await expect(registry.ensureIndex(account)).rejects.toThrow(
-      /organization's host/,
+      /may have reached your organization/,
     );
     expect(reactor.writes).toHaveLength(writes);
   });
@@ -1012,11 +1012,11 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
     const refused = await load();
     expect(refused).toMatchObject({ kind: "refused", recovery: "connect" });
     expect(refused.kind === "refused" && refused.reason).toMatch(
-      /organization's host \("https:\/\/org\.example"\)/,
+      /your organization \("https:\/\/org\.example"\)/,
     );
     expect(refused.kind === "refused" && refused.reason).not.toMatch(/reset/i);
     await expect(resetPrivateSpace({ account, registry })).rejects.toThrow(
-      /organization's host/,
+      /may have reached your organization/,
     );
     expect(reactor.anchors.list(account)).toHaveLength(1);
     expect((await load()).kind).toBe("refused");
@@ -1071,7 +1071,7 @@ describe("re-review proofs (ticket 10, fix pass 2), as regression tests", () => 
     reactor.addParent(indexId, LEDGER);
     expect((await load()).kind).toBe("refused");
     const invoices = reactor.invoices.size;
-    await expect(first.create()).rejects.toThrow(/another drive/);
+    await expect(first.create()).rejects.toThrow(/elsewhere in Connect/);
     expect(reactor.invoices.size).toBe(invoices);
   });
 
@@ -1227,7 +1227,7 @@ describe("a private document that also sits in another drive (L-a)", () => {
     const view = await load();
     expect(view).toMatchObject({ kind: "refused", recovery: "connect" });
     expect(view.kind === "refused" && view.reason).toMatch(
-      /private-draft settings has been added to another drive or document, so/,
+      /list of drafts on this device was added elsewhere in Connect, so/,
     );
     await expect(
       registry.recordSubmissions(account, [
@@ -1240,7 +1240,7 @@ describe("a private document that also sits in another drive (L-a)", () => {
           revision: 1,
         },
       ]),
-    ).rejects.toThrow(/another drive/);
+    ).rejects.toThrow(/elsewhere in Connect/);
   });
 
   it("refuses the space when a private draft also sits in another drive", async () => {

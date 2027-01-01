@@ -258,7 +258,7 @@ describe("AccessView and SettingsView (07i policies & directory history)", () =>
     const alert = mounted.container.findOne(
       (el) => el.getAttribute("role") === "alert",
     );
-    expect(alert?.textContent).toContain("reloaded");
+    expect(alert?.textContent).toContain("Check the newest ones");
   });
 
   it("hides Policies and Changes tabs when workspace.can omits setPolicies and directoryHistory", () => {

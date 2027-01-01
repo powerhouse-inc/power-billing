@@ -250,7 +250,7 @@ describe("deleting a device-only draft (ticket 41)", () => {
     s.keep(HASH_A);
     s.reactor.drives.set("ledger", {});
     s.reactor.addParent(draft, "ledger");
-    await expect(s.remove(draft)).rejects.toThrow(/another drive/);
+    await expect(s.remove(draft)).rejects.toThrow(/elsewhere in Connect/);
     expect(s.reactor.invoices.has(draft)).toBe(true);
     expect(s.files.has(HASH_A)).toBe(true);
     expect(s.reactor.indexState(indexId).draftIds).toEqual([draft]);

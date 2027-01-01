@@ -35,7 +35,29 @@ const VALUE = "▯";
 /** Styles, drawings and queries */
 const CODE = /[{}<]|^SELECT /;
 
-type Node = { type: string; start: number; end: number; [key: string]: any };
+/** What is read here of the parts of a file; each kind has some of it */
+type Node = {
+  type: string;
+  start: number;
+  end: number;
+  operator: string;
+  value: unknown;
+  name: { name?: unknown };
+  left: Node;
+  right: Node;
+  consequent: Node;
+  alternate: Node;
+  expression: Node;
+  expressions: Node[];
+  quasis: { value: { cooked?: string } }[];
+  declaration: Node | null;
+  callee: Node;
+  children: Node[];
+  openingElement: {
+    name: { name?: unknown };
+    attributes: { name?: { name?: unknown } }[];
+  };
+};
 
 /** The text that an expression gives, or null if it gives none */
 function textOf(node: Node | null | undefined): string | null {
@@ -43,11 +65,11 @@ function textOf(node: Node | null | undefined): string | null {
     case "Literal":
       return typeof node.value === "string" ? node.value : null;
     case "TemplateLiteral":
-      return (node.quasis as Node[])
+      return node.quasis
         .map(
           (part, at) =>
             (part.value.cooked ?? "") +
-            (at in node.expressions
+            (at < node.expressions.length
               ? (textOf(node.expressions[at]) ?? VALUE)
               : ""),
         )
@@ -71,16 +93,12 @@ function textOf(node: Node | null | undefined): string | null {
   }
 }
 
-const isNothing = (node: Node) =>
-  (node.type === "Literal" && typeof node.value !== "string") ||
-  (node.type === "Identifier" && node.name === "undefined");
-
 /** The paragraphs among an element's children; "\n" stands between two */
 function paragraphOf(children: Node[]): string {
   return children
     .map((child) => {
       if (child.type === "JSXText")
-        return (child.value as string).replace(/\s*\n\s*/g, " ");
+        return String(child.value).replace(/\s*\n\s*/g, " ");
       if (child.type === "JSXExpressionContainer")
         return paragraphOf([child.expression]);
       if (child.type === "ParenthesizedExpression")
@@ -92,15 +110,16 @@ function paragraphOf(children: Node[]): string {
         const no = paragraphOf([child.alternate]);
         return yes.length > no.length ? yes : no;
       }
-      if (child.type === "JSXEmptyExpression" || isNothing(child)) return "";
+      if (child.type === "JSXEmptyExpression" || child.value === null)
+        return "";
       if (child.type !== "JSXElement") return textOf(child) ?? VALUE;
       const { name, attributes } = child.openingElement;
       if (name.name === "code") return VALUE;
       // A hint or an error under a field is a text of its own
-      const apart = (attributes as Node[]).some((attribute) =>
-        /^(id|role)$/.test(attribute.name?.name),
+      const apart = attributes.some((attribute) =>
+        /^(id|role)$/.test(String(attribute.name?.name)),
       );
-      return INLINE.test(name.name) && !apart
+      return INLINE.test(String(name.name)) && !apart
         ? paragraphOf(child.children)
         : "\n";
     })

@@ -592,7 +592,7 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
         (el) => el.tagName === "INPUT" && el.type === "checkbox",
       ),
     ).toHaveLength(0);
-    expect(mounted.container.textContent).toContain("edit the draft");
+    expect(mounted.container.textContent).toContain("change the draft");
     expect(mounted.container.textContent).toContain("Invoice.pdf");
 
     await act(async () => {
@@ -652,7 +652,7 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
     mounted = mountReact(renderDialog(remembered));
 
     expect(fileInputs(mounted)).toHaveLength(0);
-    expect(mounted.container.textContent).toContain("edit the draft");
+    expect(mounted.container.textContent).toContain("change the draft");
     expect(mounted.container.textContent).toContain("First.pdf");
 
     await act(async () => {
@@ -778,9 +778,8 @@ describe("SubmitConfirmationDialog (evidence upload + EVIDENCE_PENDING retry)", 
       "Reduce hours from 10 to 8",
     );
     expect(mounted.container.textContent).toContain("Change note");
-    // D14: the file disclosure names the button the contributor will press.
     expect(mounted.container.textContent).toContain(
-      "only when you select Resubmit correction",
+      "When you submit, Powerhouse gets this invoice",
     );
     expect(mounted.container.textContent).not.toContain("Submit for payment");
 

@@ -169,7 +169,7 @@ describe("installEditorNetworkGuard", () => {
         });
       await chat("read draft-xyz");
       await expect(chat("mutation draft-xyz")).rejects.toThrow(
-        "Billing stopped",
+        "so we stopped it",
       );
       expect(sent).toEqual([url]);
     } finally {
@@ -193,7 +193,7 @@ describe("installEditorNetworkGuard", () => {
 
     // Another app rerouted the editor's dispatch to a Switchboard.
     await expect(post(write, "draft-xyz")).rejects.toThrow(
-      'Billing stopped a private draft from being sent to "https://org-switchboard.example/graphql/r"',
+      'Another app would have sent this draft to "https://org-switchboard.example/graphql/r"',
     );
     await post(read, "draft-xyz"); // the id only: how that app learns the draft is not the server's
     await post(write, "another-document");
