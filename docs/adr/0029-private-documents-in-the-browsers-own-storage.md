@@ -17,6 +17,7 @@ The device-only documents live in a database of Billing's own in this browser (I
 - **Every change reads, changes and writes its row in one transaction** (`kept-documents.ts`). The browser runs these one after another for all tabs, so two tabs that change one draft both keep their change. A tab tells the others what changed (`BroadcastChannel`), and an open draft shows it.
 - **They stay Powerhouse documents.** The document model's own reducer applies each action, and undo and redo write what Powerhouse would write for that document. So the history of changes, the `.phd` file and submitting work as before. An action the model refuses is left out of the history and reported, where the reactor stored it with its error.
 - **One port for both places** (`private-port.ts`). The registry, the workspace and the checks of ADR 0021 don't know where a document is kept. No drive can hold a document that is only in this storage and no sync can carry it, so for those the questions about parents and sync are answered without Connect.
+- **The invoice form finds the draft without Connect.** The form brings Connect's document bar, whose hidden buttons look the open document up in Connect's store. Inside the form that store answers with the draft kept here (`KeptDraftStore.tsx`).
 - **A change that can't be saved says so** above the draft, for example when the disk is full. The last saved state stays.
 - **The browser is asked not to clear this storage** when the disk is full. It may refuse.
 

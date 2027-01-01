@@ -55,6 +55,7 @@ import { useDraftAccess } from "./draft-index.js";
 import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
 import { createGuardedDraftQueue, holdDeviceDraft } from "./guards.js";
 import { useKeptDraft } from "./kept-draft.js";
+import { KeptDraftStore } from "./KeptDraftStore.js";
 import { undoRedoOf } from "./kept-documents.js";
 import type { DraftAccess } from "./draft-index.js";
 import type { DraftLocation } from "./workspace.js";
@@ -306,7 +307,13 @@ function GuardedDraft({
           />
         ) : (
           <>
-            <InvoiceEditor document={document} dispatch={guarded} />
+            {location === "device" ? (
+              <KeptDraftStore key={id} document={document}>
+                <InvoiceEditor document={document} dispatch={guarded} />
+              </KeptDraftStore>
+            ) : (
+              <InvoiceEditor document={document} dispatch={guarded} />
+            )}
             <DraftFiles
               draftId={id}
               state={state}
