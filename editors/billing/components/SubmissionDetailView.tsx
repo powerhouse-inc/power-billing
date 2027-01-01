@@ -359,9 +359,9 @@ export function SubmissionDetailView({
           <Archive aria-hidden="true" />
           <div>
             <strong>
-              Payment closed{closureLabel ? ` (${closureLabel})` : ""}.
+              Payment closed{closureLabel ? ` (${closureLabel})` : ""},{" "}
             </strong>{" "}
-            Closing does not prove receipt.
+            which does not prove receipt.
             {hasProblem("payAgain")
               ? " Use Pay again to return this invoice to Accepted."
               : " A payment operator can use Pay again to return it to Accepted."}
@@ -373,8 +373,8 @@ export function SubmissionDetailView({
         <div className="bl-callout" data-tone="slate">
           <div className="bl-between bl-flex-1">
             <span>
-              Replaced by a newer correction. This version stays read-only as
-              evidence, and only the newest version can be paid.
+              Replaced by a newer correction. Only the newest version can be
+              paid.
             </span>
             {onOpenSubmission ? (
               <Button
@@ -391,16 +391,15 @@ export function SubmissionDetailView({
       {permissions.selfActionBlocked ? (
         <div className="bl-callout" data-tone="amber">
           <LockKeyhole aria-hidden="true" />
-          You submitted this invoice. Another reviewer or payment operator must
-          accept, schedule, record, or resolve payment for it.
+          You submitted this invoice, so someone else has to review and pay it.
         </div>
       ) : null}
 
       {separationBlocked ? (
         <div className="bl-callout" data-tone="amber">
           <LockKeyhole aria-hidden="true" />
-          Payment must be made by someone other than the approver. You accepted
-          this invoice, so another payment operator has to do this.
+          You accepted this invoice, so another payment operator has to handle
+          its payment.
         </div>
       ) : null}
 
@@ -621,8 +620,7 @@ export function SubmissionDetailView({
               onChange={(e) => setRejectFinal(e.target.checked)}
             />
             <span>
-              Reject for good (closes invoice number permanently; cannot be
-              submitted again)
+              Reject for good: this invoice number can never be submitted again
             </span>
           </label>
           {error ? (
@@ -692,10 +690,9 @@ export function SubmissionDetailView({
         >
           <h3>Schedule external payment</h3>
           <p className="bl-note">
-            Record an externally arranged payment for{" "}
-            {formatMoney(detail.total, detail.currency)} to{" "}
-            {detail.contributor.name}. Billing does not initiate bank transfers
-            or on-chain transactions.
+            Record a payment of {formatMoney(detail.total, detail.currency)} to{" "}
+            {detail.contributor.name} that you arranged elsewhere. Billing moves
+            no money.
           </p>
           <PaymentConfirmationSummary detail={detail} checkEligibility />
           <label>
@@ -768,9 +765,10 @@ export function SubmissionDetailView({
         >
           <h3>Record external transfer reference</h3>
           <p className="bl-note">
-            Record the verified external transaction hash or wire reference for
-            payment <span className="bl-mono">{latestPayment.id}</span>. The
-            owner will then confirm receipt or report a problem.
+            Check the transfer for payment{" "}
+            <span className="bl-mono">{latestPayment.id}</span>, then enter its
+            reference. The contributor then confirms receipt or reports a
+            problem.
           </p>
           <PaymentConfirmationSummary detail={detail} />
           <label>
@@ -830,7 +828,7 @@ export function SubmissionDetailView({
           <h3>Report a problem</h3>
           <p className="bl-note">
             {isOwner
-              ? "Tell finance if the amount received did not match the invoice total or the transfer did not arrive."
+              ? "Tell finance if the transfer did not arrive or the amount was wrong."
               : "Flag a payment problem so finance can pay again or close the payment."}
           </p>
           <label>
@@ -894,9 +892,8 @@ export function SubmissionDetailView({
         <section className="bl-panel bl-stack" aria-label="Confirm receipt">
           <h3>Confirm receipt</h3>
           <p className="bl-note">
-            Verify that the exact invoice total arrived in your account before
-            confirming. If you received a different amount, use Report a problem
-            instead.
+            Confirm only once the exact invoice total has arrived in your
+            account; otherwise use Report a problem.
             {latestPayment.txnRef ? (
               <>
                 {" "}

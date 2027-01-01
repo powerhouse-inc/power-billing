@@ -318,9 +318,8 @@ export function InvoiceRegister({
       {isFormerMember ? (
         <div className="bl-callout bl-mb-4" data-tone="slate">
           <LockKeyhole aria-hidden="true" />
-          You are a former member of this organization. You can view your
-          submitted invoices, confirm receipt, and report a payment problem. You
-          cannot submit new invoices.
+          You are a former member, so you can't submit new invoices. You can
+          still see yours, confirm receipt and report a payment problem.
         </div>
       ) : null}
 
@@ -584,11 +583,11 @@ export function InvoiceRegister({
                 {isFormerMember
                   ? "Your submitted invoices in this organization will appear here."
                   : isDecidedList
-                    ? "Invoices you accept, return for correction, or reject for good will appear here while you hold the reviewer role."
+                    ? "Invoices you decided on appear here while you are a reviewer."
                     : isClosedList
-                      ? "Payments closed as underpaid, overpaid, or cancelled appear here. A payment operator can return them to Accepted with Pay again."
+                      ? "Payments closed as underpaid, overpaid or cancelled appear here. Pay again returns them to Accepted."
                       : isPaidList
-                        ? "Invoices you schedule or record a payment for will appear here while you hold the payments role."
+                        ? "Invoices whose payment you scheduled or recorded appear here while you are a payment operator."
                         : page === "Review"
                           ? "New submissions will appear here."
                           : page === "Drafts"

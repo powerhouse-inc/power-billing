@@ -286,7 +286,7 @@ function formatSaveError(error: unknown): {
     if (error.code === "STALE_REVISION") {
       return {
         banner:
-          "Settings or access changed since you loaded them. The latest settings have been reloaded — review and try again.",
+          "Someone changed the settings or access in the meantime. Check the newest ones and try again.",
       };
     }
     return { banner: error.message || "Could not save billing details." };
@@ -404,8 +404,8 @@ export function OrganizationBillingDetailsPanel({
       >
         <h2 id={`${prefix}-title`}>Billing details</h2>
         <p className="bl-note">
-          Shared with organization members and used to prefill the bill-to party
-          on new drafts. Only an administrator can change these details.
+          Every member sees these details, and new drafts start with them as the
+          payer. Only an administrator can change them.
         </p>
         {billingDetails ? (
           <dl className="bl-properties">
@@ -447,8 +447,8 @@ export function OrganizationBillingDetailsPanel({
     <section className="bl-panel bl-stack" aria-labelledby={`${prefix}-title`}>
       <h2 id={`${prefix}-title`}>Billing details</h2>
       <p className="bl-note">
-        Prefills the bill-to party on new drafts created by contributors.
-        Existing drafts are not changed.
+        New drafts start with these details as the payer. Existing drafts are
+        not changed.
       </p>
       <div className="bp-private">
         <Form

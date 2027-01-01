@@ -571,7 +571,10 @@ function SubmitConfirmationDialogBody({
           reduceSubmitFlowState(prev, {
             type: "submit-error",
             code: null,
-            message: `${plainError(err, "submit this invoice")} Your private draft was not changed.`,
+            message: plainError(
+              err,
+              "submit this invoice, and your draft is unchanged",
+            ),
           }),
         );
       }
@@ -621,8 +624,7 @@ function SubmitConfirmationDialogBody({
       setFlow((prev) =>
         reduceSubmitFlowState(prev, {
           type: "upload-failed",
-          message:
-            "Choose a file for every checked evidence item, or uncheck items you do not want to share.",
+          message: "Choose a file for every checked item, or uncheck it.",
         }),
       );
       return;
@@ -755,7 +757,7 @@ function SubmitConfirmationDialogBody({
           uploadEntries.filter((i) => i.stage === "done").length
         } of ${uploadEntries.length} done.`
       : flow.phase === "evidence-pending"
-        ? "Finishing file verification."
+        ? "Checking your files."
         : "";
   const primaryLabel =
     flow.phase === "uploading"
@@ -1147,8 +1149,8 @@ function SubmitConfirmationDialogBody({
             </ul>
           ) : isLocked ? null : (
             <p className="bl-note">
-              No files selected yet. You can attach supporting PDFs or receipts
-              above, or submit the invoice fields on their own.
+              No files selected yet. Add PDFs or receipts above, or submit the
+              invoice without files.
             </p>
           )}
         </div>
@@ -1156,12 +1158,9 @@ function SubmitConfirmationDialogBody({
         <div className="bl-callout" data-tone="blue">
           <Send aria-hidden="true" />
           <div>
-            Files you choose and check are uploaded to {organizationName} only
-            when you select{" "}
-            {isCorrection ? "Resubmit correction" : "Submit for payment"}. Your
-            private draft, notes, draft edit history, and unchecked files stay
-            private.{" "}
-            {`If ${organizationName} refuses the submission, files already uploaded stay stored with ${organizationName}. No one can download them there, you included, unless a document there refers to them (as a later submission of the same file does), but Billing cannot delete them, and whoever runs its workspace can see what is stored there.`}
+            {organizationName} gets only this invoice and the files you check,
+            not your notes or history. Uploaded files can't be deleted later,
+            even if the invoice isn't accepted.
           </div>
         </div>
 
@@ -1177,10 +1176,9 @@ function SubmitConfirmationDialogBody({
               <Loader2 aria-hidden="true" />
             </span>
             <div>
-              <strong>Finishing file verification…</strong> {organizationName}{" "}
-              is still checking your uploaded files. Retrying safely with the
-              same submission (attempt {flow.pendingAttempt + 1} of{" "}
-              {maxAutoRetries}) — no duplicate invoice will be created.
+              <strong>Checking your files…</strong> We try again by ourselves
+              (attempt {flow.pendingAttempt + 1} of {maxAutoRetries}), and no
+              second invoice is created.
             </div>
           </div>
         ) : null}
@@ -1189,9 +1187,8 @@ function SubmitConfirmationDialogBody({
           <div className="bl-callout" role="alert" data-tone="amber">
             <RefreshCw aria-hidden="true" />
             <div>
-              <strong>Your files are still being checked.</strong>{" "}
-              {flow.error ||
-                "Select Retry submission to check again — no duplicate invoice will be created."}
+              <strong>Your files are still being checked.</strong> Select Retry
+              submission; no second invoice is created.
             </div>
           </div>
         ) : null}

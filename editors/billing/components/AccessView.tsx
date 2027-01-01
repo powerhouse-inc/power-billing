@@ -244,9 +244,9 @@ function EditMemberDialog({
           <>
             <PersonRow member={member} />
             <p>
-              Remove access to this organization for {member.name}? Personal
-              drafts remain on their own drives. Finance keeps previously
-              submitted copies.
+              {member.name} will lose access to this organization. They keep
+              their private drafts, and finance keeps the invoices they
+              submitted.
             </p>
           </>
         ) : (
@@ -340,8 +340,7 @@ function EditMemberDialog({
             </div>
             {isSelf && !canChangeOwnRoles ? (
               <p className="bl-note">
-                Only another administrator can change your roles. Ask another
-                administrator to do it.
+                Only another administrator can change your roles.
               </p>
             ) : isLastAdmin || isSelf ? (
               <p className="bl-note">
@@ -530,7 +529,7 @@ export function AccessView({
     if (!editing) return;
     if (!canSaveDirectory || editing.revision !== directory.revision) {
       throw new Error(
-        "Access changed while you were editing. Cancel and reopen the form to review the latest roles.",
+        "Access changed while you were editing. Close this form and open it again.",
       );
     }
     const remaining = members.filter(
@@ -611,9 +610,8 @@ export function AccessView({
 
       <div className="bl-callout" data-tone="blue">
         <LockKeyhole aria-hidden="true" />
-        Access applies to {directory.name} only. Private drafts and sign-in
-        credentials stay with each user. Nobody can approve or pay their own
-        invoices.
+        Access applies to {directory.name} only. Everybody's private drafts stay
+        their own.
       </div>
 
       {!active ? (
@@ -772,8 +770,8 @@ export function AccessView({
             );
           })}
           <p>
-            Roles can be combined. Administrator access alone gives no access to
-            invoices. Each person signs in with their approved Renown wallet.
+            One person can have several roles. An administrator sees invoices
+            only with another role.
           </p>
         </div>
       )}
@@ -790,7 +788,7 @@ export function AccessView({
         <>
           <p className="bl-note">
             {reviewStep
-              ? "After activation, share this Billing drive with the approved team. Members choose their own private storage when they sign in."
+              ? "After activation, share this Billing drive with your team. Everybody chooses where their own drafts are kept."
               : "Add members by public wallet address. Each contributor needs someone else to review and pay their invoices."}
           </p>
           {error ? (
@@ -931,8 +929,8 @@ export function BootstrapView({
       <p className="bl-note">Set up Billing · 1 of 3</p>
       <h1 tabIndex={-1}>Choose an administrator</h1>
       <p>
-        Only whoever runs your workspace can start setup. The selected
-        administrator signs in to add the team and activate Billing.
+        Only whoever runs your workspace can start setup. The administrator then
+        adds the team and activates Billing.
       </p>
       <p className="bl-note">
         Use an empty drive. Every member can read what the drive holds.

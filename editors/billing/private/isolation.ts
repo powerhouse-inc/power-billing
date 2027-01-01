@@ -23,17 +23,17 @@ export interface IsolationProblem {
 
 /** A private document someone added to a drive (or linked from another document). */
 export function documentInDriveReason(what: string): string {
-  return `${what} has been added to another drive or document, so it could be copied elsewhere from there. Billing stopped saving to it. Do not delete the file or drive in Connect — that deletes the original. Disconnect that drive, download a .phd backup if you can, and ask whoever looks after your workspace to remove only the link. Billing checks again when the link is gone.`;
+  return `${what} was added elsewhere in Connect, so it may not be private. Don't delete it there: ask whoever looks after your workspace to remove the link.`;
 }
 
 /** A private document linked from a drive or collection hidden by read policies. */
 export function hiddenParentReason(what: string): string {
-  return `${what} is linked to a drive or another place that Billing has no access to, so it could be copied elsewhere from there. Billing stopped saving to it. Do not delete the file or drive in Connect — that deletes the original. Disconnect the drive, make a backup, and ask whoever looks after your workspace to look at the link and remove only that.`;
+  return `${what} is linked to a place we can't see, so it may not be private. Don't delete it: ask whoever looks after your workspace to remove the link.`;
 }
 
 /** A loose private document that already reports sync status on this device. */
 export function syncingLooseDocumentReason(what: string): string {
-  return `${what} looks connected to another place, so it may have been linked to a drive that is copied elsewhere. Billing stopped saving to it. Do not delete the file or drive in Connect — that deletes the original. Disconnect the drive, make a backup, and ask whoever looks after your workspace to check its links.`;
+  return `${what} seems linked to another place, so it may not be private. Don't delete it: ask whoever looks after your workspace to check its links.`;
 }
 
 /** How screens name an old device drive: the name of its tile in Connect. */

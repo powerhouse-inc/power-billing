@@ -101,7 +101,7 @@ export const NOT_ON_DEVICE = "This draft is no longer on this device.";
 export const NO_ROOM_ON_DEVICE =
   "This device has no room left, so your last change was not saved. Free some space and make the change again.";
 export const NO_DEVICE_STORAGE =
-  "This browser keeps nothing for this site, so your private drafts can't be kept here. Allow this site to store data, then reload.";
+  "This browser keeps no data for this site, so drafts can't be saved. Allow this site to store data, then reload.";
 
 type Reducer = (document: PHDocument, action: Action) => PHDocument;
 

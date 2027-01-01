@@ -72,8 +72,8 @@ export function PrivateWorkspaceSettings({ model }: { model: SettingsModel }) {
       <p className="bp-callout" data-tone="blue">
         <LockKeyhole className="bp-icon" aria-hidden />
         <span>
-          Only submission copies go to finance. Your organization stays
-          connected separately and never receives your private space.
+          Your organization gets only what you submit, never your private
+          drafts.
         </span>
       </p>
       <p className="bp-muted">{SHARED_COMPUTER_NOTE}</p>
@@ -120,10 +120,8 @@ function RefusedPanel({
       {blockedByOrganizationSync && (
         <div className="bp-section">
           <p className="bp-muted">
-            Only a change in Connect ends this, as the message above says.
-            Billing checks again whenever a connection changes, and on reload.
-            Resetting is turned off here, because it would hide this warning
-            while your private drafts can still be copied elsewhere.
+            You can't reset while your private drafts could still be copied
+            elsewhere. Billing checks again when you reload.
           </p>
           {view.account !== null && (
             <div className="bp-row">
@@ -140,11 +138,8 @@ function RefusedPanel({
             {canDisconnect
               ? "Disconnecting takes your personal drive off this device. "
               : null}
-            Resetting forgets this device's private-draft settings for your
-            account. The next draft starts a new private space on this device.
-            Older drafts stay on this device until you clear site data, but
-            Billing no longer lists them or their submission links. Nothing is
-            deleted.
+            Resetting starts an empty private space; your drafts aren't deleted,
+            but no longer listed.
           </p>
           <div className="bp-row">
             {canDisconnect && (
@@ -244,8 +239,7 @@ function ReadyPanel({
             This device
           </span>
           <span className="bp-muted">
-            Local drafts are available on this device only. Clearing this
-            browser's data removes them.
+            Kept in this browser only. Clearing its data deletes them.
           </span>
         </label>
         <label className="bp-choice">
@@ -262,7 +256,7 @@ function ReadyPanel({
           </span>
           <span className="bp-muted">
             {personal
-              ? `Kept on ${hostOf(personal.origin)}. Sign in on another device and reconnect the same drive to continue there.`
+              ? `Kept on ${hostOf(personal.origin)}. Connect the same drive on another device to continue there.`
               : "Connect a drive you control below to choose this."}
           </span>
         </label>
@@ -332,11 +326,8 @@ function ResetSection({ model }: { model: SettingsModel }) {
         Reset
       </h3>
       <p className="bp-muted">
-        Reset forgets this device's private-draft settings for your account and
-        starts a fresh device-only space. Drafts in the old space stay on this
-        device until you clear site data, but Billing no longer lists them or
-        their submission links. Nothing is deleted. Download any draft as .phd
-        first if you want a backup.
+        Starts an empty private space on this device. Your current drafts won't
+        be listed any more, so download them first.
       </p>
       {confirming ? (
         <div className="bp-row" role="group" aria-label="Confirm reset">
@@ -445,9 +436,9 @@ function ConnectedDrive({
           <TriangleAlert className="bp-icon" aria-hidden />
           <div className="bp-section">
             <span>
-              Disconnect this device? Drafts stay on {hostOf(personal.origin)}{" "}
-              and on your other devices. Changes not yet sent from here wait
-              until you reconnect. New drafts will be saved to this device.
+              Your drafts stay on {hostOf(personal.origin)}, and unsent changes
+              wait here until you reconnect. New drafts will be saved on this
+              device.
             </span>
             <div className="bp-row">
               <button
@@ -597,8 +588,8 @@ function ConnectForm({ model }: { model: SettingsModel }) {
     return (
       <form className="bp-section" onSubmit={checkAddress} noValidate>
         <p className="bp-muted">
-          Use a drive that you run yourself and only you can access. Billing
-          never finds it for you: enter the same address on each device.
+          Use a drive that you run yourself and only you can open. Enter the
+          same address on each of your devices.
         </p>
         <details className="bp-details">
           <summary>Technical details</summary>
@@ -606,16 +597,10 @@ function ConnectForm({ model }: { model: SettingsModel }) {
             The drive has to be on a Powerhouse Switchboard that you run.
           </p>
         </details>
+
         <p className="bp-muted">
-          Billing checks the address, the drive and that it can read the drive
-          back. It checks that you can write to it when you create your first
-          draft there.
-        </p>
-        <p className="bp-muted">
-          Never use a host an organization runs. Billing refuses the host of
-          every organization you opened Billing from on this device, but it
-          cannot recognize an organization&apos;s host it has never seen here,
-          or the same host under another name or IP address.
+          Never use an organization&apos;s host: whoever runs it could read your
+          drafts. Billing can&apos;t always recognize one.
         </p>
         <div className="bp-field">
           <label htmlFor={`${id}-url`}>Address of the drive</label>
@@ -688,21 +673,16 @@ function ConnectForm({ model }: { model: SettingsModel }) {
         </strong>
         <ul>
           <li>
-            Proof of your Renown sign-in is sent to {host} to check access and
-            each time your drafts are saved or loaded there. Whoever controls
-            that host could use it to act as you on other Powerhouse services
-            until it expires.
+            {host} gets proof of your Renown sign-in. Until it expires, whoever
+            runs {host} could act as you on other Powerhouse services.
           </li>
           <li>
-            Your private drafts and their full history are stored on {host}.
-            Anyone who can read that drive can read them, so use a drive no one
-            else is a member of.
+            Your drafts and their full history are stored there. Anyone else who
+            can open that drive can read them.
           </li>
           <li>
-            Billing checks that the drive and where it is saved are on {host},
-            never follows it to another address, and refuses the host of every
-            organization you opened Billing from on this device. It cannot
-            recognize an organization&rsquo;s host it has never seen here.
+            Make sure no organization runs {host}. Billing can&rsquo;t always
+            recognize that.
           </li>
         </ul>
         <label className="bp-check">

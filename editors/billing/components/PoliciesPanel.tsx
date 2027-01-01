@@ -59,13 +59,8 @@ function RequestPolicyOffDialog({
     >
       <div className="bl-stack">
         <p>
-          Turning off <strong>&ldquo;{meta.label}&rdquo;</strong> weakens an
-          organization safeguard, so another administrator must confirm it
-          before it takes effect.
-        </p>
-        <p className="bl-note">
-          The policy stays on until another administrator confirms the request.
-          Your request will be recorded in directory history.
+          <strong>&ldquo;{meta.label}&rdquo;</strong> stays on until another
+          administrator confirms. Your request is recorded in directory history.
         </p>
         <div className="bl-actions">
           <Button ref={cancelRef} disabled={busy} onClick={onClose}>
@@ -186,7 +181,7 @@ function OpenPolicyRequestCard({
             <>
               <strong>Waiting for another administrator to confirm</strong>
               <span>
-                You asked to turn off {names}. Asked{" "}
+                You asked to turn off {names} on{" "}
                 <time dateTime={request.requestedAt}>{formattedTime}</time>.
               </span>
             </>
@@ -198,9 +193,7 @@ function OpenPolicyRequestCard({
               <span>
                 Asked{" "}
                 <time dateTime={request.requestedAt}>{formattedTime}</time>.
-                {canConfirm || canCancel
-                  ? " The policy stays on until another administrator confirms."
-                  : " Waiting for another administrator to confirm."}
+                Nothing changes until another administrator confirms.
               </span>
             </>
           )}
@@ -530,7 +523,7 @@ export function AdminPoliciesPanel({
               ? "Turning a policy off needs another administrator to confirm. Add another administrator first."
               : otherRequestWaitingHint
                 ? isRequester
-                  ? `Your request to turn off ${formatPolicyNames(requestedPolicies)} is waiting for another administrator. Withdraw it first to change this policy.`
+                  ? `Your request to turn off ${formatPolicyNames(requestedPolicies)} is still waiting. Withdraw it first to change this policy.`
                   : "Another policy-off request is waiting. Confirm or cancel it first."
                 : isRequestedOff
                   ? "Turn-off requested — stays on until another administrator confirms."
@@ -676,8 +669,7 @@ export function ReadOnlyPoliciesPanel({
               <time dateTime={policyRequest.requestedAt}>
                 {formatHistoryDateTime(policyRequest.requestedAt)}
               </time>
-              . Waiting for another administrator to confirm. The policy stays
-              on until then.
+              . Nothing changes until another administrator confirms.
             </span>
           </div>
         </div>

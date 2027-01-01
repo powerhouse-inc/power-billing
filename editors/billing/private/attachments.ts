@@ -37,7 +37,7 @@ export const connectAttachmentSlot: AttachmentServiceSlot = {
 };
 
 export const PRIVATE_ATTACHMENTS_MESSAGE =
-  "Open the draft in Billing to attach or view its files. Files in private drafts never upload to the organization before you submit.";
+  "Open the draft in Billing to attach or view its files. They go to your organization only when you submit.";
 
 export const DRAFT_NOT_OPEN_MESSAGE =
   "Open the draft in Billing to use its files.";

@@ -13,7 +13,7 @@ export function deleteDraftMessage(
     case "device":
       return `${name} and its files will be removed from this device. This cannot be undone.`;
     case "personal":
-      return `${name} will be removed from your personal drive. This cannot be undone. Files attached to it stay stored with that drive; Billing cannot delete them there.`;
+      return `${name} will be removed from your personal drive, which cannot be undone. Its files stay there: Billing can't delete them.`;
     default:
       return `${name} and its files will be removed from where it is kept. This cannot be undone.`;
   }
@@ -64,8 +64,7 @@ export function DeleteDraftDialog({
         <p>{deleteDraftMessage(entry)}</p>
         {entry.linkedSubmissionId ? (
           <p className="bl-note">
-            The invoice you submitted from it stays with your organization. Only
-            your private draft is deleted.
+            The invoice you submitted from it stays with your organization.
           </p>
         ) : null}
         <p className="bl-note">

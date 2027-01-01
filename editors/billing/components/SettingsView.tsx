@@ -222,8 +222,7 @@ export function SettingsView({
           <section className="bl-panel bl-stack" aria-label="Private workspace">
             <h2>Private workspace</h2>
             <p className="bl-note">
-              Choose where new drafts are saved. Existing drafts stay where they
-              were created. Download any draft as a .phd file to keep a backup.
+              Your profile, your drafts and where they are kept.
             </p>
             {isAdminWithoutContributor ? (
               <p className="bl-callout" data-tone="slate" role="note">
@@ -295,7 +294,6 @@ export function SettingsView({
             <div className="bl-callout" data-tone="slate">
               <ShieldCheck aria-hidden="true" />
               Your sign-in is sent only to the address this drive comes from.
-              What your roles allow is checked there every time.
             </div>
           </section>
 

@@ -77,7 +77,7 @@ import {
 import { usePrivateWorkspace } from "./private/index.js";
 import type { BillingEntry, BillingPage, DraftBillingEntry } from "./types.js";
 import { isFinalRejection, shortAddress } from "./vocabulary.js";
-import { isPlain, plainError } from "./lib/plain-error.js";
+import { plainError } from "./lib/plain-error.js";
 
 type OpenItem =
   | {
@@ -761,8 +761,6 @@ function AuthenticatedBillingApp({
         } catch (error) {
           console.error("Couldn't link the draft to its submission:", error);
           linkProblem = " We couldn't link your private draft to it.";
-          if (error instanceof Error && isPlain(error.message))
-            linkProblem += ` ${error.message}`;
         }
         setDetailState({
           submissionId: submission.id,
@@ -922,9 +920,9 @@ function AuthenticatedBillingApp({
           {billingError.message}
           {billingError.code === "UNAVAILABLE" &&
           billingWs.workspace &&
-          billingWs.lastRefreshedAt
-            ? ` Showing what was loaded at ${new Date(billingWs.lastRefreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
-            : ""}
+          billingWs.lastRefreshedAt ? (
+            <span className="bl-note">{` Last loaded at ${new Date(billingWs.lastRefreshedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`}</span>
+          ) : null}
         </span>
         <div className="bl-row">
           {billingError.code === "UNAUTHENTICATED" ? (
@@ -1210,9 +1208,8 @@ function AuthenticatedBillingApp({
             style={{ marginBottom: "16px" }}
           >
             <LockKeyhole aria-hidden="true" />
-            Your Renown account ({shortAddress(address)}) does not have active
-            organization access in {orgName}. Your private drafts remain under
-            your control.
+            Your Renown account ({shortAddress(address)}) has no access to{" "}
+            {orgName}. You can still use your private drafts.
           </div>
         ) : null}
 
@@ -1223,8 +1220,8 @@ function AuthenticatedBillingApp({
             style={{ marginBottom: "16px" }}
           >
             <LockKeyhole aria-hidden="true" />
-            {orgName} is finishing Billing setup. You can prepare private drafts
-            now and submit once an administrator activates the workspace.
+            {orgName} is still setting up Billing. You can write drafts now and
+            submit them once an administrator activates it.
           </div>
         ) : null}
 
@@ -1403,9 +1400,8 @@ export default function Editor(props: EditorProps) {
             </div>
           </div>
           <p>
-            Sign in with your Renown wallet to view your private drafts and
-            organization invoices. What you see depends on the account you sign
-            in with.
+            Sign in to see your private drafts and your organization&apos;s
+            invoices.
           </p>
           {signInProblem ? (
             <div className="bl-callout" role="alert" data-tone="red">

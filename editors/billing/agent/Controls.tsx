@@ -340,8 +340,8 @@ export function OwnKeyCard({ saved, save, setModelId, removeKey }: Props) {
       </p>
       <p className="ba-key__note">
         <Info />
-        Once connected, your messages and organization data you may read can go
-        to OpenRouter and the chosen model’s provider.
+        Your messages and the organization data you can read may go to
+        OpenRouter and the chosen model’s provider.
       </p>
     </section>
   );
@@ -366,8 +366,8 @@ export function AgentChoices({
   return (
     <section className="ba-key" aria-label="Agent permissions">
       <Choice label="Auto-approve" checked={auto} toggle={toggleAuto}>
-        When on, the agent changes records and takes the steps you ask for
-        without asking you first. It is yours alone, in this browser.
+        When on, the agent changes records without asking you first. This counts
+        only for you, in this browser.
       </Choice>
       <Choice label="Private space" checked={privateOn} toggle={togglePrivate}>
         When on, your private drafts and profile may go to {destination}.
