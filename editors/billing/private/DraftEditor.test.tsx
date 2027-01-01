@@ -5,7 +5,7 @@ import type { InvoiceDocument } from "@powerhousedao/invoice/document-models/inv
 import type * as ReactorBrowser from "@powerhousedao/reactor-browser";
 import type { DocumentDispatch } from "@powerhousedao/reactor-browser";
 import { act } from "react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountReact } from "./test-dom.js";
 import type { MountedTree } from "./test-dom.js";
@@ -15,6 +15,9 @@ const mockDownloadIds: (string | undefined)[] = [];
 let mockDownloadFn = vi.fn<() => Promise<void>>(() => Promise.resolve());
 const mockDocumentById =
   vi.fn<(id: string) => [InvoiceDocument, DocumentDispatch]>();
+const mockUndo = vi.fn((_id: string) => Promise.resolve());
+const mockRedo = vi.fn((_id: string) => Promise.resolve());
+const mockSave: { problem: string | null } = { problem: null };
 const mockDraftLocations = new Map<string, DraftLocation>();
 const mockDraftAttachments = new Map<string, unknown>();
 const mockSpace: { closed: string | null; writeProblem: string | null } = {
@@ -73,7 +76,32 @@ vi.mock("@powerhousedao/reactor-browser", async (importOriginal) => {
   };
 });
 
+vi.mock("./kept-draft.js", () => ({
+  useKeptDraft: (id: string) => {
+    const [document, dispatch] = mockDocumentById(id);
+    return {
+      document,
+      dispatch,
+      problem: mockSave.problem,
+      undo: () => mockUndo(id),
+      redo: () => mockRedo(id),
+    };
+  },
+  saveDraftFile: (document: InvoiceDocument) => {
+    mockDownloadIds.push(document.header.id);
+    return mockDownloadFn();
+  },
+}));
+
+vi.mock("./kept-documents.js", () => ({
+  undoRedoOf: () => ({ canUndo: true, canRedo: true }),
+}));
+
 vi.mock("@powerhousedao/design-system/connect", () => ({
+  Icon: () => null,
+  ToolbarButton: (props: ComponentProps<"button">) => (
+    <button type="button" {...props} />
+  ),
   ToolbarHistoryButton: (props: {
     document?: InvoiceDocument;
     onClick?: () => void;
@@ -189,6 +217,9 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     mockDraftLocations.clear();
     mockSpace.closed = null;
     mockSpace.writeProblem = null;
+    mockSave.problem = null;
+    mockUndo.mockClear();
+    mockRedo.mockClear();
     mockEditorDispatch.current = null;
     mockReadHistory.mockReset();
     mockReadHistory.mockImplementation(() => Promise.resolve([]));
@@ -336,67 +367,94 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     expect(mockRevisionHistory.props?.operations).toHaveLength(2);
   });
 
-  it("enables toolbar Undo and Redo with the draft document and guards both through the verified local client queue (M5)", async () => {
-    const draft = makeInvoiceDraft("draft-history-1", "INV-202");
-    mockDraftLocations.set("draft-history-1", "device");
-    mockDocumentById.mockReturnValue([draft, vi.fn()]);
-    const undo = vi.fn(() =>
-      Promise.resolve({ readable: Promise.resolve({}) }),
-    );
-    const redo = vi.fn(() =>
-      Promise.resolve({ readable: Promise.resolve({}) }),
-    );
-    const client = { write: { undo, redo } };
+  it.each(["device", "personal"] as const)(
+    "offers Undo and Redo for a draft kept in the %s place, and guards both (M5)",
+    async (location) => {
+      const draft = makeInvoiceDraft("draft-history-1", "INV-202");
+      mockDraftLocations.set("draft-history-1", location);
+      mockDocumentById.mockReturnValue([draft, vi.fn()]);
+      const inConnect = { undo: vi.fn(), redo: vi.fn() };
+      for (const write of [inConnect.undo, inConnect.redo]) {
+        write.mockResolvedValue({ readable: Promise.resolve({}) });
+      }
+      const { undo, redo } =
+        location === "device" ? { undo: mockUndo, redo: mockRedo } : inConnect;
+      mounted = mountReact(
+        <DraftEditor
+          id="draft-history-1"
+          onBack={vi.fn()}
+          onSubmit={vi.fn(() => Promise.resolve())}
+        />,
+      );
+      const win = globalThis.window as unknown as { ph?: unknown };
+      const prevPh = win.ph;
+      win.ph = {
+        reactorClientModule: {
+          client: { write: inConnect },
+          reactorModule: { syncModule: { syncManager: {} } },
+        },
+      };
+      try {
+        const press = () =>
+          act(async () => {
+            for (const label of ["Undo", "Redo"]) {
+              const button = mounted?.container.findOne(
+                (el) => el.getAttribute("aria-label") === label,
+              );
+              expect(button?.disabled).toBe(false);
+              button?.click();
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          });
+        await press();
+        expect(undo.mock.calls.map(([id]: unknown[]) => id)).toEqual([
+          "draft-history-1",
+        ]);
+        expect(redo).toHaveBeenCalledTimes(1);
+        // Connect has nothing of a draft that is kept on this device.
+        expect(inConnect.undo).toHaveBeenCalledTimes(
+          location === "device" ? 0 : 1,
+        );
+
+        // When the draft write check refuses, neither runs and the reason is shown.
+        mockSpace.writeProblem =
+          "Your private draft is linked to another drive.";
+        await press();
+        expect(undo).toHaveBeenCalledTimes(1);
+        expect(redo).toHaveBeenCalledTimes(1);
+        expect(mounted.container.textContent).toContain(
+          "Your private draft is linked to another drive.",
+        );
+      } finally {
+        if (prevPh === undefined) delete win.ph;
+        else win.ph = prevPh;
+      }
+    },
+  );
+
+  it("says when a change could not be saved on this device, and keeps the form open (ADR 0029)", () => {
+    mockDraftLocations.set("draft-full", "device");
+    mockDocumentById.mockReturnValue([
+      makeInvoiceDraft("draft-full", "INV-9"),
+      vi.fn(),
+    ]);
+    mockSave.problem = "There is no room left on this device.";
     mounted = mountReact(
       <DraftEditor
-        id="draft-history-1"
+        id="draft-full"
         onBack={vi.fn()}
         onSubmit={vi.fn(() => Promise.resolve())}
       />,
     );
-    const win = globalThis.window as unknown as { ph?: unknown };
-    const prevPh = win.ph;
-    win.ph = {
-      reactorClientModule: {
-        client,
-        reactorModule: { syncModule: { syncManager: {} } },
-      },
-    };
-    try {
-      const undoBtn = mounted.container.findOne(
-        (el) => el.getAttribute("aria-label") === "Undo",
-      );
-      const redoBtn = mounted.container.findOne(
-        (el) => el.getAttribute("aria-label") === "Redo",
-      );
-      expect(undoBtn?.disabled).toBe(false);
-      expect(redoBtn?.disabled).toBe(false);
-
-      // Allowed clicks run version-aware undo/redo through the verified local client.
-      await act(async () => {
-        undoBtn?.click();
-        redoBtn?.click();
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      });
-      expect(undo).toHaveBeenCalledWith("draft-history-1", "global");
-      expect(redo).toHaveBeenCalledWith("draft-history-1", "global");
-
-      // When the draft write check refuses, neither undo nor redo runs and the reason is shown.
-      mockSpace.writeProblem = "Your private draft is linked to another drive.";
-      await act(async () => {
-        undoBtn?.click();
-        redoBtn?.click();
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      });
-      expect(undo).toHaveBeenCalledTimes(1);
-      expect(redo).toHaveBeenCalledTimes(1);
-      expect(mounted.container.textContent).toContain(
-        "Your private draft is linked to another drive.",
-      );
-    } finally {
-      if (prevPh === undefined) delete win.ph;
-      else win.ph = prevPh;
-    }
+    const alert = mounted.container.findOne(
+      (el) => el.getAttribute("role") === "alert",
+    );
+    expect(alert?.textContent).toContain("There is no room left");
+    expect(
+      mounted.container.findOne(
+        (el) => el.getAttribute("data-testid") === "mock-invoice-editor",
+      ),
+    ).not.toBeNull();
   });
 
   it("shows the full device-only warning and runs .phd export with progress and re-enable on click", async () => {
@@ -422,7 +480,6 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     expect(
       mounted.container.findOne((el) => el.tagName === "STYLE"),
     ).toBeNull();
-    expect(mockDownloadIds).toContain("draft-device-1");
 
     const downloadButton = mounted.container.findOne(
       (el) =>
@@ -435,6 +492,7 @@ describe("DraftEditor (ADR 0005 warning and .phd download)", () => {
     act(() => {
       downloadButton?.click();
     });
+    expect(mockDownloadIds).toContain("draft-device-1");
     expect(mockDownloadFn).toHaveBeenCalledTimes(1);
     expect(downloadButton?.disabled).toBe(true);
     expect(downloadButton?.getAttribute("aria-busy")).toBe("true");

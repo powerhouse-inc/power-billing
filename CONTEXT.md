@@ -101,14 +101,14 @@ _Avoid_: Submission list, register
 ### Private drafts
 
 **Private workspace**:
-The signed-in person's drafts, profile and storage settings. It works without organization access, including on a Billing drive that exists only in this browser. On this device it has no drive of its own: its documents are loose documents in Connect's local reactor (ADR 0021). Drafts stay on the device unless the person chooses a personal Switchboard for new drafts.
+The signed-in person's drafts, profile and storage settings. It works without organization access, including on a Billing drive that exists only in this browser. On this device it has no drive of its own: its documents are kept in the browser's own storage, which all its tabs share (ADR 0021, ADR 0029). Drafts stay on the device unless the person chooses a personal Switchboard for new drafts.
 
 **Private draft**:
 A contributor's invoice kept outside the organization in their own private storage, with its full history; only the fields and evidence the contributor chooses are published on submission. Deleting a private draft removes it, its files on this device and its links from the private space; a submission made from it stays with the organization (ADR 0024).
 _Avoid_: Private invoice, local draft, private copy
 
 **Device-only draft**:
-A private draft kept only on this device or browser, as a loose document in no drive, listed by this device's private index; it is lost if that storage is cleared, cannot be moved to a personal Switchboard in this release, and can be downloaded as a file for re-import.
+A private draft kept only in this browser's own storage, in no drive and not in Connect's database, listed by this device's private index (ADR 0029); it is lost if the browser's data for this site is cleared, cannot be moved to a personal Switchboard in this release, and can be downloaded as a file for re-import.
 _Avoid_: Browser draft, local-only draft, this-device draft, private drive, drafts drive
 
 **Private index**:

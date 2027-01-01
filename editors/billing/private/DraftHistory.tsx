@@ -4,7 +4,8 @@
  * does), fed from Billing's private storage port.
  *
  * The operations come from `readHistory` (DraftAccess), which reads the
- * verified on-device reactor, never `window.ph.reactorClient` or a server.
+ * storage of this device (ADR 0029) or, for the personal drive, the verified
+ * local reactor, never `window.ph.reactorClient` or a server.
  * The view reloads each time the scope's revision or the document changes, so
  * it follows edits, undo and redo while it is open. While it is open, the
  * network guard refuses the view's signer lookups (`holdDraftHistory`).

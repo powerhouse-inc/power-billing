@@ -1,7 +1,8 @@
 /**
  * Where each account's private space settings, links and document list live:
  * the device index, one loose Billing Private Index document on this device
- * (ADR 0001, ADR 0021). It belongs to no drive and nothing links to it.
+ * (ADR 0001, ADR 0021), kept in this browser's own storage (ADR 0029). It
+ * belongs to no drive and nothing links to it.
  *
  * Trust: the device index is an index this device created. Its id is kept in
  * this browser's storage right after it is initialized (`device-anchor.ts`,
@@ -24,7 +25,7 @@
  * nothing about submissions goes to the personal Switchboard, and that host
  * needs no Billing model installed.
  *
- * Every write goes through the verified on-device client (the port) and is
+ * Every write goes through the port, never to a server, and is
  * preceded by an authoritative check that the index is still loose
  * (`isolationProblem`), so the index never reaches the app drive or any host.
  * It holds no tokens and no invoice content.
@@ -482,8 +483,7 @@ export function createIndexRegistry({
   }
 
   /**
-   * Checks right before the write that the index is still loose and that this
-   * is the local reactor, then writes.
+   * Checks right before the write that the index is still loose, then writes.
    */
   async function write(
     documentId: string,

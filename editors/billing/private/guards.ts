@@ -244,11 +244,11 @@ const deviceDrafts = new Map<string, number>();
  * Marks a device-only draft as open until the returned release runs. While it
  * is, the network guard refuses every GraphQL write that names it.
  *
- * Billing writes such a draft through Connect's on-device reactor and checks
- * that before each write, but the editor's own dispatch goes through the one
- * client slot every app in a Connect shares. An app that reroutes that slot
- * to a Switchboard (the knowledge vault did, before 1.0.54-dev.71) would send
- * the draft's content there. This stops the request itself, whoever made it.
+ * Billing keeps such a draft in this browser's own storage (ADR 0029). But a
+ * dispatch of the editor that went around it would go through the one client
+ * slot every app in a Connect shares. An app that reroutes that slot to a
+ * Switchboard (the knowledge vault did, before 1.0.54-dev.71) would send the
+ * draft's content there. This stops the request itself, whoever made it.
  * A read that names the draft passes: it carries the id only.
  */
 export function holdDeviceDraft(draftId: string): () => void {

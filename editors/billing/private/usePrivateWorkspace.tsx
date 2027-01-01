@@ -25,6 +25,8 @@ import {
   resolveLocalReactor,
 } from "./connect-port.js";
 import { browserDeviceAnchors } from "./device-anchor.js";
+import { browserKeptDocuments } from "./kept-documents.js";
+import { createPrivatePort } from "./private-port.js";
 import {
   createDeviceAttachmentService,
   createPersonalAttachmentService,
@@ -126,14 +128,11 @@ const REFRESH_DEBOUNCE_MS = 250;
 const SYNC_CHECK_INTERVAL_MS = 2_000;
 const NO_SCOPE: PrivateScope = { documentIds: new Set(), driveIds: new Set() };
 
-const LOOSE_DOCUMENT_SYNCING_REASON =
-  "Something in your private space on this device is now connected to another place. Billing stopped saving to it. Reload Billing to see what it is and how to stop it.";
-
 /**
  * The signed-in contributor's private workspace for the organization drive
- * `driveId`. Drafts never go to `driveId`; they live on this device as loose
- * documents in no drive (ADR 0021), or in a personal Switchboard drive the
- * contributor deliberately connected.
+ * `driveId`. Drafts never go to `driveId`; they live in this browser's own
+ * storage (ADR 0029), or in a personal Switchboard drive the contributor
+ * deliberately connected.
  */
 export function usePrivateWorkspace({
   address,
@@ -147,7 +146,10 @@ export function usePrivateWorkspace({
   // Subscribe to sync availability so effects re-run when Connect boots or swaps
   // its reactor module; `connect-port` reads client and sync atomically at call time.
   const sync = useSync();
-  const port = useMemo(() => createConnectStoragePort(), []);
+  const port = useMemo(
+    () => createPrivatePort(createConnectStoragePort(), browserKeptDocuments()),
+    [],
+  );
   const [revision, refresh] = useReducer((n: number) => n + 1, 0);
   const userAddress = user?.address;
   const userChainId = user?.chainId;
@@ -260,10 +262,10 @@ export function usePrivateWorkspace({
           : NO_SCOPE;
   }, [view]);
 
-  // Refresh, once per burst, when a private draft or this device's index
-  // changes in the local reactor (edits, sync arrivals) or is added to a
-  // drive (ADR 0021); other documents, such as the organization's
-  // submissions, do not reload the space.
+  // Refresh, once per burst, when a personal draft changes in the local
+  // reactor (edits, sync arrivals) or an old copy is added to a drive (ADR
+  // 0021); other documents, such as the organization's submissions, do not
+  // reload the space.
   useEffect(() => {
     if (!reactorReady) return;
     const local = resolveLocalReactor();
@@ -283,6 +285,17 @@ export function usePrivateWorkspace({
       for (const stop of stops) stop();
     };
   }, [reactorReady, sync]);
+
+  // The same for the documents kept in this browser, changed in this tab or
+  // in another one.
+  useEffect(() => {
+    const later = debounce(refresh, REFRESH_DEBOUNCE_MS);
+    const stop = browserKeptDocuments().subscribe(later.call);
+    return () => {
+      later.cancel();
+      stop();
+    };
+  }, []);
 
   useLayoutEffect(() => {
     if (view === null) {
@@ -315,7 +328,7 @@ export function usePrivateWorkspace({
                 registry.isOwnedDocument(view.account, id, "draft"),
             }),
           onWriteStopped: refresh,
-          // The history of an open draft, from the on-device reactor only.
+          // The history of an open draft, from this device only.
           readOperations: (id, scope) => port.readInvoiceOperations(id, scope),
           // Files stay where the draft is: this browser, or the personal
           // Switchboard named explicitly (never Connect's first backend).
@@ -355,24 +368,9 @@ export function usePrivateWorkspace({
     const local = resolveLocalReactor();
     if (local.kind === "unavailable") return;
     const remotesAtLoad = remotesKey(port.listRemotes());
-    // Loose private documents are in no sync collection (ADR 0021): one that
-    // reports a sync status has started to sync, so the space closes.
-    const loose = new Set(view.kind === "ready" ? view.looseDocumentIds : []);
     let done = false;
-    const check = (documentId?: string) => {
+    const check = () => {
       if (done) return;
-      if (view.kind === "ready" && documentId && loose.has(documentId)) {
-        done = true;
-        publishDraftIndex(
-          {
-            kind: "closed",
-            reason: LOOSE_DOCUMENT_SYNCING_REASON,
-          },
-          sessionOwner,
-        );
-        refresh();
-        return;
-      }
       const remotes = port.listRemotes();
       if (view.kind === "refused") {
         if (remotesKey(remotes) === remotesAtLoad) return;
@@ -391,9 +389,7 @@ export function usePrivateWorkspace({
       publishDraftIndex({ kind: "closed", reason: problem }, sessionOwner);
       refresh();
     };
-    const unsubscribe = local.sync.onSyncStatusChange((documentId) =>
-      check(documentId),
-    );
+    const unsubscribe = local.sync.onSyncStatusChange(check);
     const timer = setInterval(check, SYNC_CHECK_INTERVAL_MS);
     check();
     return () => {

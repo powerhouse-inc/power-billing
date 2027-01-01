@@ -31,13 +31,17 @@ vi.mock("./PrivateWorkspaceSettings.js", () => ({
 }));
 
 vi.mock("./connect-port.js", () => ({
-  createConnectStoragePort: () => fixture.port,
+  createConnectStoragePort: () => ({}),
   INVOICE_DOCUMENT_TYPE: "powerhouse/invoice",
   resolveLocalReactor: () => ({
     kind: "local",
     sync,
     client: { read: { subscribe: () => () => {} } },
   }),
+}));
+
+vi.mock("./private-port.js", () => ({
+  createPrivatePort: () => fixture.port,
 }));
 
 vi.mock("./device-anchor.js", async (importOriginal) => ({

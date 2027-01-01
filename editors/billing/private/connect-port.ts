@@ -1,41 +1,33 @@
 /**
- * The private workspace's port onto Connect's local reactor.
+ * Billing's port onto Connect's local reactor: the personal drive a
+ * contributor connected, the sync remotes, and the device-only documents that
+ * older versions of Billing kept there. Those of today are in
+ * `kept-documents.ts` (ADR 0029); `private-port.ts` puts the two together.
  *
  * Uses documented `@powerhousedao/reactor-browser` and reactor client APIs
- * (`getFullReactorClient`, `DriveCollectionId`, `addDocument`, `write.create`,
- * `read.find`, relationship reads), gated by `verifyLocalReactor` so writes
- * never route to a remote or multi-reactor router and the client, sync manager
- * and authoritative relationship check always come from the same verified local
+ * (`getFullReactorClient`, `DriveCollectionId`, `addDocument`, `read.find`,
+ * relationship reads), gated by `verifyLocalReactor` so writes never route to a
+ * remote or multi-reactor router and the client, sync manager and
+ * authoritative relationship check always come from the same verified local
  * module at call time. When Connect has no verified local reactor,
  * `listRemotes` answers null and the workspace refuses to open.
  *
  * It never creates, deletes, detaches or adopts a drive (ADR 0021).
- * Device-only private documents are created with `write.create(document)` and
- * no parent: loose documents in no drive and no sync collection. Only a
- * personal drive receives documents through `addDocument`.
  */
 import { isInvoiceDocument } from "@powerhousedao/invoice/document-models/invoice";
-import {
-  BillingPrivateIndex,
-  PRIVATE_INDEX_DOCUMENT_TYPE,
-  PrivateIndexRefusedError,
-} from "./private-index-model.js";
 import {
   PROFILE_DOCUMENT_TYPE,
   ContributorProfile,
   ContributorProfileRefusedError,
 } from "./contributor-profile-model.js";
+import { creationState } from "document-model";
 import type { Action, Operation, PHDocument } from "document-model";
 import {
   addDocument,
   DriveCollectionId,
   getFullReactorClient,
 } from "@powerhousedao/reactor-browser";
-import {
-  hiddenParentReason,
-  isolationProblem,
-  syncingLooseDocumentReason,
-} from "./isolation.js";
+import { hiddenParentReason, syncingLooseDocumentReason } from "./isolation.js";
 import {
   getVerifiedAuthoritativeParentCheck,
   getVerifiedLocalSync,
@@ -48,7 +40,10 @@ import type {
 } from "./local-reactor.js";
 import { attachmentHashesIn } from "./draft-files.js";
 import type { RemoteRegistration } from "./personal-endpoint.js";
-import type { ContributorProfileEntry } from "./contributor-profile-model.js";
+import type {
+  ContributorProfileAction,
+  ContributorProfileEntry,
+} from "./contributor-profile-model.js";
 import { PrivateSpaceRefusal } from "./registry.js";
 import type { PrivateStoragePort } from "./workspace.js";
 
@@ -83,6 +78,40 @@ const DEFAULT_DEPS: ConnectPortDeps = {
 
 const MAX_PAGES = 10_000;
 
+/** A document in the personal drive, or a device-only one of an older version. */
+export interface ConnectPort extends Pick<
+  PrivateStoragePort,
+  | "listRemotes"
+  | "driveExists"
+  | "listParents"
+  | "hasUnexpectedParent"
+  | "hasSyncStatus"
+  | "addRemote"
+  | "removeRemote"
+  | "listInvoices"
+  | "listProfiles"
+  | "readInvoiceFileHashes"
+  | "readInvoiceOperations"
+  | "deleteInvoice"
+> {
+  createInvoice(input: { driveId: string; name: string }): Promise<string>;
+  createProfile(input: { driveId: string }): Promise<string>;
+  executeInvoice(
+    documentId: string,
+    actions: readonly Action[],
+    allowedParent: string,
+  ): Promise<void>;
+  executeProfile(
+    documentId: string,
+    actions: readonly ContributorProfileAction[],
+    allowedParent: string,
+  ): Promise<void>;
+  /** The documents of `type` among `ids`, as they are now. */
+  find(type: string, ids: readonly string[]): Promise<PHDocument[]>;
+  /** The document with its whole history and the state it started from. */
+  withHistory(document: PHDocument): Promise<PHDocument>;
+}
+
 /** Connect's verified on-device reactor, or why there is none Billing may use. */
 export function resolveLocalReactor(
   deps: Pick<ConnectPortDeps, "getClient" | "getLocalSync"> = DEFAULT_DEPS,
@@ -99,7 +128,7 @@ function channelUrl(parameters: Record<string, unknown>): string | null {
 
 export function createConnectStoragePort(
   deps: ConnectPortDeps = DEFAULT_DEPS,
-): PrivateStoragePort {
+): ConnectPort {
   const localReactor = () => resolveLocalReactor(deps);
   const getAuthoritativeCheck =
     deps.getAuthoritativeParentCheck ?? getVerifiedAuthoritativeParentCheck;
@@ -275,49 +304,9 @@ export function createConnectStoragePort(
     return documents;
   }
 
-  /**
-   * Stores a new document with no parent: in no drive and no sync collection.
-   * Checks id availability and authoritative isolation (without needing a
-   * document-view entry yet) before `beforeStore` and again right before
-   * `write.create`.
-   */
-  async function createLoose(
-    document: PHDocument,
-    what: string,
-    beforeStore?: (id: string) => Promise<void>,
-  ): Promise<string> {
-    const { client } = requireLocalReactor();
-    const id = document.header.id;
-    const isTaken = (
-      client.write as {
-        isDocumentIdTaken?: (docId: string) => Promise<boolean>;
-      }
-    ).isDocumentIdTaken;
-    if (
-      typeof isTaken === "function" &&
-      (await isTaken.call(client.write, id))
-    ) {
-      throw new Error("This draft or profile is already on this device.");
-    }
-    // Check raw relationship/collection state before the document exists in document-view.
-    await assertAuthoritativeBeforeWrite(id, what, null);
-    await beforeStore?.(id);
-    await assertAuthoritativeBeforeWrite(id, what, null);
-    const handle = await client.write.create(document);
-    await handle.readable;
-    const afterProblem = await isolationProblem(
-      { listParents, hasUnexpectedParent, hasSyncStatus },
-      { documentId: id, what, allowedParent: null },
-    );
-    if (afterProblem) {
-      throw new PrivateSpaceRefusal(afterProblem.reason, afterProblem.recovery);
-    }
-    return handle.documentId;
-  }
-
   function profileEntries(
     documents: readonly PHDocument[],
-    driveId: string | null,
+    driveId: string,
   ): ContributorProfileEntry[] {
     return documents.flatMap((document) =>
       ContributorProfile.utils.isDocumentOfType(document)
@@ -386,22 +375,29 @@ export function createConnectStoragePort(
       return documents.filter(isInvoiceDocument);
     },
 
-    async readInvoices(ids) {
-      if (ids.length === 0) return [];
-      const documents = await findAll({
-        type: INVOICE_DOCUMENT_TYPE,
-        ids: [...ids],
-      });
-      return documents.filter(isInvoiceDocument);
-    },
+    find: async (type, ids) =>
+      ids.length === 0 ? [] : findAll({ type, ids: [...ids] }),
 
-    async readPrivateIndex(documentId) {
-      const document = (
-        await findAll({ type: PRIVATE_INDEX_DOCUMENT_TYPE, ids: [documentId] })
-      ).at(0);
-      return document && BillingPrivateIndex.utils.isDocumentOfType(document)
-        ? { documentId, state: document.state.global }
-        : null;
+    async withHistory(document) {
+      const operations: Record<string, Operation[]> = {};
+      for (const scope of Object.keys(document.state)) operations[scope] = [];
+      await readOperationPages(
+        document.header.id,
+        undefined,
+        "We couldn't read the whole history of this draft. Please try again.",
+        (page) => {
+          for (const operation of page) {
+            (operations[operation.action.scope] ??= []).push(operation);
+          }
+        },
+      );
+      return {
+        ...document,
+        initialState:
+          creationState(operations.document ?? []) ?? document.initialState,
+        operations,
+        clipboard: [],
+      };
     },
 
     async listProfiles(driveId) {
@@ -411,41 +407,8 @@ export function createConnectStoragePort(
       );
     },
 
-    async readProfiles(ids) {
-      if (ids.length === 0) return [];
-      return profileEntries(
-        await findAll({ type: PROFILE_DOCUMENT_TYPE, ids: [...ids] }),
-        null,
-      );
-    },
-
-    async createPrivateIndex() {
-      // Same verified on-device client as createInvoice: never a router.
-      const { client } = requireLocalReactor();
-      const document = await client.read.newDocument(
-        PRIVATE_INDEX_DOCUMENT_TYPE,
-        { name: "Billing private index" },
-      );
-      return createLoose(document, "This device's private-draft settings");
-    },
-
-    executePrivateIndex: (documentId, actions) =>
-      executeDocument(
-        documentId,
-        actions,
-        PrivateIndexRefusedError,
-        "This device's private-draft settings",
-        null,
-      ),
-
-    async createProfile({ driveId, beforeStore }) {
-      const { client } = requireLocalReactor();
-      if (driveId === null) {
-        const document = await client.read.newDocument(PROFILE_DOCUMENT_TYPE, {
-          name: "My profile",
-        });
-        return createLoose(document, "Your private profile", beforeStore);
-      }
+    async createProfile({ driveId }) {
+      requireLocalReactor();
       const created = await deps.addDriveDocument(
         driveId,
         "My profile",
@@ -454,7 +417,7 @@ export function createConnectStoragePort(
       return created.id;
     },
 
-    executeProfile: (documentId, actions, allowedParent = null) =>
+    executeProfile: (documentId, actions, allowedParent) =>
       executeDocument(
         documentId,
         actions,
@@ -463,7 +426,7 @@ export function createConnectStoragePort(
         allowedParent,
       ),
 
-    async createInvoice({ driveId, name, beforeStore }) {
+    async createInvoice({ driveId, name }) {
       // Always creates an empty draft first; sensitive profile prefill is
       // applied afterwards through the guarded `executeInvoice` path (ADR 0021).
       const { client } = requireLocalReactor();
@@ -471,9 +434,6 @@ export function createConnectStoragePort(
         INVOICE_DOCUMENT_TYPE,
         { name },
       );
-      if (driveId === null) {
-        return createLoose(document, "Your new private draft", beforeStore);
-      }
       const created = await deps.addDriveDocument(
         driveId,
         name,
@@ -536,7 +496,7 @@ export function createConnectStoragePort(
       await handle.readable;
     },
 
-    executeInvoice: (documentId, actions, allowedParent = null) =>
+    executeInvoice: (documentId, actions, allowedParent) =>
       executeDocument(
         documentId,
         actions,

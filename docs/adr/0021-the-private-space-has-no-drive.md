@@ -2,6 +2,7 @@
 
 Status: accepted
 Date: 2026-12-16
+Amended by: [0029](0029-private-documents-in-the-browsers-own-storage.md) (where the documents are kept)
 Amends: [0005](0005-device-only-drafts.md), [0012](0012-device-trust-ids-in-browser-storage.md), [0016](0016-my-profile-in-the-private-workspace.md), [0020](0020-files-in-private-drafts.md)
 
 ## Context

@@ -4,7 +4,10 @@
  * these right before each write; nothing here writes or repairs.
  *
  * A device-only private document (the private index, a profile, a draft) is a
- * loose document: no drive holds it and nothing links to it. The reactor syncs
+ * loose document: no drive holds it and nothing links to it. Since ADR 0029 it
+ * is kept in this browser's own storage, where nothing can link to it; the
+ * checks still matter for the copies that older versions made in Connect, and
+ * for the personal drive. The reactor syncs
  * per drive, and a document joins a drive's sync collection only when that
  * drive adds a relationship to it. So the rule is simple: a loose private
  * document must have no incoming relationship at all, no sync collection

@@ -1,9 +1,10 @@
 /**
- * The private space on a real reactor (ticket 10 fix; ADR 0021): an
- * in-process reactor with its real sync manager, bound to the PH store as
- * Connect binds it, and the real `createConnectStoragePort` with its default
+ * The private space beside a real reactor (ticket 10 fix; ADR 0021, ADR 0029):
+ * an in-process reactor with its real sync manager, bound to the PH store as
+ * Connect binds it, the real `createConnectStoragePort` with its default
  * dependencies (`getFullReactorClient`, the verified local sync manager,
- * `addDocument`). No test double stands between Billing and the reactor here.
+ * `addDocument`), and the browser's own storage on a real IndexedDB
+ * implementation. No test double stands between Billing and either here.
  *
  * Sync remotes use a channel that never calls out (the server-side polling
  * channel, registered for "gql"), so `sync.add`, `sync.list` and
@@ -23,7 +24,9 @@ import {
 } from "@powerhousedao/reactor-browser";
 import { driveDocumentModelModule } from "@powerhousedao/shared/document-drive";
 import { initializeAuth } from "@powerhousedao/shared/document-model";
+import type { Action } from "document-model";
 import { PGlite } from "@electric-sql/pglite";
+import { IDBFactory } from "fake-indexeddb";
 import { CompiledQuery, Kysely } from "kysely";
 import { PGliteDialect } from "kysely-pglite-dialect";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -35,9 +38,11 @@ import {
 import { ContributorProfile } from "./contributor-profile-model.js";
 import { deviceAnchorKey, storageDeviceAnchors } from "./device-anchor.js";
 import { documentInDriveReason } from "./isolation.js";
+import { createKeptDocuments, indexedDbKeptBackend } from "./kept-documents.js";
+import type { KeptDocuments } from "./kept-documents.js";
 import { getVerifiedAuthoritativeParentCheck } from "./local-reactor.js";
-import { NO_KNOWN_ORGANIZATION_HOSTS } from "./personal-endpoint.js";
 import { BillingPrivateIndex } from "./private-index-model.js";
+import { createPrivatePort } from "./private-port.js";
 import { createIndexRegistry } from "./registry.js";
 import { ALICE, BOB, accountOf, memoryStorage } from "./test-reactor.js";
 import {
@@ -63,6 +68,7 @@ const gqlWithoutNetwork = {
 };
 
 let port: PrivateStoragePort;
+let kept: KeptDocuments;
 let organizationDriveId: string;
 
 function local() {
@@ -109,7 +115,8 @@ beforeAll(async () => {
     .buildModule();
   // As Connect does: the store's reactor client module is the local one.
   bindPHStoreToWindow(createPHStore({ reactorClientModule: module } as never));
-  port = createConnectStoragePort();
+  kept = createKeptDocuments(indexedDbKeptBackend(new IDBFactory()));
+  port = createPrivatePort(createConnectStoragePort(), kept);
   // The app drive, syncing with the organization's host.
   organizationDriveId = await createDrive("Organization billing");
   await port.addRemote({
@@ -138,6 +145,88 @@ function loader(
       registry: reg,
       port,
     });
+}
+
+/** Stores a loose document in Connect, as Billing did before ADR 0029. */
+async function oldLoose(
+  type: string,
+  actions: Action[],
+  rules = 2,
+): Promise<string> {
+  const { client } = local();
+  const made = await client.read.newDocument(type, { name: "Old" });
+  const { header } = made;
+  const document = {
+    ...made,
+    header: {
+      ...header,
+      protocolVersions: { ...header.protocolVersions, "base-reducer": rules },
+    },
+  };
+  await (
+    await client.write.create(document)
+  ).readable;
+  const { id } = document.header;
+  await changeOld(id, actions);
+  return id;
+}
+
+/** What an older version of Billing, open in another tab, still does. */
+async function changeOld(id: string, actions: Action[]): Promise<void> {
+  // One at a time: a batch runs by time, not in the order given.
+  for (const action of actions) {
+    await (
+      await local().client.write.execute(id, "main", [action])
+    ).readable;
+  }
+}
+
+/** The private space of ALICE as the version before ADR 0029 left it. */
+async function oldPrivateSpace(
+  storage: ReturnType<typeof memoryStorage>,
+  rules?: number,
+) {
+  const draftId = await oldLoose(
+    "powerhouse/invoice",
+    [
+      Invoice.actions.editInvoice({ invoiceNo: "OLD-1" }),
+      Invoice.actions.editInvoice({ invoiceNo: "OLD-2" }),
+      Invoice.actions.editInvoice({ invoiceNo: "OLD-3" }),
+    ],
+    rules,
+  );
+  await (
+    await local().client.write.undo(draftId, "global")
+  ).readable;
+  const profileId = await oldLoose("billing/contributor-profile", [
+    ContributorProfile.actions.saveProfile({ name: "Old Alice", at: AT }),
+  ]);
+  const indexId = await oldLoose("billing/private-index", [
+    BillingPrivateIndex.actions.initializeIndex({ account, at: AT }),
+    BillingPrivateIndex.actions.recordDraft({ draftId, at: AT }),
+    BillingPrivateIndex.actions.recordProfile({ profileId, at: AT }),
+    BillingPrivateIndex.actions.recordSubmission({
+      id: "link-1",
+      organizationDriveId,
+      draftId,
+      submissionId: "sub-old",
+      submissionKey: "key-old",
+      submittedAt: AT,
+      revision: 1,
+      at: AT,
+    }),
+  ]);
+  const anchors = storageDeviceAnchors(storage);
+  anchors.add(account, { documentId: indexId, driveId: null });
+  anchors.bindDocument(account, draftId, "draft");
+  anchors.bindDocument(account, profileId, "profile");
+  return { draftId, profileId, indexId };
+}
+
+async function openSpace(load: ReturnType<typeof loader>) {
+  const view = await load();
+  if (view.kind !== "ready") throw new Error(view.reason);
+  return view;
 }
 
 /**
@@ -191,7 +280,7 @@ describe("private space on a real reactor", () => {
     ]);
   });
 
-  it("creates no drive for the profile, drafts, index or links: each is a loose document with no parent (ADR 0021, guarantees 1 and 2)", async () => {
+  it("keeps the profile, drafts, index and links in this browser only: Connect has none of them, and no drive changes (ADR 0021, ADR 0029)", async () => {
     const drivesBefore = await allDriveIds();
     const reg = registry();
     const load = loader(reg);
@@ -227,141 +316,143 @@ describe("private space on a real reactor", () => {
     expect(again.profile).toMatchObject({ driveId: null, location: "device" });
     const [indexId] = again.indexDocumentIds;
     for (const id of [indexId, draftId, again.profile?.documentId ?? ""]) {
-      expect(await port.listParents(id)).toEqual([]);
+      expect(await local().client.read.isServed(id)).toBe(false);
+      expect(await local().client.write.isDocumentIdTaken(id)).toBe(false);
+      expect(port.hasSyncStatus(id)).toBe(false);
     }
-    expect(again.looseDocumentIds.sort()).toEqual(
-      [indexId, draftId, again.profile?.documentId ?? ""].sort(),
-    );
     // Nothing private in the app drive.
     expect(await port.listInvoices(organizationDriveId)).toEqual([]);
     expect(await port.listProfiles(organizationDriveId)).toEqual([]);
   }, 15_000);
 
-  it("stops every write once a private document is added to a drive, and the reactor says so (guarantee 2)", async () => {
-    const reg = registry();
-    const load = loader(reg);
-    const first = await load();
-    if (first.kind !== "ready") throw new Error(first.reason);
-    const draftId = await first.create();
-    const { client } = local();
-    const events: { type: string; childId?: string }[] = [];
-    const stop = client.read.subscribe(
-      { type: "powerhouse/invoice" },
-      (event) =>
-        events.push({ type: event.type, childId: event.context?.childId }),
-    );
-    const drive = await createDrive("Someone's drive");
-    try {
+  // Powerhouse notes an undo in one of two ways, depending on its settings.
+  it.each([
+    [2, "NOOP"],
+    [3, "RETRACT"],
+  ])(
+    "takes over what an older version kept in Connect, whole, and leaves that copy as it was (ADR 0029, undo of kind %i)",
+    async (rules, undoMark) => {
+      const storage = memoryStorage();
+      const old = await oldPrivateSpace(storage, rules);
+      const load = loader(registry(storage));
+      const view = await openSpace(load);
+
+      expect(view.drafts.map((d) => d.document.header.id)).toEqual([
+        old.draftId,
+      ]);
+      expect(view.drafts[0]?.document.state.global.invoiceNo).toBe("OLD-2");
+      expect(view.profile?.state.name).toBe("Old Alice");
+      expect(view.links.map((link) => link.submissionId)).toEqual(["sub-old"]);
+      const history = await port.readInvoiceOperations(old.draftId, "global");
+      expect(history.map(({ action }) => action.type)).toEqual([
+        "EDIT_INVOICE",
+        "EDIT_INVOICE",
+        "EDIT_INVOICE",
+        undoMark,
+      ]);
+      const stateNow = async () =>
+        (await kept.read([old.draftId]))[0]?.state as unknown;
+      // Only the newer way still says what was undone in the older version.
+      await kept.redo(old.draftId);
+      expect(await stateNow()).toMatchObject({
+        global: { invoiceNo: undoMark === "RETRACT" ? "OLD-3" : "OLD-2" },
+      });
+      if (undoMark === "RETRACT") await kept.undo(old.draftId);
+
+      // Its history goes on here, and not in Connect.
+      await kept.undo(old.draftId);
+      await port.executeInvoice(old.draftId, [
+        Invoice.actions.editInvoice({ notes: "New here" }),
+      ]);
+      const { invoiceNo, notes } = (await openSpace(load)).drafts[0]!.document
+        .state.global;
+      expect([invoiceNo, notes]).toEqual(["OLD-1", "New here"]);
+      const inConnect = await local().client.read.get(old.draftId);
+      expect(inConnect.state).toMatchObject({ global: { invoiceNo: "OLD-2" } });
+    },
+    20_000,
+  );
+
+  it.each([2, 3])(
+    "adds what an older version in another tab changes after that, once (ADR 0029, undo of kind %i)",
+    async (rules) => {
+      const storage = memoryStorage();
+      const old = await oldPrivateSpace(storage, rules);
+      const load = loader(registry(storage));
+      await openSpace(load);
+      await port.executeInvoice(old.draftId, [
+        Invoice.actions.editInvoice({ notes: "From the new tab" }),
+      ]);
+      const late = await oldLoose("powerhouse/invoice", [
+        Invoice.actions.editInvoice({ invoiceNo: "LATE-1" }),
+      ]);
+      storageDeviceAnchors(storage).bindDocument(account, late, "draft");
+      await changeOld(old.indexId, [
+        BillingPrivateIndex.actions.recordDraft({ draftId: late, at: AT }),
+      ]);
+      await changeOld(old.draftId, [
+        Invoice.actions.editInvoice({ invoiceNo: "OLD-4" }),
+        Invoice.actions.editInvoice({ invoiceNo: "OLD-5" }),
+      ]);
       await (
-        await client.write.addRelationship(drive, draftId, "child")
+        await local().client.write.undo(old.draftId, "global")
       ).readable;
-      expect(await port.listParents(draftId)).toEqual([drive]);
-      await expect
-        .poll(() =>
-          events.some((e) => e.type === "child_added" && e.childId === draftId),
-        )
-        .toBe(true);
-      expect(
-        await draftWriteProblem({
-          port,
-          documentId: draftId,
-          what: "This draft",
-          driveId: null,
-          location: "device",
-          record: first.record,
-          organizationDriveId,
-          remotes: port.listRemotes(),
-          known: NO_KNOWN_ORGANIZATION_HOSTS,
-        }),
-      ).toMatch(/added to another drive or document/);
+
+      for (const _visit of ["first", "again"]) {
+        const { drafts } = await openSpace(load);
+        expect(
+          drafts.map(({ document: { state } }) => [
+            state.global.invoiceNo,
+            state.global.notes ?? "",
+          ]),
+        ).toEqual([
+          ["OLD-4", "From the new tab"],
+          ["LATE-1", ""],
+        ]);
+      }
+      const history = await port.readInvoiceOperations(old.draftId, "global");
+      expect(history).toHaveLength(8);
+    },
+    20_000,
+  );
+
+  it("leaves a document that was added to a drive where it is and stays closed until the link is gone (guarantee 2)", async () => {
+    const storage = memoryStorage();
+    const old = await oldPrivateSpace(storage);
+    const load = loader(registry(storage));
+    const { client } = local();
+    const drive = await createDrive("Someone's drive");
+    for (const id of [old.indexId, old.draftId]) {
+      await (
+        await client.write.addRelationship(drive, id, "child")
+      ).readable;
       expect(await load()).toMatchObject({
         kind: "refused",
         recovery: "connect",
+        reason: expect.stringMatching(
+          /added to another drive or document/,
+        ) as unknown,
       });
-      // The index too: no link is recorded while it sits in a drive.
-      const [indexId] = first.indexDocumentIds.length
-        ? first.indexDocumentIds
-        : ((await reg.read(account)) as { indexDocumentIds: string[] })
-            .indexDocumentIds;
+      expect(await kept.read([id])).toEqual([]);
       await (
-        await client.write.removeRelationship(drive, draftId, "child")
+        await client.write.removeRelationship(drive, id, "child")
       ).readable;
-      await (
-        await client.write.addRelationship(drive, indexId, "child")
-      ).readable;
-      await expect(
-        reg.recordSubmissions(account, [
-          {
-            organizationDriveId,
-            draftId,
-            submissionId: "s",
-            submissionKey: "k",
-            submittedAt: AT,
-            revision: 1,
-          },
-        ]),
-      ).rejects.toThrow(/added to another drive or document/);
-      await (
-        await client.write.removeRelationship(drive, indexId, "child")
-      ).readable;
-      expect((await load()).kind).toBe("ready");
-    } finally {
-      stop();
     }
-  }, 15_000);
+    expect((await openSpace(load)).drafts).toHaveLength(1);
+  }, 20_000);
 
-  it("never reports a sync status for a private document while every drive syncs, and only an organization document syncs (guarantee 3)", async () => {
-    const { sync } = local();
-    const reg = registry();
-    const load = loader(reg);
-    const seen = new Set<string>();
-    const unsubscribe = sync.onSyncStatusChange((documentId) =>
-      seen.add(documentId),
+  it("stops writing to a personal draft once another drive has it too (guarantee 2)", async () => {
+    const personal = await createDrive("Personal drive");
+    const other = await createDrive("Someone's drive");
+    const id = await port.createInvoice({ driveId: personal, name: "Mine" });
+    const edit = [Invoice.actions.editInvoice({ invoiceNo: "P-1" })];
+    await port.executeInvoice(id, edit, personal);
+    await (
+      await local().client.write.addRelationship(other, id, "child")
+    ).readable;
+    await expect(port.executeInvoice(id, edit, personal)).rejects.toThrow(
+      /linked to a drive or another place/,
     );
-    try {
-      // The organization's host announces itself: its drive's documents go
-      // to the outbox and report a sync status.
-      const remote = sync
-        .list()
-        .find((r) => r.meta.collectionId.driveId === organizationDriveId);
-      if (!remote) throw new Error("remote not listed");
-      await sync.setPeerManifest(remote.meta.id, sync.localManifest());
-
-      await savePrivateProfile({
-        account,
-        registry: reg,
-        port,
-        organizationDriveId,
-        values: { name: "Alice Consulting" },
-        now: "2026-12-16T10:00:00.000Z",
-      });
-      const view = await load();
-      if (view.kind !== "ready") throw new Error(view.reason);
-      const draftId = await view.create();
-      await reg.recordSubmissions(account, [
-        {
-          organizationDriveId,
-          draftId,
-          submissionId: "sub-3",
-          submissionKey: "key-3",
-          submittedAt: AT,
-          revision: 1,
-        },
-      ]);
-      // Control: a document in the organization drive does sync.
-      const orgDocument = await port.createInvoice({
-        driveId: organizationDriveId,
-        name: "Submitted copy",
-      });
-      await expect
-        .poll(() => seen.has(orgDocument), { timeout: 4_000 })
-        .toBe(true);
-      const after = await load();
-      if (after.kind !== "ready") throw new Error(after.reason);
-      for (const id of after.looseDocumentIds) expect(seen.has(id)).toBe(false);
-    } finally {
-      unsubscribe();
-    }
   }, 15_000);
 
   it("never reads an index this device did not anchor, even a loose one or one in an unsynced drive", async () => {
@@ -371,17 +462,14 @@ describe("private space on a real reactor", () => {
       "Billing private index",
       "billing/private-index",
     );
-    const loose = await port.createPrivateIndex();
-    for (const planted of [inDrive, loose]) {
-      await (
-        await local().client.write.execute(planted, "main", [
-          BillingPrivateIndex.actions.initializeIndex({
-            account,
-            at: "2000-01-01T00:00:00.000Z",
-          }),
-        ])
-      ).readable;
-    }
+    const initialize = BillingPrivateIndex.actions.initializeIndex({
+      account,
+      at: "2000-01-01T00:00:00.000Z",
+    });
+    await changeOld(inDrive, [initialize]);
+    await oldLoose("billing/private-index", [initialize]);
+    const here = await port.createPrivateIndex();
+    await port.executePrivateIndex(here, [initialize]);
     expect(await registry().read(account)).toMatchObject({ kind: "empty" });
   });
 });
@@ -416,10 +504,11 @@ describe("legacy device drives are not migrated and opening one refuses (ADR 002
 });
 
 describe("hardened isolation, ownership and recovery guarantees on a real reactor (ticket 34b)", () => {
-  it("refuses load and writes when a private index is linked from a drive hidden by a private read policy (H2)", async () => {
+  it("stays closed when an old private index is linked from a drive hidden by a private read policy (H2)", async () => {
     const { client, sync } = local();
-    const reg = registry();
-    const indexId = await reg.ensureIndex(account);
+    const storage = memoryStorage();
+    const { indexId } = await oldPrivateSpace(storage);
+    const reg = registry(storage);
     const doc = await client.read.newDocument("powerhouse/document-drive", {
       name: "Hidden policy drive",
     });
@@ -463,15 +552,13 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
       await expect(
         reg.recordDraft(account, "should-not-record"),
       ).rejects.toThrow(/Do not delete the file or drive/);
-      expect(
-        (await port.readPrivateIndex(indexId))?.state.draftIds ?? [],
-      ).not.toContain("should-not-record");
+      expect(await kept.read([indexId])).toEqual([]);
     } finally {
       await port.removeRemote({ driveId, graphqlEndpoint: ORG_URL });
     }
   }, 15_000);
 
-  it("refuses writes when a custom read gate hides an incoming relationship (H2)", async () => {
+  it("stays closed when a custom read gate hides the link of an old private index (H2)", async () => {
     let hidden = "";
     const mod = await new ReactorClientBuilder()
       .withCreateSignaturePolicy("legacy")
@@ -488,7 +575,7 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
       )
       .buildModule();
     const indexer = mod.reactorModule!.documentIndexer;
-    const customPort = createConnectStoragePort({
+    const customConnect = createConnectStoragePort({
       getClient: () => mod.client,
       getLocalSync: () => mod.reactorModule!.syncModule!.syncManager,
       getAuthoritativeParentCheck: () => async (docId, allowed) => {
@@ -497,12 +584,29 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
       },
       addDriveDocument: () => Promise.reject(new Error("unexpected")),
     });
+    const customPort = createPrivatePort(
+      customConnect,
+      createKeptDocuments(indexedDbKeptBackend(new IDBFactory())),
+    );
+    const anchors = storageDeviceAnchors(memoryStorage());
     const reg = createIndexRegistry({
       port: customPort,
-      anchors: storageDeviceAnchors(memoryStorage()),
+      anchors,
       organizationDriveId,
     });
-    const indexId = await reg.ensureIndex(account);
+    const index = await mod.client.read.newDocument("billing/private-index", {
+      name: "Old",
+    });
+    await (
+      await mod.write.create(index)
+    ).readable;
+    const indexId = index.header.id;
+    await (
+      await mod.write.execute(indexId, "main", [
+        BillingPrivateIndex.actions.initializeIndex({ account, at: AT }),
+      ])
+    ).readable;
+    anchors.add(account, { documentId: indexId, driveId: null });
     const driveHandle = await mod.write.drives.create({
       global: { name: "Gated" },
     });
@@ -520,8 +624,8 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
     ).not.toContain("blocked");
   }, 15_000);
 
-  it("refuses a loose private document that retains sync status even after its temporary link is removed (H2)", async () => {
-    const id = await port.createInvoice({ driveId: null, name: "Only here" });
+  it("refuses an old private document that retains sync status even after its temporary link is removed (H2)", async () => {
+    const id = await oldLoose("powerhouse/invoice", []);
     const driveId = await createDrive("Temporary");
     await (
       await local().client.write.addRelationship(driveId, id, "child")
@@ -559,47 +663,6 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
     }
   }, 15_000);
 
-  it("blocks saving a private profile when a link is added while listParents is in flight (H4)", async () => {
-    const reg = registry();
-    const load = loader(reg);
-    const base = { registry: reg, account, organizationDriveId, port };
-    await savePrivateProfile({ ...base, values: { name: "Before" } });
-    const initial = await load();
-    if (initial.kind !== "ready") throw new Error(initial.reason);
-    const id = initial.profile!.documentId;
-    const { client, sync } = local();
-    const remote = sync
-      .list()
-      .find((r) => r.meta.collectionId.driveId === organizationDriveId)!;
-    await sync.setPeerManifest(remote.meta.id, sync.localManifest());
-    const intercepted: PrivateStoragePort = {
-      ...port,
-      async listParents(doc: string) {
-        const before = await port.listParents(doc);
-        if (doc === id) {
-          await (
-            await client.write.addRelationship(organizationDriveId, id, "child")
-          ).readable;
-        }
-        return before;
-      },
-    };
-    await expect(
-      savePrivateProfile({
-        ...base,
-        port: intercepted,
-        values: { name: "After" },
-      }),
-    ).rejects.toThrow(/Billing stopped saving/);
-    expect((await port.readProfiles([id]))[0]?.state.name).toBe("Before");
-    const queued = JSON.stringify(
-      remote.channel.outbox.items
-        .filter((i) => i.documentId === id)
-        .map((i) => i.operations),
-    );
-    expect(queued).not.toContain("After");
-  }, 15_000);
-
   it("rejects another account's loose draft and profile even if added directly to Alice's index (M2)", async () => {
     const storage = memoryStorage();
     const reg = registry(storage);
@@ -623,18 +686,16 @@ describe("hardened isolation, ownership and recovery guarantees on a real reacto
     const bobProfileId = bobsView.profile!.documentId;
 
     const aliceIndexId = await reg.ensureIndex(account);
-    await (
-      await local().client.write.execute(aliceIndexId, "main", [
-        BillingPrivateIndex.actions.recordDraft({
-          draftId: bobDraftId,
-          at: AT,
-        }),
-        BillingPrivateIndex.actions.recordProfile({
-          profileId: bobProfileId,
-          at: AT,
-        }),
-      ])
-    ).readable;
+    await port.executePrivateIndex(aliceIndexId, [
+      BillingPrivateIndex.actions.recordDraft({
+        draftId: bobDraftId,
+        at: AT,
+      }),
+      BillingPrivateIndex.actions.recordProfile({
+        profileId: bobProfileId,
+        at: AT,
+      }),
+    ]);
 
     // Alice's workspace refuses rather than listing or overwriting Bob's documents.
     expect(await loader(reg)()).toMatchObject({
@@ -730,20 +791,20 @@ describe("deleting a private draft on a real reactor (ticket 41)", () => {
     if (first.kind !== "ready") throw new Error(first.reason);
     const gone = await first.create();
     const stays = await first.create();
-    const kept = `attachment://v1:${"1".repeat(64)}` as const;
+    const attached = `attachment://v1:${"1".repeat(64)}` as const;
     const removed = `attachment://v1:${"2".repeat(64)}` as const;
     // A file still attached, and one removed earlier (only in the history).
     await port.executeInvoice(
       gone,
       [
         Invoice.actions.setBaseInvoice({ baseInvoice: removed }),
-        Invoice.actions.setBaseInvoice({ baseInvoice: kept }),
+        Invoice.actions.setBaseInvoice({ baseInvoice: attached }),
       ],
       null,
     );
     await port.executeInvoice(
       stays,
-      [Invoice.actions.setBaseInvoice({ baseInvoice: kept })],
+      [Invoice.actions.setBaseInvoice({ baseInvoice: attached })],
       null,
     );
     await reg.recordSubmissions(account, [
@@ -778,8 +839,7 @@ describe("deleting a private draft on a real reactor (ticket 41)", () => {
 
     // The shared file stays for the other draft; the other one goes.
     expect(deleted).toEqual(["2".repeat(64)]);
-    expect(await local().client.read.isServed(gone)).toBe(false);
-    expect(await local().client.write.isDocumentIdTaken(gone)).toBe(true);
+    expect(await kept.read([gone])).toEqual([]);
     expect(await port.readInvoiceFileHashes(gone)).toEqual([]);
     const after = await load();
     if (after.kind !== "ready") throw new Error(after.reason);
@@ -792,6 +852,24 @@ describe("deleting a private draft on a real reactor (ticket 41)", () => {
     expect(await organizationInvoices()).toEqual(organizationBefore);
     // Deleting it again writes nothing to the document.
     await port.deleteInvoice(gone, null);
+  }, 20_000);
+
+  it("deletes the copy an older version left in Connect too, and the draft stays gone", async () => {
+    const storage = memoryStorage();
+    const old = await oldPrivateSpace(storage);
+    const reg = registry(storage);
+    const load = loader(reg);
+    await openSpace(load);
+    await deletePrivateDraft({
+      account,
+      registry: reg,
+      port,
+      organizationDriveId,
+      draftId: old.draftId,
+      deviceFiles: null,
+    });
+    expect(await local().client.read.isServed(old.draftId)).toBe(false);
+    expect((await openSpace(load)).drafts).toEqual([]);
   }, 20_000);
 
   it("deletes a draft in a drive with its node, and the drive keeps its other files", async () => {

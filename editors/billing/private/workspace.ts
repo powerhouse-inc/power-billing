@@ -2,9 +2,9 @@
  * The private workspace's decisions, independent of React and Connect.
  *
  * `loadPrivateWorkspace` answers, for one signed-in account on this device:
- * which private drafts it has (the loose documents its device index names and
- * this device bound to the account, ADR 0021, and the drafts in a connected
- * personal drive), where a new draft goes, and whether anything about the
+ * which private drafts it has (the documents in this browser's own storage
+ * that its device index names and this device bound to the account, ADR 0021
+ * and 0029, and the drafts in a connected personal drive), where a new draft goes, and whether anything about the
  * identity, the local reactor, a sync remote or a document's parents is
  * unexpected. Anything unexpected refuses the workspace instead of guessing.
  * It never writes to the organization drive the app is open on, and it never
@@ -61,7 +61,11 @@ import type {
   WorkspaceRegistry,
 } from "./registry.js";
 
-/** The local reactor, as the private workspace uses it. It never creates or deletes a drive. */
+/**
+ * Where the private workspace keeps its documents: the "loose" ones, in no
+ * drive, in this browser's own storage, and the personal drive in the local
+ * reactor. It never creates or deletes a drive.
+ */
 export interface PrivateStoragePort {
   /** Sync remotes of the local reactor; null when Connect has no local reactor. */
   listRemotes(): readonly RemoteRegistration[] | null;
@@ -107,9 +111,9 @@ export interface PrivateStoragePort {
    */
   readInvoiceFileHashes(documentId: string): Promise<string[]>;
   /**
-   * Every operation of one scope of a private draft, oldest first, read from
-   * the verified on-device reactor, never from a server. Rejects when the
-   * draft is gone or its history cannot be read whole.
+   * Every operation of one scope of a private draft, oldest first, read on
+   * this device, never from a server. Rejects when the draft is gone or its
+   * history cannot be read whole.
    */
   readInvoiceOperations(
     documentId: string,
@@ -229,12 +233,6 @@ export type PrivateWorkspaceView =
       retiredDriveIds: string[];
       /** This device's index documents. */
       indexDocumentIds: string[];
-      /**
-       * The loose documents of the space (device drafts and profiles, the
-       * index): in no drive, so any sync status of one means it started to
-       * sync (ADR 0021).
-       */
-      looseDocumentIds: string[];
       /** Links from this account's drafts to submissions on this app drive. */
       links: PrivateDraftLink[];
       create: (options?: CreatePrivateDraftOptions) => Promise<string>;
@@ -405,15 +403,6 @@ export async function loadPrivateWorkspace(
     privateDriveIds: record.personal ? [record.personal.driveId] : [],
     retiredDriveIds,
     indexDocumentIds,
-    looseDocumentIds: [
-      ...indexDocumentIds,
-      ...drafts
-        .filter((draft) => draft.driveId === null)
-        .map((draft) => draft.document.header.id),
-      ...profiles
-        .filter((profile) => profile.driveId === null)
-        .map((profile) => profile.documentId),
-    ],
     links: links.filter(
       (link) => link.organizationDriveId === input.organizationDriveId,
     ),

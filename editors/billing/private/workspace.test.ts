@@ -158,7 +158,6 @@ describe("loadPrivateWorkspace", () => {
     if (again.kind !== "ready") throw new Error(again.reason);
     expect(again.indexDocumentIds).toEqual([anchor.documentId]);
     expect(again.privateDriveIds).toEqual([]);
-    expect(again.looseDocumentIds).toEqual([anchor.documentId, id]);
     expect(again.drafts.map((d) => [d.document.header.id, d.location])).toEqual(
       [[id, "device"]],
     );

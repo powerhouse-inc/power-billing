@@ -20,6 +20,8 @@ import type {
 } from "@powerhousedao/invoice/document-models/invoice";
 import { Invoice } from "@powerhousedao/invoice/editors";
 import {
+  Icon,
+  ToolbarButton,
   ToolbarHistoryButton,
   ToolbarRedoButton,
   ToolbarUndoButton,
@@ -28,6 +30,8 @@ import {
   EditorDocumentProvider,
   useDocumentById,
 } from "@powerhousedao/reactor-browser";
+import type { DocumentDispatch } from "@powerhousedao/reactor-browser";
+import type { Action, PHDocument } from "document-model";
 import {
   ArrowLeft,
   Cloud,
@@ -50,6 +54,8 @@ import { resolveLocalReactor } from "./connect-port.js";
 import { useDraftAccess } from "./draft-index.js";
 import { EditorBoundary, useEditorGuards } from "./editor-guards.js";
 import { createGuardedDraftQueue, holdDeviceDraft } from "./guards.js";
+import { useKeptDraft } from "./kept-draft.js";
+import { undoRedoOf } from "./kept-documents.js";
 import type { DraftAccess } from "./draft-index.js";
 import type { DraftLocation } from "./workspace.js";
 import { plainError } from "../lib/plain-error.js";
@@ -122,7 +128,7 @@ export function DraftEditor({
           )}
         >
           <Suspense fallback={<Loading />}>
-            <GuardedDraft
+            <OpenDraft
               key={id}
               id={id}
               embedded={embedded}
@@ -140,6 +146,76 @@ export function DraftEditor({
   );
 }
 
+type OpenDraftProps = DraftEditorProps & {
+  embedded: boolean;
+  location: DraftLocation;
+  checkWrite: () => Promise<string | null>;
+  attachments: AttachmentService | null;
+  readHistory: Extract<DraftAccess, { kind: "open" }>["readHistory"];
+};
+
+/** The draft as its editor uses it, wherever it is kept. */
+interface DraftSource {
+  document: PHDocument | undefined;
+  dispatch: DocumentDispatch<Action>;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  /** Why the last change was not saved, or null. */
+  problem: string | null;
+}
+
+function OpenDraft(props: OpenDraftProps) {
+  return props.location === "device" ? (
+    <DeviceDraft {...props} />
+  ) : (
+    <PersonalDraft {...props} />
+  );
+}
+
+function DeviceDraft(props: OpenDraftProps) {
+  const { document, ...ways } = useKeptDraft(props.id);
+  if (document === undefined && ways.problem === null) return <Loading />;
+  if (!document) {
+    return (
+      <Notice
+        title="We couldn't open this draft"
+        body={
+          ways.problem ?? "It was deleted here or in another tab or window."
+        }
+        onBack={props.onBack}
+      />
+    );
+  }
+  return <GuardedDraft {...props} source={{ document, ...ways }} />;
+}
+
+async function personalHistory(
+  kind: "undo" | "redo",
+  id: string,
+): Promise<void> {
+  const local = resolveLocalReactor();
+  if (local.kind !== "local") throw new Error(local.reason);
+  const handle = await local.client.write[kind](id, "global");
+  await handle.readable;
+}
+
+function PersonalDraft(props: OpenDraftProps) {
+  const { id } = props;
+  const [document, dispatch] = useDocumentById(id);
+  return (
+    <GuardedDraft
+      {...props}
+      source={{
+        document,
+        dispatch,
+        undo: () => personalHistory("undo", id),
+        redo: () => personalHistory("redo", id),
+        problem: null,
+      }}
+    />
+  );
+}
+
 function GuardedDraft({
   id,
   embedded,
@@ -149,14 +225,9 @@ function GuardedDraft({
   readHistory,
   onBack,
   onSubmit,
-}: DraftEditorProps & {
-  embedded: boolean;
-  location: DraftLocation;
-  checkWrite: () => Promise<string | null>;
-  attachments: AttachmentService | null;
-  readHistory: Extract<DraftAccess, { kind: "open" }>["readHistory"];
-}) {
-  const [document, dispatch] = useDocumentById(id);
+  source,
+}: OpenDraftProps & { source: DraftSource }) {
+  const { document, dispatch } = source;
   // The history of changes shows in place of the form, as in Connect.
   const [historyOpen, setHistoryOpen] = useState(false);
   useDraftBodyClass(isInvoiceDocument(document));
@@ -183,20 +254,8 @@ function GuardedDraft({
     kind: "undo" | "redo",
     onError: (message: string) => void,
   ) => {
-    guardedQueue.run(
-      async () => {
-        const local = resolveLocalReactor();
-        if (local.kind !== "local") {
-          throw new Error(local.reason);
-        }
-        const handle =
-          kind === "undo"
-            ? await local.client.write.undo(id, "global")
-            : await local.client.write.redo(id, "global");
-        await handle.readable;
-      },
-      (error) =>
-        onError(plainError(error, kind === "undo" ? "undo that" : "redo that")),
+    guardedQueue.run(source[kind], (error) =>
+      onError(plainError(error, kind === "undo" ? "undo that" : "redo that")),
     );
   };
   if (!isInvoiceDocument(document)) {
@@ -225,6 +284,12 @@ function GuardedDraft({
         onRedo={(onError) => runHistory("redo", onError)}
         onToggleHistory={() => setHistoryOpen((open) => !open)}
       />
+      {source.problem ? (
+        <div className="bp-callout bp-bar-note" data-tone="red" role="alert">
+          <TriangleAlert className="bp-icon" aria-hidden />
+          <span>{source.problem}</span>
+        </div>
+      ) : null}
       {/* Scrolls sideways on narrow screens below the toolbar, so the
           toolbar's sticky position still follows the page scroll (C14). */}
       <div className="bp-draft-body">
@@ -328,23 +393,25 @@ function DraftBar({
         </span>
       </div>
       <div className="bp-actions">
-        <ToolbarUndoButton
+        <UndoRedo
           document={document}
-          onClick={() => {
+          location={location}
+          onUndo={() => {
             setProblem(null);
             onUndo(setProblem);
           }}
-        />
-        <ToolbarRedoButton
-          document={document}
-          onClick={() => {
+          onRedo={() => {
             setProblem(null);
             onRedo(setProblem);
           }}
         />
         {/* Our own click: the default opens Connect's view, not this one. */}
         <ToolbarHistoryButton document={document} onClick={onToggleHistory} />
-        <DownloadDraftButton id={id} onError={setDownloadError} />
+        <DownloadDraftButton
+          id={id}
+          document={location === "device" ? document : undefined}
+          onError={setDownloadError}
+        />
         {!embedded ? (
           <button
             type="button"
@@ -376,6 +443,42 @@ function DraftBar({
         </p>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Undo and redo. Connect's own buttons ask Connect for the draft, which has
+ * none of this device's, so those have the same buttons on their own history.
+ */
+function UndoRedo({
+  document,
+  location,
+  onUndo,
+  onRedo,
+}: {
+  document: InvoiceDocument;
+  location: DraftLocation;
+  onUndo: () => void;
+  onRedo: () => void;
+}) {
+  if (location === "personal") {
+    return (
+      <>
+        <ToolbarUndoButton document={document} onClick={onUndo} />
+        <ToolbarRedoButton document={document} onClick={onRedo} />
+      </>
+    );
+  }
+  const { canUndo, canRedo } = undoRedoOf(document);
+  return (
+    <>
+      <ToolbarButton aria-label="Undo" disabled={!canUndo} onClick={onUndo}>
+        <Icon name="ArrowCouterclockwise" size={16} />
+      </ToolbarButton>
+      <ToolbarButton aria-label="Redo" disabled={!canRedo} onClick={onRedo}>
+        <Icon name="ArrowCouterclockwise" className="-scale-x-100" size={16} />
+      </ToolbarButton>
+    </>
   );
 }
 

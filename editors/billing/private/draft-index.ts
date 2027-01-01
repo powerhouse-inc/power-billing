@@ -49,7 +49,7 @@ export type DraftIndex =
       ) => AttachmentService | null;
       /**
        * One scope of a draft's history, read through the private storage
-       * port from the on-device reactor (never `window.ph.reactorClient`).
+       * port (never `window.ph.reactorClient`).
        */
       readOperations?: (id: string, scope: string) => Promise<Operation[]>;
     }

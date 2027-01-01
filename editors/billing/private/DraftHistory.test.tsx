@@ -1,75 +1,45 @@
 /**
  * The history of changes of a private draft (ticket 43), with the real
- * design-system RevisionHistory fed by the real `createConnectStoragePort`
- * on an in-process reactor: no test double between the view and the reactor.
+ * design-system RevisionHistory fed by the storage that keeps the drafts of
+ * this device: no test double between the view and the storage.
  */
-import {
-  createForwardingLogger,
-  GqlResponseChannelFactory,
-  ReactorBuilder,
-  ReactorClientBuilder,
-  SyncBuilder,
-} from "@powerhousedao/reactor";
 import { actions as invoiceActions } from "@powerhousedao/invoice/document-models/invoice";
-import { driveDocumentModelModule } from "@powerhousedao/shared/document-drive";
 import type { Operation, PHDocument } from "document-model";
+import { IDBFactory } from "fake-indexeddb";
 import { act } from "react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { documentModels } from "../../../document-models/document-models.js";
-import { createConnectStoragePort } from "./connect-port.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DraftHistory } from "./DraftHistory.js";
 import { installEditorNetworkGuard } from "./guards.js";
 import type { GuardTarget } from "./guards.js";
+import { createKeptDocuments, indexedDbKeptBackend } from "./kept-documents.js";
+import { createPrivatePort } from "./private-port.js";
+import type { ConnectPort } from "./connect-port.js";
 import { mountReact } from "./test-dom.js";
 import type { MountedTree } from "./test-dom.js";
-import type { PrivateStoragePort } from "./workspace.js";
 
-const quiet = new GqlResponseChannelFactory(
-  createForwardingLogger(() => undefined, "error"),
+const kept = createKeptDocuments(indexedDbKeptBackend(new IDBFactory()));
+const port = createPrivatePort(
+  {
+    find: () => Promise.resolve([]),
+    listParents: () => Promise.resolve([]),
+  } as unknown as ConnectPort,
+  kept,
 );
-const gqlWithoutNetwork = {
-  channelTypes: ["gql"],
-  instance: (...args: Parameters<typeof quiet.instance>) =>
-    quiet.instance(...args),
+
+const draftNow = async (id: string): Promise<PHDocument> => {
+  const [document] = await kept.read([id]);
+  if (!document) throw new Error("the draft is gone");
+  return document;
 };
 
-type Module = Awaited<ReturnType<ReactorClientBuilder["buildModule"]>>;
-let module: Module;
-let port: PrivateStoragePort;
-
-beforeAll(async () => {
-  module = await new ReactorClientBuilder()
-    .withCreateSignaturePolicy("legacy")
-    .withReactorBuilder(
-      new ReactorBuilder()
-        .withDocumentModelSources([
-          driveDocumentModelModule,
-          ...documentModels,
-        ] as never)
-        .withSync(new SyncBuilder().withChannelFactory(gqlWithoutNetwork)),
-    )
-    .buildModule();
-  port = createConnectStoragePort({
-    getClient: () => module.client,
-    getLocalSync: () => module.reactorModule!.syncModule!.syncManager,
-    addDriveDocument: () => Promise.reject(new Error("unexpected")),
-  });
-}, 60_000);
-
-/** A loose draft, kept on this device only, with two edits. */
+/** A draft kept on this device only, with two edits. */
 async function deviceDraft(): Promise<string> {
-  const fresh = await module.client.read.newDocument("powerhouse/invoice", {
+  const id = await port.createInvoice({
+    driveId: null,
     name: "History draft",
   });
-  const created = await module.client.write.create(fresh);
-  await created.readable;
-  const id = created.documentId;
   for (const invoiceNo of ["INV-1", "INV-2"]) {
-    await (
-      await module.client.write.execute(id, "main", [
-        invoiceActions.editInvoice({ invoiceNo }),
-      ])
-    ).readable;
+    await kept.apply(id, [invoiceActions.editInvoice({ invoiceNo })]);
   }
   return id;
 }
@@ -127,7 +97,7 @@ describe("the history of changes of a private draft (ticket 43)", () => {
         onClose={() => undefined}
       />
     );
-    mounted = mountReact(view(await module.client.read.get(id)));
+    mounted = mountReact(view(await draftNow(id)));
     await settle();
     // "Revision 2.EDIT_INVOICE", as the view lists them, top to bottom.
     const revisions = () =>
@@ -144,34 +114,19 @@ describe("the history of changes of a private draft (ticket 43)", () => {
     expect(mounted.container.textContent).toContain("Local scope");
 
     // An undo while the view is open: it reads again and shows it on top.
-    // (Undo writes a RETRACT operation on this reactor.)
-    await (
-      await module.client.write.undo(id, "global")
-    ).readable;
-    mounted.rerender(view(await module.client.read.get(id)));
+    // (An undo is a change of its own, a NOOP; the undone edit is left out.)
+    await kept.undo(id);
+    mounted.rerender(view(await draftNow(id)));
     await settle();
     expect(reads).toEqual(["global", "global"]);
-    expect(revisions()).toEqual([
-      "3 RETRACT",
-      "2 EDIT_INVOICE",
-      "1 EDIT_INVOICE",
-    ]);
+    expect(revisions()).toEqual(["3 NOOP", "1 EDIT_INVOICE"]);
 
     // A new edit too.
-    await (
-      await module.client.write.execute(id, "main", [
-        invoiceActions.editInvoice({ invoiceNo: "INV-3" }),
-      ])
-    ).readable;
-    mounted.rerender(view(await module.client.read.get(id)));
+    await kept.apply(id, [invoiceActions.editInvoice({ invoiceNo: "INV-3" })]);
+    mounted.rerender(view(await draftNow(id)));
     await settle();
     expect(reads).toEqual(["global", "global", "global"]);
-    expect(revisions()).toEqual([
-      "4 EDIT_INVOICE",
-      "3 RETRACT",
-      "2 EDIT_INVOICE",
-      "1 EDIT_INVOICE",
-    ]);
+    expect(revisions()).toEqual(["4 EDIT_INVOICE", "3 NOOP", "1 EDIT_INVOICE"]);
 
     expect(network.attempted).toEqual([]);
     expect(network.sent).toEqual([]);
@@ -201,7 +156,7 @@ describe("the history of changes of a private draft (ticket 43)", () => {
       );
     mounted = mountReact(
       <DraftHistory
-        document={await module.client.read.get(id)}
+        document={await draftNow(id)}
         readHistory={readHistory}
         onClose={() => undefined}
       />,
