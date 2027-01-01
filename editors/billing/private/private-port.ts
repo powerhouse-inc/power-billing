@@ -142,6 +142,7 @@ export function createPrivatePort(
   return {
     listRemotes: connect.listRemotes,
     driveExists: connect.driveExists,
+    driveArrives: connect.driveArrives,
     addRemote: connect.addRemote,
     removeRemote: connect.removeRemote,
     listInvoices: connect.listInvoices,

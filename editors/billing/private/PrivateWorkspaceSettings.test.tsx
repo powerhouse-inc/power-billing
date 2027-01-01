@@ -8,7 +8,8 @@ import { mountReact } from "./test-dom.js";
 import type { MountedTree } from "./test-dom.js";
 import type { PrivateWorkspaceView } from "./workspace.js";
 
-const mockDownloadIds: (string | undefined)[] = [];
+/** The drafts Connect was asked for: it has none of this device (ADR 0029). */
+const askedOfConnect: string[] = [];
 const mockDownloadFns = new Map<
   string,
   ReturnType<typeof vi.fn<() => Promise<void>>>
@@ -18,14 +19,14 @@ vi.mock("@powerhousedao/reactor-browser", () => ({
   useSyncList: () => [],
   useConnectionState: () => undefined,
   useDownloadDocument: (id: string | undefined) => {
-    mockDownloadIds.push(id);
-    if (id && mockDownloadFns.has(id)) {
-      return mockDownloadFns.get(id)!;
-    }
-    const fn = vi.fn(() => Promise.resolve());
-    if (id) mockDownloadFns.set(id, fn);
-    return fn;
+    if (id) askedOfConnect.push(id);
+    return () => Promise.reject(new Error("Document not found"));
   },
+}));
+
+vi.mock("./kept-draft.js", () => ({
+  saveDraftFile: (document: InvoiceDocument) =>
+    mockDownloadFns.get(document.header.id)?.() ?? Promise.resolve(),
 }));
 
 import { DeviceOnlyWarning } from "./DeviceOnlyWarning.js";
@@ -90,7 +91,7 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
   let mounted: MountedTree | null = null;
 
   beforeEach(() => {
-    mockDownloadIds.length = 0;
+    askedOfConnect.length = 0;
     mockDownloadFns.clear();
   });
 
@@ -146,7 +147,7 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
     expect(
       mounted.container.findOne((el) => el.tagName === "STYLE"),
     ).toBeNull();
-    expect(mockDownloadIds).toEqual(["draft-1", "draft-2"]);
+    expect(askedOfConnect).toEqual([]);
 
     const buttons = mounted.container.findAll(
       (el) =>
@@ -357,7 +358,7 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
           el.getAttribute("data-tone") === "amber",
       ),
     ).not.toBeNull();
-    expect(mockDownloadIds).toEqual(["draft-dev"]);
+    expect(askedOfConnect).toEqual([]);
 
     const button = mounted.container.findOne(
       (el) =>
@@ -407,7 +408,7 @@ describe("PrivateWorkspaceSettings (ADR 0005 warning and .phd downloads)", () =>
           el.getAttribute("data-tone") === "amber",
       ),
     ).toBeNull();
-    expect(mockDownloadIds).toEqual([]);
+    expect(askedOfConnect).toEqual([]);
   });
 });
 

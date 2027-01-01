@@ -414,6 +414,21 @@ describe("loadPrivateWorkspace", () => {
     expect(reactor.writes).toEqual(["invoice:personal-drive"]);
   });
 
+  it("waits for a personal drive that was just connected", async () => {
+    const { reactor, view } = await personalWorkspace(true);
+    reactor.drives.delete("personal-drive");
+    reactor.comingDrives.add("personal-drive");
+    await view.create();
+    expect(reactor.writes).toEqual(["invoice:personal-drive"]);
+  });
+
+  it("says so when the personal drive does not arrive, and creates nothing", async () => {
+    const { reactor, view } = await personalWorkspace(true);
+    reactor.drives.delete("personal-drive");
+    await expect(view.create()).rejects.toThrow(/hasn't arrived/);
+    expect(reactor.writes).toEqual([]);
+  });
+
   it("refuses to create a draft while the personal drive is not syncing, instead of rerouting it", async () => {
     const { reactor, view } = await personalWorkspace(false);
     await expect(view.create()).rejects.toThrow(/personal/i);

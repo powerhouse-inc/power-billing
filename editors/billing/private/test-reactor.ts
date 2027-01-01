@@ -56,6 +56,8 @@ interface Stored<TDoc> {
 
 export function memoryReactor() {
   const drives = new Map<string, { extra?: unknown[] }>([[ORG_DRIVE, {}]]);
+  /** Drives that were just connected: here once somebody waits for them. */
+  const comingDrives = new Set<string>();
   const indexes = new Map<string, Stored<IndexDocument>>();
   const invoices = new Map<string, Stored<InvoiceDocument>>();
   const profiles = new Map<string, Stored<ProfileDocument>>();
@@ -99,6 +101,10 @@ export function memoryReactor() {
   const port: PrivateStoragePort = {
     listRemotes: () => remotes,
     driveExists: (driveId) => Promise.resolve(drives.has(driveId)),
+    driveArrives: (driveId) => {
+      if (comingDrives.delete(driveId)) drives.set(driveId, {});
+      return Promise.resolve(drives.has(driveId));
+    },
     listParents: (documentId) => Promise.resolve(visibleParents(documentId)),
     hasUnexpectedParent: (documentId, allowedParent) =>
       Promise.resolve(
@@ -455,6 +461,7 @@ export function memoryReactor() {
     removeParent,
     syncingDocuments,
     drives,
+    comingDrives,
     driveIds,
     indexes,
     invoices,

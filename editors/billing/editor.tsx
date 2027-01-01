@@ -38,6 +38,7 @@ import { AccessView, BootstrapView } from "./components/AccessView.js";
 import type { AccessTab } from "./components/AccessView.js";
 import { BillingIcon } from "./components/BillingIcon.js";
 import { BillingShell } from "./components/BillingShell.js";
+import { DraftActionError } from "./components/DraftActionError.js";
 import { DraftPageShell } from "./components/DraftPageShell.js";
 import { InvoiceRegister } from "./components/InvoiceRegister.js";
 import type { PaymentsTab, ReviewTab } from "./components/InvoiceRegister.js";
@@ -1239,18 +1240,6 @@ function AuthenticatedBillingApp({
           </div>
         ) : null}
 
-        {draftActionError ? (
-          <div
-            className="bl-callout"
-            role="alert"
-            data-tone="red"
-            style={{ marginBottom: "16px" }}
-          >
-            <AlertCircle aria-hidden="true" />
-            {draftActionError}
-          </div>
-        ) : null}
-
         <InvoiceRegister
           key={currentPage}
           page={currentPage}
@@ -1321,7 +1310,16 @@ function AuthenticatedBillingApp({
         space: privateWs,
         submit: handleSubmitDraft,
       }}
-      banner={billingBanner}
+      banner={
+        billingBanner || draftActionError ? (
+          <>
+            {billingBanner}
+            {draftActionError ? (
+              <DraftActionError message={draftActionError} />
+            ) : null}
+          </>
+        ) : null
+      }
       locked={shellLocked}
       hasContributorAccess={viewModel?.canSubmitToOrg ?? false}
       hasFinanceAccess={!privateOnly && !!viewModel?.hasFinanceAccess}

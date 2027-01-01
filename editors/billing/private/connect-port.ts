@@ -26,6 +26,7 @@ import {
   addDocument,
   DriveCollectionId,
   getFullReactorClient,
+  waitForDocumentReady,
 } from "@powerhousedao/reactor-browser";
 import { hiddenParentReason, syncingLooseDocumentReason } from "./isolation.js";
 import {
@@ -77,12 +78,14 @@ const DEFAULT_DEPS: ConnectPortDeps = {
 };
 
 const MAX_PAGES = 10_000;
+const DRIVE_ARRIVES_MS = 30_000;
 
 /** A document in the personal drive, or a device-only one of an older version. */
 export interface ConnectPort extends Pick<
   PrivateStoragePort,
   | "listRemotes"
   | "driveExists"
+  | "driveArrives"
   | "listParents"
   | "hasUnexpectedParent"
   | "hasSyncStatus"
@@ -336,6 +339,18 @@ export function createConnectStoragePort(
       if (local.kind === "unavailable") return false;
       try {
         return await local.client.read.isServed(driveId);
+      } catch {
+        return false;
+      }
+    },
+
+    async driveArrives(driveId) {
+      const { client } = requireLocalReactor();
+      try {
+        await waitForDocumentReady(client.read, driveId, {
+          timeoutMs: DRIVE_ARRIVES_MS,
+        });
+        return true;
       } catch {
         return false;
       }

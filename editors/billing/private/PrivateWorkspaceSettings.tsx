@@ -393,7 +393,7 @@ function DeviceDraftRow({ draft }: { draft: InvoiceDocument }) {
   return (
     <li className="bp-draft-item">
       <span className="bp-draft-item-name">{label}</span>
-      <DownloadDraftButton id={draft.header.id} />
+      <DownloadDraftButton id={draft.header.id} document={draft} />
     </li>
   );
 }

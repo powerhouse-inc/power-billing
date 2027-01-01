@@ -70,6 +70,8 @@ export interface PrivateStoragePort {
   /** Sync remotes of the local reactor; null when Connect has no local reactor. */
   listRemotes(): readonly RemoteRegistration[] | null;
   driveExists(driveId: string): Promise<boolean>;
+  /** Waits for a drive that was just connected; false when it takes too long. */
+  driveArrives(driveId: string): Promise<boolean>;
   /**
    * The documents (drives) with a relationship to this document. A document
    * syncs through every drive that lists it, not only the one it was made in.
@@ -925,6 +927,11 @@ async function createPrivateDraft(
   if (assessed.kind === "refused") {
     throw new PrivateSpaceRefusal(assessed.reason, assessed.recovery);
   }
+  // Before the profile is read: a personal drive brings its own.
+  const personalDriveId =
+    record.destination === "personal"
+      ? await personalDestination(input.port, record, assessed)
+      : null;
   const profile = selectProfile(
     await profilesOf(input.port, input.registry, input.account, loaded),
   );
@@ -938,8 +945,8 @@ async function createPrivateDraft(
     ...invoiceStartActions(options),
   ];
 
-  if (record.destination === "personal") {
-    const driveId = await personalDestination(input.port, record, assessed);
+  if (personalDriveId !== null) {
+    const driveId = personalDriveId;
     // The sync remotes as they are now, after every await above.
     const problem = draftSyncProblem({
       driveId,
@@ -1180,15 +1187,19 @@ async function personalDestination(
   record: Extract<WorkspaceRecord, { destination: "personal" }>,
   assessed: { personalSync: PersonalSync },
 ): Promise<string> {
-  if (
-    assessed.personalSync !== "on" ||
-    !(await port.driveExists(record.personal.driveId))
-  ) {
+  const { driveId, origin } = record.personal;
+  if (assessed.personalSync !== "on") {
     throw new Error(
-      `Your personal drive ("${record.personal.origin}") is not connected on this device. Reconnect it in Settings, or choose This device for new drafts.`,
+      `Your personal drive ("${origin}") is not connected on this device. Reconnect it in Settings, or choose This device for new drafts.`,
     );
   }
-  return record.personal.driveId;
+  // Right after connecting, the drive is still on its way here.
+  if (!(await port.driveArrives(driveId))) {
+    throw new Error(
+      `Your personal drive ("${origin}") hasn't arrived on this device yet. Check your connection and try again, or choose This device for new drafts in Settings.`,
+    );
+  }
+  return driveId;
 }
 
 function checkIdentity({

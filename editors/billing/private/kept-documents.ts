@@ -126,8 +126,6 @@ function rowsOf(document: PHDocument, scope: string): Operation[] {
   return sortOperations(document.operations[scope] ?? []);
 }
 
-/** The changes that count now: without the undone ones and their undo marks. */
-
 type Reduced = { ok: true; document: PHDocument } | { ok: false; why: string };
 
 function reduce(document: PHDocument, action: Action): Reduced {

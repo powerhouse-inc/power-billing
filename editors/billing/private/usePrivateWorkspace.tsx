@@ -7,7 +7,6 @@ import {
   useReactorClient,
   useSync,
   useUser,
-  waitForDocumentReady,
 } from "@powerhousedao/reactor-browser";
 import {
   useCallback,
@@ -117,7 +116,6 @@ export type DraftSubmissionLink = Omit<PrivateDraftLink, "organizationDriveId">;
 const NO_LINKS: ReadonlyMap<string, DraftSubmissionLink> = new Map();
 
 const LOADING_LABEL = "Private drafts";
-const INITIAL_SYNC_TIMEOUT_MS = 30_000;
 const REFRESH_DEBOUNCE_MS = 250;
 /**
  * How often the open space re-checks its drives' sync remotes without a sync
@@ -622,20 +620,9 @@ function useSettingsModel({
           now: new Date(),
         });
         refresh();
-        const local = resolveLocalReactor();
-        if (local.kind === "local") {
-          try {
-            await waitForDocumentReady(
-              local.client.read,
-              verified.value.driveId,
-              {
-                timeoutMs: INITIAL_SYNC_TIMEOUT_MS,
-              },
-            );
-          } catch {
-            refresh();
-            return { kind: "pending" as const };
-          }
+        if (!(await port.driveArrives(verified.value.driveId))) {
+          refresh();
+          return { kind: "pending" as const };
         }
         refresh();
         return { kind: "synced" as const };
