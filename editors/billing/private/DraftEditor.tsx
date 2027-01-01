@@ -115,7 +115,7 @@ export function DraftEditor({
       ) : access.kind === "missing" ? (
         <Notice
           title="This draft is not in your private workspace"
-          body="It may belong to another account, or this device is no longer connected to where it is kept. Nothing was opened."
+          body="It may have been deleted, it may belong to another account, or this device is no longer connected to where it is kept. Nothing was opened."
           onBack={onBack}
         />
       ) : (
