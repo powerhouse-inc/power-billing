@@ -22,6 +22,10 @@ type FileStatus =
   | { kind: "kept"; fileName: string; sizeBytes: number }
   | { kind: "missing" };
 
+const LOOK_AGAIN_MS = [500, 2_000, 5_000, 30_000];
+/** Until then a file that isn't there yet is on its way, not missing. */
+const ROUNDS_IT_MAY_TAKE = 3;
+
 export interface DraftFilesProps {
   draftId: string;
   state: InvoiceState;
@@ -58,33 +62,49 @@ export function DraftFiles({
   useEffect(() => {
     if (!attachments || refsKey === "") return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const refs = [...new Set(refsKey.split("\n"))];
-    void Promise.all(
-      refs.map(async (ref): Promise<[string, FileStatus]> => {
-        try {
-          const header = await attachments.stat(
-            ref as Parameters<AttachmentService["stat"]>[0],
-            { documentId: draftId },
-          );
-          return [
-            ref,
-            {
-              kind: "kept",
-              fileName: header.fileName,
-              sizeBytes: header.sizeBytes,
-            },
-          ];
-        } catch {
-          return [ref, { kind: "missing" }];
-        }
-      }),
-    ).then((entries) => {
-      if (!cancelled) setStatuses(Object.fromEntries(entries));
-    });
+
+    const statusOf = async (ref: string): Promise<FileStatus> => {
+      try {
+        const { fileName, sizeBytes } = await attachments.stat(
+          ref as Parameters<AttachmentService["stat"]>[0],
+          { documentId: draftId },
+        );
+        return { kind: "kept", fileName, sizeBytes };
+      } catch {
+        return { kind: "missing" };
+      }
+    };
+    const look = async (round: number) => {
+      const found = await Promise.all(refs.map(statusOf));
+      if (cancelled) return;
+      // A personal drive gives a file only once the change that names it has
+      // arrived there, which is a moment after the file itself.
+      const again =
+        location === "personal" && found.some(({ kind }) => kind === "missing")
+          ? (LOOK_AGAIN_MS[round] ?? LOOK_AGAIN_MS.at(-1))
+          : undefined;
+      const isComing = again !== undefined && round < ROUNDS_IT_MAY_TAKE;
+      setStatuses(
+        Object.fromEntries(
+          found.map((status, n) => [
+            refs[n],
+            status.kind === "missing" && isComing
+              ? { kind: "loading" as const }
+              : status,
+          ]),
+        ),
+      );
+      if (again !== undefined)
+        timer = setTimeout(() => void look(round + 1), again);
+    };
+    void look(0);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [attachments, draftId, refsKey]);
+  }, [attachments, draftId, location, refsKey]);
 
   async function download(ref: string) {
     if (!attachments) return;

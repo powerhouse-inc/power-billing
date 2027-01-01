@@ -103,7 +103,7 @@ describe("discoverPersonalDrive", () => {
     graphqlEndpoint: "https://alice.example/graphql",
   };
 
-  it("verifies a trusted drive with one bearer request that refuses redirects and cookies", async () => {
+  it("verifies a trusted drive with bearer requests that refuse redirects and cookies", async () => {
     const net = recorder(() => Response.json(driveInfo));
     const result = await discoverPersonalDrive({
       drive,
@@ -123,13 +123,39 @@ describe("discoverPersonalDrive", () => {
         url: "https://alice.example/d/private-billing",
       },
     });
-    expect(net.calls).toHaveLength(1);
-    expect(net.calls[0].url).toBe("https://alice.example/d/private-billing");
-    expect(net.calls[0].init).toMatchObject({
-      redirect: "error",
-      credentials: "omit",
-      headers: { Authorization: "Bearer renown-bearer" },
+    expect(net.calls.map((call) => call.url)).toEqual([
+      "https://alice.example/d/private-billing",
+      "https://alice.example/graphql",
+    ]);
+    for (const { init } of net.calls)
+      expect(init).toMatchObject({
+        redirect: "error",
+        credentials: "omit",
+        headers: { Authorization: "Bearer renown-bearer" },
+      });
+  });
+
+  it.each([
+    ["refuses a drive one may only read", false, false],
+    ["takes a drive one may change", true, true],
+  ])("%s", async (_case, mayWrite, isOk) => {
+    const net = recorder(() =>
+      Response.json({
+        ...driveInfo,
+        graphqlEndpoint: "https://alice.example/graphql/r",
+        data: { canExecuteOperation: mayWrite },
+      }),
+    );
+    const result = await discoverPersonalDrive({
+      drive,
+      trustedOrigin: "https://alice.example",
+      organizationDriveId: "org-drive",
+      organizationOrigins: [],
+      fetchFn: net.fetchFn,
+      tokenProvider: net.tokenProvider,
     });
+    expect(result.ok).toBe(isOk);
+    expect(net.calls[1].url).toBe("https://alice.example/graphql");
   });
 
   it.each([

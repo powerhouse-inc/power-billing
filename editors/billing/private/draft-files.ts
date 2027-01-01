@@ -29,7 +29,7 @@ const FALLBACK_MIME_TYPE = "application/octet-stream";
 
 export const FILE_NOT_ON_DEVICE = "File not on this device. Attach it again.";
 export const FILE_NOT_ON_PERSONAL =
-  "Could not load this file from your personal drive. Attach it again.";
+  "We can't load this file from your personal drive. Try again later, or attach it again.";
 export const DEVICE_STORAGE_FULL =
   "This device has no room for this file. Free some space and try again.";
 

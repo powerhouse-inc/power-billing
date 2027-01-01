@@ -539,7 +539,7 @@ function PersonalSyncBadge({
   if (connection?.requiresAuth) {
     return (
       <span className="bp-badge" data-tone="amber">
-        The host refused this account
+        Sign in again
       </span>
     );
   }

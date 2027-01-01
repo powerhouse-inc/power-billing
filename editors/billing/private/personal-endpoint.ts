@@ -147,6 +147,11 @@ export async function discoverPersonalDrive(
   const info = parsed.data;
   const problem = driveInfoProblem({ input, info });
   if (problem) return fail(problem);
+  if (await isReadOnly(info, { fetchFn: input.fetchFn, token })) {
+    return fail(
+      `You can open this drive but not change it. Ask whoever runs "${drive.origin}" to let you.`,
+    );
+  }
   return {
     ok: true,
     value: {
@@ -158,6 +163,47 @@ export async function discoverPersonalDrive(
     },
   };
 }
+
+/**
+ * Whether the host says this account may not add drafts to the drive. Without
+ * this, Connect calls the drive up to date while the host takes none of them.
+ * A host that doesn't answer the question is taken at its word later.
+ */
+async function isReadOnly(
+  info: z.infer<typeof DriveInfoSchema>,
+  { fetchFn, token }: { fetchFn: typeof fetch; token: string | undefined },
+): Promise<boolean> {
+  try {
+    // The drive's own endpoint only syncs; questions go to the one above it.
+    const response = await fetchFn(
+      info.graphqlEndpoint.replace(/\/r\/?$/, ""),
+      {
+        method: "POST",
+        redirect: "error",
+        credentials: "omit",
+        cache: "no-store",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          query:
+            'query ($drive: String!) { canExecuteOperation(documentIdOrSlug: $drive, operationType: "ADD_FILE") }',
+          variables: { drive: info.id },
+        }),
+      },
+    );
+    const answer = MayWriteSchema.safeParse(await readJson(response));
+    return answer.success && !answer.data.data.canExecuteOperation;
+  } catch (error) {
+    console.error("Couldn't ask whether the drive can be changed:", error);
+    return false;
+  }
+}
+
+const MayWriteSchema = z.object({
+  data: z.object({ canExecuteOperation: z.boolean() }),
+});
 
 function driveInfoProblem({
   input,
