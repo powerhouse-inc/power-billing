@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import {
   DriveCollectionId,
   useConnectionStates,
@@ -29,11 +28,12 @@ export function useSyncIndicator(input: Input): SyncIndicator {
   const states = useConnectionStates();
   const { personalDriveDown, ...rest } = input;
   const { personalDriveId } = rest;
-  const remote = useMemo(() => {
-    if (!personalDriveId) return undefined;
-    const collection = DriveCollectionId.forDrive(personalDriveId);
-    return remotes.find(({ meta }) => meta.collectionId.equals(collection));
-  }, [remotes, personalDriveId]);
+  const collection = personalDriveId
+    ? DriveCollectionId.forDrive(personalDriveId)
+    : null;
+  const remote = collection
+    ? remotes.find(({ meta }) => meta.collectionId.equals(collection))
+    : undefined;
   const remoteName = remote?.meta.name;
   const snapshot = remoteName ? states.get(remoteName) : undefined;
   const state = snapshot?.state ?? "connecting";
